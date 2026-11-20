@@ -1,0 +1,312 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ConnectCoolifyServer;
+use App\Jobs\RunDeployment;
+use App\Models\Application;
+use App\Models\Deployment;
+use App\Models\GitlabAccount;
+use App\Models\LocalGroup;
+use App\Models\ManagedServer;
+use App\Models\Setting;
+use App\Models\User;
+use App\Models\VmProvision;
+use App\Services\AnsibleRunner;
+use App\Services\AutomaticSshAccess;
+use App\Services\CoolifyClient;
+use App\Services\CoolifyIntegration;
+use App\Services\Identity;
+use App\Services\StackSafety;
+use App\Services\Target;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class CoolifyIntegrationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Queue::fake();
+        Setting::saveCurrent([...Setting::current(), 'gitlabUrl' => 'https://gitlab.example.test',
+            'coolify' => ['enabled' => true, 'token' => 'coolify-private-fixture', 'installation' => str_repeat('a', 64)]]);
+    }
+
+    private function actor(string $role = 'viewer', array $groups = []): User
+    {
+        return User::factory()->create(['subject' => 'local:'.Str::uuid(), 'role' => $role, 'groups' => $groups,
+            'managed_locally' => true, 'local_login_enabled' => true, 'is_active' => true]);
+    }
+
+    private function server(): ManagedServer
+    {
+        return ManagedServer::create(['name' => 'test-host', 'host' => '192.0.2.20', 'port' => 22, 'ssh_user' => 'olympra-apps', 'ansible_ready' => true,
+            'groups' => [], 'subjects' => [], 'coolify' => ['state' => 'ready', 'uuid' => 'server-fixture', 'project' => 'project-fixture',
+                'host' => '192.0.2.20', 'origin' => app(CoolifyClient::class)->origin(), 'environment' => 'test']]);
+    }
+
+    private function stack(User $owner, ?ManagedServer $server = null): Application
+    {
+        $server ??= $this->server();
+
+        return Application::create(['user_id' => $owner->id, 'server_id' => $server->id, 'slug' => 'stack-'.Str::lower(Str::random(8)),
+            'project' => 42, 'port' => 20080, 'container_port' => 8080, 'engine' => 'coolify',
+            'provider_data' => ['stage' => 'new', 'origin' => app(CoolifyClient::class)->origin(), 'branch' => 'main', 'buildPack' => 'dockerfile', 'path' => '/Dockerfile', 'access' => []]]);
+    }
+
+    public function test_stack_access_does_not_grant_host_access_or_access_to_another_stack(): void
+    {
+        $owner = $this->actor();
+        $other = $this->actor();
+        $own = $this->stack($owner);
+        $foreign = $this->stack($other);
+        $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonCount(1)->assertJsonPath('0.id', $own->id);
+        $this->getJson('/api/stacks/'.$foreign->id)->assertNotFound();
+        $this->postJson('/api/stacks/'.$foreign->id.'/actions', ['action' => 'stop'])->assertNotFound();
+        $this->getJson('/api/stacks/'.$foreign->id.'/logs')->assertNotFound();
+        $this->putJson('/api/stacks/'.$foreign->id.'/environment', ['variables' => []])->assertNotFound();
+        $this->assertFalse(ManagedServer::find($own->server_id)->visibleTo($owner));
+        $this->assertSame([], app(AutomaticSshAccess::class)->grants(ManagedServer::find($own->server_id)));
+        Http::assertNothingSent();
+    }
+
+    public function test_super_user_can_assign_view_and_manage_without_server_or_linux_rights(): void
+    {
+        $admin = $this->actor('admin');
+        $owner = $this->actor();
+        $viewer = $this->actor();
+        $manager = $this->actor();
+        $app = $this->stack($owner);
+        $this->actingAs($admin)->putJson('/api/stacks/'.$app->id.'/access', ['access' => [['userId' => $viewer->id, 'role' => 'view'], ['userId' => $manager->id, 'role' => 'manage']]])->assertOk();
+        $this->actingAs($viewer)->getJson('/api/stacks/'.$app->id)->assertOk()->assertJsonPath('canManage', false)->assertJsonPath('access', null);
+        $this->postJson('/api/stacks/'.$app->id.'/actions', ['action' => 'stop'])->assertNotFound();
+        $this->getJson('/api/stacks/'.$app->id.'/logs')->assertNotFound();
+        $this->actingAs($manager)->postJson('/api/stacks/'.$app->id.'/actions', ['action' => 'stop'])->assertAccepted();
+        $this->putJson('/api/stacks/'.$app->id.'/access', ['access' => []])->assertForbidden();
+        Queue::assertPushed(RunDeployment::class);
+        $this->assertFalse(ManagedServer::find($app->server_id)->visibleTo($manager));
+        Http::assertNothingSent();
+    }
+
+    public function test_group_grants_are_scoped_and_revoked_on_removal(): void
+    {
+        LocalGroup::create(['name' => 'testers', 'description' => 'Test']);
+        $member = $this->actor('viewer', ['testers']);
+        $app = $this->stack($this->actor());
+        $this->actingAs($this->actor('admin'))->putJson('/api/stacks/'.$app->id.'/access', ['access' => [], 'groups' => [['name' => 'testers', 'role' => 'manage']]])->assertOk();
+        $this->assertTrue($app->fresh()->manageableBy($member));
+        $member->update(['groups' => []]);
+        $this->assertFalse($app->fresh()->visibleTo($member->fresh()));
+    }
+
+    public function test_only_an_explicit_super_user_confirmation_can_queue_vm_setup(): void
+    {
+        $server = $this->server();
+        $server->update(['coolify' => null]);
+        $admin = $this->actor('admin');
+        VmProvision::create(['server_id' => $server->id, 'user_id' => $admin->id, 'vmid' => 103, 'cluster_key' => str_repeat('c', 64), 'state' => 'succeeded', 'stage' => 'ready', 'plan' => ['name' => 'test-host', 'node' => 'pve']]);
+        $this->actingAs($this->actor('operator'))->postJson('/api/servers/'.$server->id.'/coolify', ['confirm' => true, 'environment' => 'test'])->assertForbidden();
+        $this->actingAs($admin)->postJson('/api/servers/'.$server->id.'/coolify', ['environment' => 'test'])->assertUnprocessable();
+        $this->postJson('/api/servers/'.$server->id.'/coolify', ['confirm' => true, 'environment' => 'test'])->assertAccepted();
+        Queue::assertPushed(ConnectCoolifyServer::class, fn ($job) => $job->serverId === $server->id && $job->actorId === $admin->id);
+        $this->postJson('/api/servers/'.$server->id.'/coolify', ['confirm' => true, 'environment' => 'productie'])->assertConflict();
+        Http::assertNothingSent();
+    }
+
+    public function test_revoking_super_user_before_connection_prevents_ansible_execution(): void
+    {
+        $server = $this->server();
+        $server->update(['coolify' => [...$server->coolify, 'state' => 'queued']]);
+        $admin = $this->actor('operator');
+        $this->mock(AnsibleRunner::class)->shouldNotReceive('run');
+        (new ConnectCoolifyServer($server->id, $admin->id))->handle(app(CoolifyIntegration::class));
+        $this->assertSame('failed', $server->fresh()->coolify['state']);
+        Http::assertNothingSent();
+    }
+
+    public function test_settings_do_not_expose_tokens_and_disabled_or_changed_installations_fail_closed(): void
+    {
+        $this->actingAs($this->actor('admin'))->getJson('/api/coolify/settings')->assertOk()->assertJsonPath('configured', true)->assertJsonMissing(['token' => 'coolify-private-fixture']);
+        $this->assertStringNotContainsString('coolify-private-fixture', $this->getJson('/api/settings')->assertOk()->getContent());
+        $this->postJson('/api/coolify/settings', ['enabled' => false])->assertOk();
+        $this->postJson('/api/coolify/test')->assertUnprocessable();
+        $app = $this->stack($this->actor());
+        $this->assertStringNotContainsString('server-fixture', ManagedServer::find($app->server_id)->toJson());
+        $this->assertStringNotContainsString('main', DB::table('applications')->where('id', $app->id)->value('provider_data'));
+        $this->assertStringNotContainsString('coolify-private-fixture', DB::table('settings')->value('value'));
+        Http::assertNothingSent();
+    }
+
+    public function test_worker_rechecks_stack_permission_after_a_queued_action_is_revoked(): void
+    {
+        $manager = $this->actor();
+        $app = $this->stack($this->actor());
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => [(string) $manager->id => 'manage']]]);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $manager->id, 'action' => 'coolify:stop', 'state' => 'queued']);
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => []]]);
+        (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
+        $this->assertSame('failed', $job->fresh()->state);
+        Http::assertNothingSent();
+    }
+
+    public function test_deployment_submits_the_verified_commit_and_only_polling_marks_it_succeeded(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => 'application-fixture']);
+        GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
+        $sha = str_repeat('d', 40);
+        Http::fake(function (Request $request) use ($app, $sha) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_contains($path, '/repository/commits/')) {
+                return Http::response(['id' => $sha]);
+            }
+            if ($path === '/api/v1/servers/server-fixture') {
+                return Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]);
+            }
+            if ($path === '/api/v1/applications/application-fixture' && $request->method() === 'GET') {
+                return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
+            }
+            if ($path === '/api/v1/applications/application-fixture' && $request->method() === 'PATCH') {
+                $this->assertSame($sha, $request['git_commit_sha']);
+
+                return Http::response(['uuid' => 'application-fixture']);
+            }
+            if ($path === '/api/v1/applications/application-fixture/envs/bulk') {
+                $this->assertSame('OLYMPRA_PORT', $request['data'][0]['key']);
+
+                return Http::response([]);
+            }
+            if ($path === '/api/v1/deploy') {
+                $this->assertSame('application-fixture', $request['uuid']);
+
+                return Http::response(['deployments' => [['deployment_uuid' => 'deployment-fixture']]]);
+            }
+            if ($path === '/api/v1/deployments/deployment-fixture') {
+                return Http::response(['deployment_uuid' => 'deployment-fixture', 'application_id' => 1, 'status' => 'finished']);
+            }
+            throw new \RuntimeException('Unexpected request: '.$path);
+        });
+        $this->mock(StackSafety::class)->shouldReceive('verify')->once()->withArgs(fn ($candidate, $commit) => $candidate->id === $app->id && $commit === $sha)->andReturn(['ok' => true]);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id, 'action' => 'deploy', 'sha' => $sha, 'state' => 'queued']);
+        (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
+        $this->assertSame('submitted', $job->fresh()->state);
+        $this->assertSame(1, app(CoolifyIntegration::class)->poll());
+        $this->assertSame('succeeded', $job->fresh()->state);
+    }
+
+    public function test_first_deployment_creates_a_read_only_repository_key_and_a_separate_stack_network(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $grantee = $this->actor();
+        GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
+        $this->mock(StackSafety::class)->shouldReceive('verify')->once()->andReturn(['ok' => true]);
+        Http::fake(function (Request $request) use ($app, $grantee) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/v4/projects/42') {
+                return Http::response(['id' => 42, 'ssh_url_to_repo' => 'git@gitlab.example.test:team/demo.git']);
+            }
+            if ($path === '/api/v4/projects/42/deploy_keys') {
+                $this->assertFalse($request['can_push']);
+                $this->assertStringStartsWith('ssh-ed25519 ', $request['key']);
+
+                return Http::response(['id' => 123], 201);
+            }
+            if ($path === '/api/v1/servers/server-fixture') {
+                return Http::response(['ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]);
+            }
+            if ($path === '/api/v1/security/keys') {
+                $this->assertTrue(str_contains($request['private_key'], 'BEGIN OPENSSH PRIVATE KEY'));
+
+                return Http::response(['uuid' => 'repository-key'], 201);
+            }
+            if ($path === '/api/v1/servers/server-fixture/destinations') {
+                $this->assertSame('olympra-'.str_replace('-', '', $app->id), $request['network']);
+
+                return Http::response(['uuid' => 'stack-network'], 201);
+            }
+            if ($path === '/api/v1/applications/private-deploy-key') {
+                $this->assertSame('stack-network', $request['destination_uuid']);
+                $this->assertSame('repository-key', $request['private_key_uuid']);
+                $this->assertFalse($request['is_auto_deploy_enabled']);
+                $this->assertFalse($request['instant_deploy']);
+                $current = $app->fresh();
+                $current->update(['provider_data' => [...$current->provider_data, 'access' => [(string) $grantee->id => 'view']]]);
+
+                return Http::response(['uuid' => 'new-application'], 201);
+            }
+            if ($path === '/api/v1/applications/new-application' && $request->method() === 'GET') {
+                return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
+            }
+            if ($path === '/api/v1/applications/new-application/envs/bulk') {
+                return Http::response([], 201);
+            }
+            if ($path === '/api/v1/applications/new-application') {
+                return Http::response(['uuid' => 'new-application']);
+            }
+            if ($path === '/api/v1/deploy') {
+                return Http::response(['deployments' => [['deployment_uuid' => 'new-deployment']]]);
+            }
+            throw new \RuntimeException('Unexpected endpoint: '.$path);
+        });
+        $result = app(CoolifyIntegration::class)->deploy($app, str_repeat('e', 40));
+        $this->assertSame('new-deployment', $result['deployment']);
+        $this->assertSame('new-application', $app->fresh()->provider_uuid);
+        $this->assertSame('view', $app->fresh()->provider_data['access'][(string) $grantee->id]);
+        $this->assertSame('ready', $app->fresh()->provider_data['stage']);
+    }
+
+    public function test_vm_becomes_ready_only_after_provider_validation_and_uses_the_pinned_host_key(): void
+    {
+        $admin = $this->actor('admin');
+        $server = $this->server();
+        $server->update(['coolify' => ['origin' => app(CoolifyClient::class)->origin(), 'state' => 'queued', 'environment' => 'test']]);
+        $directory = sys_get_temp_dir().'/olympra-coolify-connect-'.Str::uuid();
+        mkdir($directory, 0700);
+        file_put_contents($directory.'/known_hosts', '192.0.2.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixture');
+        file_put_contents($directory.'/coolify_ed25519', 'private-key-fixture');
+        config(['olympra.ssh_directory' => $directory]);
+        $this->mock(AnsibleRunner::class)->shouldReceive('run')->once()->withArgs(fn ($target, $action, $source) => $target->id === $server->id && $action === 'coolify' && $source['playbook'] === 'coolify-host.yml')->andReturn(['ok' => 1]);
+        Http::fake(function (Request $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/api/v1/security/keys') {
+                return Http::response(['uuid' => 'vm-key'], 201);
+            }
+            if ($path === '/api/v1/servers') {
+                $this->assertSame('olympra-coolify', $request['user']);
+                $this->assertSame('none', $request['proxy_type']);
+                $this->assertStringStartsWith('ssh-ed25519 ', $request['ssh_host_key']);
+
+                return Http::response(['uuid' => 'new-server'], 201);
+            }
+            if ($path === '/api/v1/servers/new-server/validate') {
+                return Http::response(['message' => 'Validation started.']);
+            }
+            if ($path === '/api/v1/servers/new-server') {
+                return Http::response(['settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]);
+            }
+            if ($path === '/api/v1/projects') {
+                return Http::response(['uuid' => 'new-project'], 201);
+            }
+            throw new \RuntimeException('Unexpected endpoint: '.$path);
+        });
+        try {
+            (new ConnectCoolifyServer($server->id, $admin->id))->handle(app(CoolifyIntegration::class));
+            $this->assertSame('ready', $server->fresh()->coolify['state']);
+            $this->assertSame('new-server', $server->fresh()->coolify['uuid']);
+        } finally {
+            unlink($directory.'/known_hosts');
+            unlink($directory.'/coolify_ed25519');
+            rmdir($directory);
+        }
+    }
+}

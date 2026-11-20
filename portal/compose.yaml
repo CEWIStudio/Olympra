@@ -1,0 +1,78 @@
+name: olympra
+x-common: &common
+  build:
+    context: ./portal
+    target: portal
+    args:
+      APP_UID: ${APP_UID}
+      APP_GID: ${APP_GID}
+  image: olympra-portal:0.19.0
+  user: '${APP_UID}:${APP_GID}'
+  env_file: .env
+  networks: [default, coolify]
+  restart: unless-stopped
+  extra_hosts:
+    - 'host.docker.internal:host-gateway'
+  volumes:
+    - /var/lib/olympra:/var/lib/olympra
+    - /etc/olympra/paths.json:/etc/olympra/paths.json:ro
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '3'
+services:
+  app:
+    <<: *common
+    tmpfs:
+      - /run/olympra-keys:mode=0700,uid=${APP_UID},gid=${APP_GID},size=16m
+    ports:
+      - '127.0.0.1:3100:8000'
+    healthcheck:
+      test: ['CMD', 'php', '-r', "exit(file_get_contents('http://127.0.0.1:8000/health') === false ? 1 : 0);"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+  worker:
+    <<: *common
+    command: ['php', 'artisan', 'queue:work', '--sleep=2', '--tries=1', '--timeout=850', '--max-time=3600']
+    stop_grace_period: 870s
+  provisioner:
+    <<: *common
+    tmpfs:
+      - /run/olympra-ansible:mode=0700,uid=${APP_UID},gid=${APP_GID},size=256m
+    command: ['php', 'artisan', 'queue:work', '--queue=provisioning', '--sleep=2', '--tries=1', '--timeout=4200', '--max-time=3600']
+    stop_grace_period: 4220s
+
+  scheduler:
+    <<: *common
+    command: ['php', 'artisan', 'schedule:work']
+    stop_grace_period: 300s
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:2.5.11
+    user: '1000:1000'
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3301:3001'
+    volumes:
+      - /var/lib/olympra-kuma:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+
+networks:
+  default: {}
+  coolify:
+    name: olympra-coolify
+    external: true

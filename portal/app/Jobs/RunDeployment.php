@@ -1,0 +1,107 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Models\Application;
+use App\Models\AuditEvent;
+use App\Models\Deployment;
+use App\Models\ManagedServer;
+use App\Models\StackMove;
+use App\Models\User;
+use App\Services\CoolifyIntegration;
+use App\Services\GitLab;
+use App\Services\Identity;
+use App\Services\InventoryCollection;
+use App\Services\Target;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Cache;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+
+class RunDeployment implements ShouldQueue
+{
+    use Queueable;
+
+    public int $timeout = 850;
+
+    public int $tries = 1;
+
+    public function __construct(public string $deploymentId) {}
+
+    public function handle(Target $target, Identity $identity): void
+    {
+        $job = Deployment::findOrFail($this->deploymentId);
+        $lock = Cache::lock('server:'.$job->server_id, 900);
+        if (! $lock->get()) {
+            $job->update(['state' => 'failed', 'result' => ['error' => 'Server heeft al een actieve taak.']]);
+
+            return;
+        }
+        try {
+            $job->refresh();
+            if ($job->state !== 'queued') {
+                return;
+            }
+            $job->update(['state' => 'running']);
+            $server = ManagedServer::findOrFail($job->server_id);
+            if ($job->background_inventory) {
+                abort_unless($job->action === 'inventory' && $job->user_id === null, 403, 'Ongeldige systeemtaak.');
+                if (! app(InventoryCollection::class)->settings()['enabled']) {
+                    $job->update(['state' => 'cancelled', 'result' => ['message' => 'Achtergrondinventarisatie is uitgeschakeld.']]);
+
+                    return;
+                }
+                $actorSubject = 'system:inventory';
+            } else {
+                $user = User::findOrFail($job->user_id);
+                $identity->refresh($user, true);
+                $candidate = $job->application_id ? Application::find($job->application_id) : null;
+                abort_unless($candidate?->engine === 'coolify' ? $candidate->manageableBy($user) : $server->deployableBy($user), 403);
+                $actorSubject = $user->subject;
+            }
+            if ($job->action === 'inventory') {
+                $server->update(['snapshot' => $target->run($server, ['action' => 'inventory'])]);
+                $result = ['observedAt' => now()->toIso8601String()];
+            } else {
+                $app = Application::findOrFail($job->application_id);
+                abort_unless($app->server_id === $server->id, 403);
+                abort_if($app->engine === 'coolify' && StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'De stack wordt verhuisd.');
+                abort_unless($app->engine === 'coolify' ? $app->manageableBy($user) : ($app->user_id === $user->id || $user->isSuperUser()), 403);
+                if ($app->engine === 'coolify' && str_starts_with($job->action, 'coolify:')) {
+                    $result = app(CoolifyIntegration::class)->action($app, substr($job->action, 8));
+                    $job->update(['state' => 'succeeded', 'result' => $result]);
+                    AuditEvent::record($actorSubject, 'coolify.action.accepted', $job->id);
+
+                    return;
+                }
+                abort_unless($job->action === 'deploy', 422);
+                if ($job->automatic) {
+                    abort_unless($app->auto_deploy && $job->webhook_key === hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$job->sha), 403);
+                }
+                $gitlab = GitLab::forUser(User::findOrFail($app->user_id));
+                abort_unless($gitlab->commit($app->project, $job->sha) === $job->sha, 409);
+                if ($job->automatic && $gitlab->commit($app->project, $app->auto_branch) !== $job->sha) {
+                    $job->update(['state' => 'superseded', 'result' => ['message' => 'Branch heeft inmiddels een nieuwere commit.']]);
+
+                    return;
+                }
+                $result = $app->engine === 'coolify' ? app(CoolifyIntegration::class)->deploy($app, $job->sha)
+                    : $target->run($server, ['action' => 'deploy', 'app' => $app->slug, 'sha' => $job->sha,
+                        'port' => $app->port, 'containerPort' => $app->container_port, 'archive' => base64_encode($gitlab->archive($app->project, $job->sha))]);
+            }
+            $job->update(['state' => ($result['provider'] ?? '') === 'coolify' ? 'submitted' : 'succeeded', 'result' => $result]);
+            AuditEvent::record($actorSubject, 'job.succeeded', $job->id);
+        } catch (\Throwable $error) {
+            $message = $error instanceof HttpExceptionInterface && $error->getMessage() !== '' ? mb_substr($error->getMessage(), 0, 500) : 'Controleer actuele rechten, verbinding, GitLab-toegang, Dockerfile en targetstatus. Geen automatische rollback.';
+            $job->update(['state' => 'failed', 'result' => ['error' => $message]]);
+            AuditEvent::record($job->background_inventory ? 'system:inventory' : (string) $job->user_id, 'job.failed', $job->id);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function failed(?\Throwable $exception): void
+    {
+        Deployment::whereKey($this->deploymentId)->update(['state' => 'interrupted', 'result' => json_encode(['error' => 'Worker gestopt of timeout bereikt. Controleer target.'])]);
+    }
+}

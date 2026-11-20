@@ -1,0 +1,26 @@
+.tools/
+archive/
+verification/
+*.zip
+portal/.env
+portal/.env.*
+!portal/.env.example
+portal/vendor/
+portal/node_modules/
+portal/database/*.sqlite*
+portal/bootstrap/cache/*.php
+portal/storage/logs/*
+portal/storage/framework/views/*
+**/__pycache__/
+
+# Local credentials and customer-specific material
+/Secrets/
+/Proxmox-root-ca.pem
+*.zip.sha256
+portal/certificates/*.crt
+portal/certificates/*.pem
+
+# Runtime files; keep directory placeholders only
+portal/storage/**
+!portal/storage/**/
+!portal/storage/**/.gitignore

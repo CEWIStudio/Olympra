@@ -1,0 +1,60 @@
+---
+# Administrator-only test job. Repository code runs with Docker/root privileges.
+- name: Deploy an approved GitLab Compose project at an exact commit
+  hosts: managed
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require immutable revision and approved repository coordinates
+      ansible.builtin.assert:
+        that:
+          - olympra_app is match('^[a-z][a-z0-9-]{0,39}$')
+          - olympra_commit is match('^[0-9a-f]{40}$')
+          - olympra_gitlab_host is match('^[a-z0-9][a-z0-9.-]+[a-z0-9]$')
+          - olympra_repo_path is match('^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)+[.]git$')
+        fail_msg: Configure an approved GitLab host/repository and full 40-character commit SHA.
+    - name: Check Docker Compose is already installed on target
+      ansible.builtin.command:
+        argv: [docker, compose, version]
+      changed_when: false
+    - name: Prepare release directory
+      ansible.builtin.file:
+        path: '/srv/olympra-apps/{{ olympra_app }}/releases'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+    - name: Checkout exact commit using preinstalled read-only deploy key
+      ansible.builtin.git:
+        repo: 'git@{{ olympra_gitlab_host }}:{{ olympra_repo_path }}'
+        dest: '/srv/olympra-apps/{{ olympra_app }}/releases/{{ olympra_commit }}'
+        version: '{{ olympra_commit }}'
+        key_file: '/root/.ssh/olympra-gitlab-readonly'
+        accept_hostkey: false
+        ssh_opts: '-o StrictHostKeyChecking=yes -o IdentitiesOnly=yes'
+        recursive: false
+    - name: Validate Compose definition before making changes
+      ansible.builtin.command:
+        argv: [docker, compose, --project-name, '{{ olympra_app }}', config, --quiet]
+        chdir: '/srv/olympra-apps/{{ olympra_app }}/releases/{{ olympra_commit }}'
+      changed_when: false
+    - name: Start application and require running or healthy containers
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --project-name
+          - '{{ olympra_app }}'
+          - up
+          - --detach
+          - --build
+          - --wait
+          - --wait-timeout
+          - '180'
+        chdir: '/srv/olympra-apps/{{ olympra_app }}/releases/{{ olympra_commit }}'
+      changed_when: true
+    - name: Record last successful source revision
+      ansible.builtin.copy:
+        dest: '/srv/olympra-apps/{{ olympra_app }}/last-successful-commit'
+        content: '{{ olympra_commit }}\n'
+        mode: '0600'

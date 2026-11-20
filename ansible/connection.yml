@@ -1,0 +1,13 @@
+---
+- name: Verify Olympra Ansible connection
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify remote sudo identity
+      ansible.builtin.command: id -u
+      changed_when: false
+      register: olympra_identity
+    - name: Require privileged automation connection
+      ansible.builtin.assert:
+        that: olympra_identity.stdout == '0'

@@ -1,0 +1,28 @@
+---
+- name: Validate revoked account name
+  ansible.builtin.assert:
+    that:
+      - (olympra_marker.path | basename) is match('^[a-z_][a-z0-9_-]{0,30}$')
+      - not (olympra_marker.path | basename).startswith('olympra')
+      - (olympra_marker.path | basename) not in ['root', 'daemon', 'bin', 'sys', 'nobody', 'www-data', 'sshd', '_apt']
+- name: Remove centrally managed key
+  ansible.builtin.file:
+    path: '/etc/ssh/olympra-keys/{{ olympra_marker.path | basename }}'
+    state: absent
+- name: Remove centrally managed sudo
+  ansible.builtin.file:
+    path: '/etc/sudoers.d/olympra-{{ olympra_marker.path | basename }}'
+    state: absent
+- name: Disable revoked account shell
+  ansible.builtin.user:
+    name: '{{ olympra_marker.path | basename }}'
+    shell: /usr/sbin/nologin
+    password_lock: true
+  when: (olympra_marker.path | basename) in ansible_facts.getent_passwd
+- name: End revoked account sessions
+  ansible.builtin.command:
+    argv: ['pkill', '-KILL', '-u', '{{ olympra_marker.path | basename }}']
+  register: olympra_kill
+  changed_when: olympra_kill.rc == 0
+  failed_when: olympra_kill.rc not in [0, 1]
+  when: (olympra_marker.path | basename) in ansible_facts.getent_passwd

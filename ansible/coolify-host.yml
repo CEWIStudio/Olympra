@@ -1,0 +1,89 @@
+---
+- name: Prepare dedicated Coolify deployment account
+  hosts: managed
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require Ubuntu or Debian and a managed key
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == 'Debian'
+          - olympra_coolify_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$')
+    - name: Detect existing account
+      ansible.builtin.getent:
+        database: passwd
+        key: olympra-coolify
+        fail_key: false
+    - name: Check ownership marker
+      ansible.builtin.stat:
+        path: /var/lib/olympra-coolify-managed
+      register: olympra_coolify_marker
+    - name: Refuse unmanaged account adoption
+      ansible.builtin.assert:
+        that: ansible_facts.getent_passwd['olympra-coolify'] == none or olympra_coolify_marker.stat.exists
+    - name: Install Docker Compose plugin from existing Docker repository
+      ansible.builtin.apt:
+        name: docker-compose-plugin
+        state: present
+        update_cache: true
+    - name: Enable the separate system Docker engine
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+    - name: Create dedicated technical account without password authentication
+      ansible.builtin.user:
+        name: olympra-coolify
+        shell: /bin/bash
+        create_home: true
+        password: NP
+    - name: Create restricted key directory
+      ansible.builtin.file:
+        path: /home/olympra-coolify/.ssh
+        state: directory
+        owner: olympra-coolify
+        group: olympra-coolify
+        mode: '0700'
+    - name: Install only dedicated Coolify key
+      ansible.builtin.copy:
+        dest: /home/olympra-coolify/.ssh/authorized_keys
+        content: "{{ olympra_coolify_public_key }}\n"
+        owner: olympra-coolify
+        group: olympra-coolify
+        mode: '0600'
+    - name: Allow explicitly authorized technical Coolify automation
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/olympra-coolify
+        content: "olympra-coolify ALL=(ALL:ALL) NOPASSWD: ALL\n"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+    - name: Create Coolify data directory
+      ansible.builtin.file:
+        path: /data/coolify
+        state: directory
+        owner: olympra-coolify
+        group: olympra-coolify
+        mode: '0700'
+    - name: Create protected helper directory
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Install controlled stack volume helper
+      ansible.builtin.copy:
+        src: '{{ olympra_stack_volume_helper }}'
+        dest: /usr/local/libexec/olympra-stack-volumes
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Record managed ownership
+      ansible.builtin.copy:
+        dest: /var/lib/olympra-coolify-managed
+        content: "Managed by Olympra\n"
+        owner: root
+        group: root
+        mode: '0600'

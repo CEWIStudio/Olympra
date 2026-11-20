@@ -1,0 +1,9 @@
+.fi-simple-layout{background:linear-gradient(90deg,#07111bed,#0b1b2d88),var(--brand-background,url('../images/observatory.png')) center/cover fixed no-repeat}
+.fi-simple-main{border:1px solid #375360!important;background:#0c1925ed!important;border-radius:18px!important;box-shadow:0 30px 100px #0008;backdrop-filter:blur(22px)}
+.fi-simple-header-subheading{color:#9db8c9!important;font-size:13px;line-height:1.7}
+.fi-simple-header-heading{letter-spacing:-.7px}
+.fi-simple-layout .fi-input-wrp{background:#091620!important;border-color:#354f60!important}
+.fi-simple-layout .fi-btn{border-radius:8px}
+
+.fi-simple-layout .fi-btn.fi-color-primary{background:var(--brand-primary,#85dfc4)!important;color:var(--brand-primary-text,#10261f)!important}
+.fi-simple-layout .fi-input-wrp:focus-within{outline-color:var(--brand-accent,#93decf)!important;--tw-ring-color:var(--brand-accent,#93decf)}

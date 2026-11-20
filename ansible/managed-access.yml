@@ -1,0 +1,64 @@
+---
+- name: Apply Olympra personal SSH ACL
+  hosts: managed
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require supported platform
+      ansible.builtin.assert:
+        that: ansible_facts.os_family == 'Debian'
+    - name: Read existing accounts
+      ansible.builtin.getent:
+        database: passwd
+    - name: Create root-managed ACL directories
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '{{ item.mode }}'
+      loop:
+        - {path: /var/lib/olympra-ssh, mode: '0700'}
+        - {path: /etc/ssh/olympra-keys, mode: '0755'}
+    - name: Apply selected personal accounts
+      ansible.builtin.include_tasks: tasks/personal-user.yml
+      loop: '{{ olympra_users }}'
+      loop_control:
+        loop_var: olympra_person
+    - name: Find only Olympra account markers
+      ansible.builtin.find:
+        paths: /var/lib/olympra-ssh
+        patterns: '*'
+        file_type: file
+        follow: false
+      register: olympra_markers
+    - name: Revoke accounts no longer selected
+      ansible.builtin.include_tasks: tasks/revoke-user.yml
+      loop: '{{ olympra_markers.files }}'
+      loop_control:
+        loop_var: olympra_marker
+      when: (olympra_marker.path | basename) not in (olympra_users | map(attribute='name') | list)
+    - name: Configure root-managed personal keys
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/01-olympra-personal.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          Match User {{ (olympra_markers.files | map(attribute='path') | map('basename') | list | join(',')) or 'olympra-never-user' }}
+              AuthorizedKeysFile /etc/ssh/olympra-keys/%u
+              AuthenticationMethods publickey
+              AuthorizedKeysCommand none
+              PermitUserRC no
+              PasswordAuthentication no
+              KbdInteractiveAuthentication no
+          Match all
+      notify: Reload SSH
+    - name: Validate full SSH configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+  handlers:
+    - name: Reload SSH
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded

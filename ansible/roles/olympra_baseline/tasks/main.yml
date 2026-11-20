@@ -1,0 +1,95 @@
+---
+- name: Validate platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+    fail_msg: This test role supports Debian and Ubuntu guests only.
+
+- name: Validate managed users before changing anything
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-z_][a-z0-9_-]{0,30}$')
+      - item.name not in ['root', 'foreman', 'foreman-proxy', 'ansible', 'olympra-automation', 'olympra', 'olympra-apps']
+      - item.state | default('present') in ['present', 'absent']
+      - item.state | default('present') == 'absent' or (item.public_keys | default([]) | length > 0)
+    fail_msg: Invalid user, reserved automation account or missing keys.
+  loop: '{{ olympra_users }}'
+
+- name: Validate public keys
+  ansible.builtin.assert:
+    that:
+      - item.1 is match('^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+( .*)?$')
+      - "'\n' not in item.1"
+  loop: "{{ olympra_users | subelements('public_keys', skip_missing=True) }}"
+
+- name: Install standard packages
+  ansible.builtin.apt:
+    name: '{{ olympra_packages }}'
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create personal accounts with locked passwords
+  ansible.builtin.user:
+    name: '{{ item.name }}'
+    create_home: true
+    shell: /bin/bash
+    password_lock: true
+    state: present
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'present'
+
+- name: Prepare SSH directories
+  ansible.builtin.file:
+    path: '/home/{{ item.name }}/.ssh'
+    state: directory
+    owner: '{{ item.name }}'
+    group: '{{ item.name }}'
+    mode: '0700'
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'present'
+
+- name: Reconcile complete key list for managed personal accounts
+  ansible.builtin.copy:
+    dest: '/home/{{ item.name }}/.ssh/authorized_keys'
+    content: "{{ item.public_keys | join('\n') }}\n"
+    owner: '{{ item.name }}'
+    group: '{{ item.name }}'
+    mode: '0600'
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'present'
+
+- name: Remove revoked personal keys
+  ansible.builtin.file:
+    path: '/home/{{ item.name }}/.ssh/authorized_keys'
+    state: absent
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'absent'
+
+- name: Remove revoked accounts but retain home data
+  ansible.builtin.user:
+    name: '{{ item.name }}'
+    state: absent
+    remove: false
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'absent'
+
+- name: Grant explicitly selected administrators passwordless sudo
+  ansible.builtin.copy:
+    dest: '/etc/sudoers.d/olympra-{{ item.name }}'
+    content: "{{ item.name }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: '/usr/sbin/visudo -cf %s'
+  loop: '{{ olympra_users }}'
+  when:
+    - item.state | default('present') == 'present'
+    - item.sudo | default(false) | bool
+
+- name: Revoke managed sudo grants
+  ansible.builtin.file:
+    path: '/etc/sudoers.d/olympra-{{ item.name }}'
+    state: absent
+  loop: '{{ olympra_users }}'
+  when: item.state | default('present') == 'absent' or not (item.sudo | default(false) | bool)

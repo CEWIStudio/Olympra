@@ -1,0 +1,14 @@
+---
+managed:
+  hosts:
+    test-vm.example.internal:
+      ansible_host: 192.0.2.50
+      ansible_user: olympra-automation
+  vars:
+    ansible_become: true
+    olympra_users:
+      - name: developer
+        public_keys:
+          - 'ssh-ed25519 REPLACE_WITH_REAL_PUBLIC_KEY developer'
+        sudo: false
+        state: present

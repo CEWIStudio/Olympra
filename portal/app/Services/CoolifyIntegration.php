@@ -1,0 +1,264 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Application;
+use App\Models\Deployment;
+use App\Models\ManagedServer;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Symfony\Component\Process\Process;
+
+class CoolifyIntegration
+{
+    public function __construct(private CoolifyClient $client) {}
+
+    private function saveApplication(Application $app, array $data, ?string $uuid = null): void
+    {
+        DB::transaction(function () use ($app, $data, $uuid): void {
+            $current = Application::query()->lockForUpdate()->findOrFail($app->id);
+            $data['access'] = $current->provider_data['access'] ?? [];
+            $data['groupAccess'] = $current->provider_data['groupAccess'] ?? [];
+            $current->update(['provider_data' => $data, 'provider_uuid' => $uuid ?? $current->provider_uuid]);
+            $app->refresh();
+        });
+    }
+
+    private function keyPair(): array
+    {
+        $directory = sys_get_temp_dir().'/olympra-coolify-'.bin2hex(random_bytes(16));
+        abort_unless(mkdir($directory, 0700), 503, 'Tijdelijke sleutelmap niet beschikbaar.');
+        try {
+            $process = new Process(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'olympra-coolify-repository', '-f', $directory.'/key']);
+            $process->setTimeout(15)->run();
+            abort_unless($process->isSuccessful(), 503, 'Repositorysleutel genereren mislukt.');
+
+            return ['private' => file_get_contents($directory.'/key'), 'public' => trim(file_get_contents($directory.'/key.pub'))];
+        } finally {
+            File::deleteDirectory($directory);
+        }
+    }
+
+    public function connect(ManagedServer $server): void
+    {
+        $this->client->assertOrigin($server->coolify);
+        $data = $server->coolify;
+        $data['state'] = 'running';
+        $server->update(['coolify' => $data]);
+        app(AnsibleRunner::class)->run($server, 'coolify', ['source' => 'bundled', 'commit' => 'bundled-0.12.0', 'playbook' => 'coolify-host.yml']);
+        $ssh = config('olympra.ssh_directory');
+        $hostKey = null;
+        foreach (file($ssh.'/known_hosts', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+            $parts = preg_split('/\s+/', trim($line));
+            if (count($parts) >= 3 && in_array($server->host, explode(',', $parts[0]), true) && $parts[1] === 'ssh-ed25519') {
+                $hostKey = $parts[1].' '.$parts[2];
+                break;
+            }
+        }
+        abort_unless($hostKey, 422, 'De geverifieerde VM-hostkey ontbreekt. Geen trust-on-first-use.');
+        if (empty($data['key'])) {
+            // Persist the attempted stage before a write; unknown outcomes require inspection, never replay.
+            $data['stage'] = 'creating_key';
+            $server->update(['coolify' => $data]);
+            $key = $this->client->request('POST', '/security/keys', ['name' => 'Olympra VM '.$server->id, 'private_key' => file_get_contents($ssh.'/coolify_ed25519')]);
+            $data['key'] = $this->client->id($key['uuid'] ?? null);
+            $data['stage'] = 'key_created';
+            $server->update(['coolify' => $data]);
+        }
+        if (empty($data['uuid'])) {
+            $data['stage'] = 'creating_server';
+            $server->update(['coolify' => $data]);
+            $remote = $this->client->request('POST', '/servers', ['name' => $server->name, 'description' => 'Olympra managed '.$server->id,
+                'ip' => $server->host, 'port' => 22, 'user' => 'olympra-coolify', 'private_key_uuid' => $data['key'], 'server_role' => 'both',
+                'proxy_type' => 'none', 'ssh_host_key' => $hostKey, 'instant_validate' => false]);
+            $data['uuid'] = $this->client->id($remote['uuid'] ?? null);
+            $data['stage'] = 'server_created';
+            $server->update(['coolify' => $data]);
+        }
+        $this->client->request('POST', '/servers/'.$this->client->id($data['uuid']).'/validate', ['install' => false]);
+        $data['stage'] = 'validating';
+        $server->update(['coolify' => $data]);
+        $deadline = microtime(true) + 150;
+        do {
+            $remote = $this->client->request('GET', '/servers/'.$this->client->id($data['uuid']));
+            if (($remote['settings']['is_reachable'] ?? false) === true && ($remote['settings']['is_usable'] ?? false) === true && empty($remote['settings']['force_disabled'])) {
+                break;
+            }
+            abort_if(microtime(true) >= $deadline, 502, 'Coolify heeft de VM nog niet bruikbaar verklaard. Controleer de validatie.');
+            usleep(2000000);
+        } while (true);
+        if (empty($data['project'])) {
+            $data['stage'] = 'creating_project';
+            $server->update(['coolify' => $data]);
+            $project = $this->client->request('POST', '/projects', ['name' => $server->name, 'description' => 'Olympra managed '.$server->id]);
+            $data['project'] = $this->client->id($project['uuid'] ?? null);
+        }
+        $data['state'] = 'ready';
+        $data['stage'] = 'ready';
+        $data['error'] = null;
+        $data['host'] = $server->host;
+        $server->update(['coolify' => $data]);
+    }
+
+    public function assertServer(ManagedServer $server): void
+    {
+        $data = $server->coolify;
+        $this->client->assertOrigin($data);
+        abort_unless(($data['state'] ?? '') === 'ready' && ($data['host'] ?? '') === $server->host, 409, 'Koppel deze VM eerst succesvol aan Coolify.');
+        $remote = $this->client->request('GET', '/servers/'.$this->client->id($data['uuid']));
+        abort_unless(($remote['ip'] ?? '') === $server->host && ($remote['user'] ?? '') === 'olympra-coolify', 409, 'De Coolify-serveridentiteit is gewijzigd.');
+        abort_unless(($remote['settings']['is_reachable'] ?? false) === true && ($remote['settings']['is_usable'] ?? false) === true && empty($remote['settings']['force_disabled']), 409, 'Coolify heeft deze VM niet als bereikbaar en bruikbaar bevestigd.');
+    }
+
+    public function provision(Application $app, string $sha): void
+    {
+        $server = ManagedServer::findOrFail($app->server_id);
+        $this->assertServer($server);
+        $config = $app->provider_data;
+        $this->client->assertOrigin($config);
+        if ($app->provider_uuid) {
+            return;
+        }
+        abort_unless(($config['stage'] ?? '') === 'new', 409, 'De eerdere inrichting is niet bevestigd. Controleer Coolify en GitLab; geen automatische dubbele aanmaak.');
+        $pair = $this->keyPair();
+        $gitlab = GitLab::forUser(User::findOrFail($app->user_id));
+        $repository = $gitlab->project($app->project);
+        $config['stage'] = 'creating_repository_key';
+        $this->saveApplication($app, $config);
+        $keyId = $gitlab->createDeployKey($app->project, 'Olympra '.$app->id, $pair['public']);
+        $config['gitlabKeyId'] = $keyId;
+        $config['stage'] = 'creating_private_key';
+        $this->saveApplication($app, $config);
+        $key = $this->client->request('POST', '/security/keys', ['name' => 'Olympra repository '.$app->id, 'private_key' => $pair['private']]);
+        unset($pair);
+        $config['key'] = $this->client->id($key['uuid'] ?? null);
+        $config['stage'] = 'creating_application';
+        $this->saveApplication($app, $config);
+        $config['stage'] = 'creating_destination';
+        $this->saveApplication($app, $config);
+        $destination = $this->client->request('POST', '/servers/'.$this->client->id($server->coolify['uuid']).'/destinations',
+            ['name' => $app->slug, 'network' => 'olympra-'.str_replace('-', '', $app->id), 'type' => 'standalone']);
+        $config['destination'] = $this->client->id($destination['uuid'] ?? null);
+        $config['stage'] = 'creating_application';
+        $this->saveApplication($app, $config);
+        $remote = $this->client->request('POST', '/applications/private-deploy-key', [
+            'name' => $app->slug, 'description' => 'Olympra managed '.$app->id, 'server_uuid' => $server->coolify['uuid'],
+            'project_uuid' => $server->coolify['project'], 'environment_name' => 'production', 'private_key_uuid' => $config['key'], 'destination_uuid' => $config['destination'],
+            'git_repository' => $repository['ssh_url_to_repo'], 'git_branch' => $config['branch'], 'git_commit_sha' => $sha, 'build_pack' => $config['buildPack'],
+            'dockerfile_location' => $config['path'], 'docker_compose_location' => $config['path'], 'ports_exposes' => (string) $app->container_port,
+            'ports_mappings' => $app->port.':'.$app->container_port, 'is_auto_deploy_enabled' => false, 'instant_deploy' => false,
+            'is_preview_deployments_enabled' => false, 'is_force_https_enabled' => false, 'is_git_submodules_enabled' => false,
+        ]);
+        $config['stage'] = 'ready';
+        $config['verifiedSha'] = $sha;
+        $this->saveApplication($app, $config, $this->client->id($remote['uuid'] ?? null));
+    }
+
+    public function remote(Application $app): array
+    {
+        $this->assertServer(ManagedServer::findOrFail($app->server_id));
+        $this->client->assertOrigin($app->provider_data);
+        abort_unless($app->provider_uuid, 409, 'De applicatie is nog niet bij Coolify aangemaakt. Start de eerste deployment.');
+        $remote = $this->client->request('GET', '/applications/'.$this->client->id($app->provider_uuid));
+        // The provider resource must still belong to the originally selected VM project and server.
+        abort_unless(($remote['destination']['server']['uuid'] ?? '') === ManagedServer::findOrFail($app->server_id)->coolify['uuid']
+            && ($remote['description'] ?? '') === 'Olympra managed '.$app->id, 409, 'De applicatie is buiten Olympra verplaatst.');
+
+        return $remote;
+    }
+
+    public function deploy(Application $app, string $sha): array
+    {
+        app(StackSafety::class)->verify($app, $sha);
+        $this->provision($app, $sha);
+        $this->remote($app);
+        $variables = [['key' => 'OLYMPRA_PORT', 'value' => (string) $app->port, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true]];
+        foreach ($app->provider_data['environment'] ?? [] as $key => $value) {
+            $variables[] = ['key' => $key, 'value' => $value, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true];
+        }
+        if ($variables) {
+            $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
+        }
+        $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), ['git_commit_sha' => $sha]);
+        $this->saveApplication($app, [...$app->fresh()->provider_data, 'verifiedSha' => $sha]);
+        $result = $this->client->request('POST', '/deploy', ['uuid' => $app->provider_uuid]);
+        $id = $this->client->id($result['deployments'][0]['deployment_uuid'] ?? null);
+
+        return ['provider' => 'coolify', 'deployment' => $id, 'origin' => $this->client->origin(), 'submittedAt' => now()->toIso8601String()];
+    }
+
+    public function action(Application $app, string $action): array
+    {
+        abort_unless(in_array($action, ['start', 'stop', 'restart'], true), 422);
+        $remote = $this->remote($app);
+        if ($action !== 'stop') {
+            abort_unless(preg_match('/^[a-f0-9]{40}$/D', $app->provider_data['verifiedSha'] ?? '') && ($remote['git_commit_sha'] ?? '') === $app->provider_data['verifiedSha'], 409, 'De buildconfiguratie is niet als gecontroleerde commit vastgelegd. Voer eerst een gecontroleerde deployment uit.');
+        }
+        $this->client->request('POST', '/applications/'.$this->client->id($app->provider_uuid).'/'.$action, $action === 'stop' ? ['docker_cleanup' => false] : []);
+
+        return ['message' => 'Coolify heeft de opdracht ontvangen. Vernieuw de applicatiestatus om het resultaat te zien.'];
+    }
+
+    public function poll(): int
+    {
+        $count = 0;
+        if (! $this->client->settings()['enabled']) {
+            return 0;
+        }
+        foreach (Deployment::where('state', 'submitted')->oldest('updated_at')->limit(10)->get() as $job) {
+            try {
+                $app = Application::findOrFail($job->application_id);
+                // Read-only system monitoring of work already accepted by the provider.
+                abort_unless($app->engine === 'coolify' && $app->server_id === $job->server_id, 409);
+                $this->client->assertOrigin($job->result);
+                $remote = $this->client->request('GET', '/deployments/'.$this->client->id($job->result['deployment']));
+                abort_unless(($remote['application_id'] ?? null) !== null && ($remote['deployment_uuid'] ?? '') === $job->result['deployment'], 502);
+                $state = match ($remote['status'] ?? '') {
+                    'finished' => 'succeeded', 'failed', 'cancelled-by-user', 'cancelled' => 'failed', default => 'submitted'
+                };
+                $job->update(['state' => $state, 'result' => [...$job->result, 'status' => $remote['status'] ?? 'unknown', 'observedAt' => now()->toIso8601String()]]);
+                $count++;
+            } catch (\Throwable) {
+                $job->update(['result' => [...($job->result ?? []), 'pollError' => 'Actuele deploymentstatus niet bereikbaar.', 'checkedAt' => now()->toIso8601String()]]);
+            }
+        }
+
+        return $count;
+    }
+
+    public function refreshStatuses(): int
+    {
+        if (! $this->client->settings()['enabled']) {
+            return 0;
+        }
+        try {
+            $remote = $this->client->request('GET', '/applications');
+        } catch (\Throwable) {
+            return 0;
+        }
+        if (! is_array($remote)) {
+            return 0;
+        }
+        $byId = collect($remote)->keyBy('uuid');
+        $count = 0;
+        foreach (Application::where('engine', 'coolify')->whereNotNull('provider_uuid')->get() as $app) {
+            $value = $byId->get($app->provider_uuid);
+            if (! is_array($value) || ($value['description'] ?? '') !== 'Olympra managed '.$app->id
+                || ($value['destination']['server']['uuid'] ?? '') !== ManagedServer::find($app->server_id)?->coolify['uuid']
+                || ($app->provider_data['origin'] ?? '') !== $this->client->origin()) {
+                continue;
+            }
+            DB::transaction(function () use ($app, $value): void {
+                $current = Application::query()->lockForUpdate()->findOrFail($app->id);
+                if ($current->provider_uuid !== $app->provider_uuid) {
+                    return;
+                }
+                $current->update(['provider_data' => [...$current->provider_data, 'status' => is_string($value['status'] ?? null) ? substr($value['status'], 0, 80) : 'unknown', 'statusObservedAt' => now()->toIso8601String()]]);
+            });
+            $count++;
+        }
+
+        return $count;
+    }
+}

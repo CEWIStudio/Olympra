@@ -1,0 +1,9 @@
+---
+# Explicitly manage users. Omission is NOT revocation; use state: absent.
+olympra_users: []
+olympra_packages:
+  - ca-certificates
+  - curl
+  - git
+  - sudo
+  - qemu-guest-agent

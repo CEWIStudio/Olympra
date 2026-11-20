@@ -1,0 +1,12 @@
+stages: [validate]
+validate-playbooks:
+  stage: validate
+  image: python:3.13-slim
+  before_script:
+    - pip install --no-cache-dir ansible-core==2.21.6
+  script:
+    - python -c "import pathlib,yaml; [yaml.compose(p.read_text()) for p in pathlib.Path('.').rglob('*.yml')]"
+    - ansible-playbook --syntax-check -i validation-inventory.yml managed-access.yml
+    - ansible-playbook --syntax-check -i validation-inventory.yml managed-software.yml
+    - ansible-playbook --syntax-check -i validation-inventory.yml update.yml
+    - ansible-playbook --syntax-check -i validation-inventory.yml connection.yml

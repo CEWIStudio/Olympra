@@ -1,0 +1,60 @@
+services:
+  coolify:
+    image: docker.io/coollabsio/coolify:4.7.5@sha256:ac2259a438f0221e73eca2838c0c929ff2fd304f8345daabc85c910b6c83d6ee
+    container_name: coolify
+    restart: unless-stopped
+    working_dir: /var/www/html
+    env_file: /var/lib/olympra-coolify/source/.env
+    volumes:
+      - /var/lib/olympra-coolify/source/.env:/var/www/html/.env:ro
+      - /var/lib/olympra-coolify/ssh:/var/www/html/storage/app/ssh
+      - /var/lib/olympra-coolify/applications:/var/www/html/storage/app/applications
+      - /var/lib/olympra-coolify/databases:/var/www/html/storage/app/databases
+      - /var/lib/olympra-coolify/services:/var/www/html/storage/app/services
+      - /var/lib/olympra-coolify/backups:/var/www/html/storage/app/backups
+      - /var/lib/olympra-coolify/images:/var/www/html/storage/app/images
+      - /opt/olympra/coolify/bootstrap.php:/opt/olympra-bootstrap.php:ro
+    networks: [coolify, private]
+    extra_hosts: ['host.docker.internal:host-gateway']
+    depends_on:
+      coolify-postgres: {condition: service_healthy}
+      coolify-redis: {condition: service_healthy}
+    healthcheck:
+      test: ['CMD', 'curl', '--fail', 'http://127.0.0.1:8080/api/health']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    logging: {driver: json-file, options: {max-size: 10m, max-file: '3'}}
+  coolify-postgres:
+    image: postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    restart: unless-stopped
+    env_file: /var/lib/olympra-coolify/source/.env
+    environment:
+      POSTGRES_USER: coolify
+      POSTGRES_DB: coolify
+    volumes: ['/var/lib/olympra-coolify/postgres:/var/lib/postgresql/data']
+    networks: [private]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U coolify -d coolify']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  coolify-redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    env_file: /var/lib/olympra-coolify/source/.env
+    command: ['/bin/sh', '-c', 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"']
+    volumes: ['/var/lib/olympra-coolify/redis:/data']
+    networks: [private]
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+networks:
+  private:
+    internal: true
+  coolify:
+    name: olympra-coolify
+    external: true

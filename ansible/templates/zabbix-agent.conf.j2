@@ -1,0 +1,13 @@
+# Managed by Olympra/Ansible; edit the GitLab template for content changes.
+PidFile=/run/zabbix/zabbix_agentd.pid
+LogType=system
+Server={{ olympra_zabbix.server }}
+ServerActive={{ olympra_zabbix.activeServer }}
+Hostname={{ olympra_zabbix.hostname }}
+Timeout=10
+{% if olympra_zabbix.psk | default('') | length > 0 %}
+TLSConnect=psk
+TLSAccept=psk
+TLSPSKIdentity={{ olympra_zabbix.pskIdentity }}
+TLSPSKFile=/etc/zabbix/olympra-agent.psk
+{% endif %}

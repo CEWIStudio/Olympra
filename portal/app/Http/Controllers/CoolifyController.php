@@ -1,0 +1,296 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Jobs\ConnectCoolifyServer;
+use App\Jobs\RunDeployment;
+use App\Models\Application;
+use App\Models\AuditEvent;
+use App\Models\Deployment;
+use App\Models\LocalGroup;
+use App\Models\ManagedServer;
+use App\Models\Setting;
+use App\Models\StackMove;
+use App\Models\User;
+use App\Models\VmProvision;
+use App\Services\CoolifyClient;
+use App\Services\CoolifyIntegration;
+use App\Services\GitLab;
+use App\Services\StackReservations;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+
+class CoolifyController extends Controller
+{
+    private function admin(Request $request): void
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+    }
+
+    public function settings(Request $request, CoolifyClient $client): JsonResponse
+    {
+        $this->admin($request);
+        $data = $client->settings();
+
+        return response()->json(['enabled' => $data['enabled'], 'configured' => (bool) $data['token'], 'version' => '4.7.5', 'profiles' => $data['profiles'] ?? []]);
+    }
+
+    public function saveSettings(Request $request): JsonResponse
+    {
+        $this->admin($request);
+        $data = $request->validate(['enabled' => 'required|boolean', 'profiles' => 'sometimes|array|max:20',
+            'profiles.*' => 'array:id,name,project,branch,buildPack,path', 'profiles.*.id' => ['required', 'distinct', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'],
+            'profiles.*.name' => 'required|string|max:80', 'profiles.*.project' => 'required|integer|min:1',
+            'profiles.*.branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
+            'profiles.*.buildPack' => 'required|in:dockerfile,dockercompose', 'profiles.*.path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D']]);
+        foreach ($data['profiles'] ?? [] as $profile) {
+            abort_if(in_array('..', explode('/', $profile['path']), true), 422, 'Relatieve bovenliggende paden zijn niet toegestaan.');
+        }
+        DB::transaction(function () use ($data): void {
+            $current = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
+            $coolify = $current['coolify'] ?? [];
+            abort_if($data['enabled'] && empty($coolify['token']), 422, 'Installeer eerst de lokale Coolify-service.');
+            Setting::saveCurrent([...$current, 'coolify' => [...$coolify, ...$data]]);
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.settings.updated');
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function test(Request $request, CoolifyClient $client): JsonResponse
+    {
+        $this->admin($request);
+        $version = $client->request('GET', '/version');
+
+        return response()->json(['ok' => true, 'version' => is_string($version) ? substr($version, 0, 80) : 'bereikbaar']);
+    }
+
+    public function server(Request $request, string $id): JsonResponse
+    {
+        $server = ManagedServer::findOrFail($id);
+        abort_unless($server->visibleTo($request->user()), 404);
+        $data = $server->coolify ?? [];
+
+        return response()->json(['state' => $data['state'] ?? 'unlinked', 'environment' => $data['environment'] ?? 'test',
+            'error' => $data['error'] ?? null, 'canLink' => $request->user()->isSuperUser()]);
+    }
+
+    public function connect(Request $request, string $id, CoolifyClient $client): JsonResponse
+    {
+        $this->admin($request);
+        $data = $request->validate(['confirm' => 'required|accepted', 'environment' => 'required|in:test,acceptatie,productie']);
+        $server = ManagedServer::findOrFail($id);
+        abort_unless($server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22
+            && VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
+        abort_unless($client->settings()['enabled'], 422, 'Schakel Coolify eerst in.');
+
+        return Cache::lock('coolify-connect:'.$id, 10)->block(2, function () use ($server, $data, $client, $request): JsonResponse {
+            $server->refresh();
+            $existing = $server->coolify ?? [];
+            if (! empty($existing['origin'])) {
+                $client->assertOrigin($existing);
+            }
+            abort_if(in_array($existing['state'] ?? '', ['queued', 'running', 'ready'], true), 409, 'Deze VM is al gekoppeld of de koppeling loopt nog.');
+            abort_if(str_starts_with($existing['stage'] ?? '', 'creating_'), 409, 'Een eerdere externe aanmaak is niet bevestigd. Controleer de resources eerst; geen automatische herhaling.');
+            $server->update(['coolify' => [...$existing, 'origin' => $client->origin(), 'environment' => $data['environment'], 'state' => 'queued']]);
+            ConnectCoolifyServer::dispatch($server->id, $request->user()->id)->onQueue('provisioning');
+            AuditEvent::record($request->user()->subject, 'coolify.server.connect.queued', $server->id);
+
+            return response()->json(['state' => 'queued'], 202);
+        });
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        return response()->json(Application::where('engine', 'coolify')->get()->filter(fn ($app) => $app->visibleTo($request->user()))->map(fn ($app) => $this->shape($app, $request->user()))->values());
+    }
+
+    public function options(Request $request, CoolifyClient $client): JsonResponse
+    {
+        return response()->json(['groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
+            ->filter(fn ($server) => $server->manageableBy($request->user()) && ($server->coolify['state'] ?? '') === 'ready')
+            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values(),
+            'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
+    }
+
+    public function projects(Request $request): JsonResponse
+    {
+        $data = $request->validate(['ownerId' => 'required|integer|min:1']);
+        abort_unless((int) $data['ownerId'] === $request->user()->id || $request->user()->isSuperUser(), 403);
+        $owner = User::findOrFail($data['ownerId']);
+        abort_unless($owner->is_active, 403);
+
+        return response()->json(GitLab::forUser($owner)->projects((string) $request->query('search', '')));
+    }
+
+    private function stack(Request $request, string $id, bool $write = false): Application
+    {
+        $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_unless($write ? $app->manageableBy($request->user()) : $app->visibleTo($request->user()), 404);
+        abort_if($write && StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Er loopt een niet-afgeronde stackverhuizing.');
+
+        return $app;
+    }
+
+    private function shape(Application $app, User $user): array
+    {
+        $server = ManagedServer::findOrFail($app->server_id);
+        $config = $app->provider_data ?? [];
+        $move = $user->isSuperUser() ? StackMove::where('application_id', $app->id)->latest()->first() : null;
+
+        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'environment' => $server->coolify['environment'] ?? 'test',
+            'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
+            'path' => $config['path'] ?? '/Dockerfile', 'profile' => $config['profile'] ?? null, 'owner' => User::find($app->user_id)?->name ?? 'Verwijderde eigenaar',
+            'stage' => $config['stage'] ?? 'new', 'canManage' => $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
+            'maintenance' => ! empty($config['migration']), 'move' => $move ? ['id' => $move->id, 'state' => $move->state] : null,
+            'status' => $config['status'] ?? ($app->provider_uuid ? 'unknown' : 'not-deployed'), 'statusObservedAt' => $config['statusObservedAt'] ?? null,
+            'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
+            'url' => ($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null];
+    }
+
+    public function show(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        $app = $this->stack($request, $id);
+        $state = 'not-deployed';
+        $error = null;
+        if ($app->provider_uuid) {
+            try {
+                $state = $integration->remote($app)['status'] ?? 'unknown';
+            } catch (\Throwable) {
+                $state = 'unknown';
+                $error = 'Status niet bereikbaar of provideridentiteit gewijzigd.';
+            }
+        }
+        $jobs = Deployment::where('application_id', $app->id)->latest()->limit(15)->get()->map(fn ($job) => ['id' => $job->id, 'state' => $job->state,
+            'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null,
+            'observedAt' => $job->result['observedAt'] ?? null]);
+
+        return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
+            'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
+            'groupAccess' => $request->user()->isSuperUser() ? ($app->provider_data['groupAccess'] ?? []) : null]);
+    }
+
+    public function create(Request $request, CoolifyClient $client): JsonResponse
+    {
+        $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required|integer|min:1',
+            'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
+            'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
+            'port' => 'required|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
+            'profile' => 'nullable|string|max:40', 'ownerId' => 'nullable|integer|min:1']);
+        $server = ManagedServer::findOrFail($data['serverId']);
+        abort_unless($server->manageableBy($request->user()), 403);
+        abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
+        $client->assertOrigin($server->coolify);
+        $owner = ! empty($data['ownerId']) ? User::findOrFail($data['ownerId']) : $request->user();
+        abort_unless($owner->is_active && ($owner->id === $request->user()->id || $request->user()->isSuperUser()), 403);
+        if (! empty($data['profile'])) {
+            $profile = collect($client->settings()['profiles'] ?? [])->firstWhere('id', $data['profile']);
+            abort_unless($profile, 422, 'Dit standaardprofiel bestaat niet meer.');
+            foreach (['project', 'branch', 'buildPack', 'path'] as $field) {
+                $data[$field] = $profile[$field];
+            }
+        }
+        abort_if(in_array('..', explode('/', $data['path']), true), 422);
+        $gitlab = GitLab::forUser($owner);
+        $gitlab->project($data['project']);
+        $gitlab->commit($data['project'], $data['branch']);
+        $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $data, $owner, $client): Application {
+            app(StackReservations::class)->assertFree($server->id, (int) $data['port']);
+            abort_if(Application::where('server_id', $server->id)->where(fn ($query) => $query->where('slug', $data['name'])->orWhere('port', $data['port']))->exists(), 409, 'Naam of hostpoort is al in gebruik.');
+
+            return Application::create(['server_id' => $server->id, 'user_id' => $owner->id, 'slug' => $data['name'], 'project' => $data['project'],
+                'port' => $data['port'], 'container_port' => $data['containerPort'], 'engine' => 'coolify', 'provider_data' => [
+                    'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => []]]);
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.stack.created', $app->id);
+
+        return response()->json(['id' => $app->id], 201);
+    }
+
+    public function action(Request $request, string $id): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $data = $request->validate(['action' => 'required|in:deploy,start,stop,restart']);
+        abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
+        $sha = $data['action'] === 'deploy' ? GitLab::forUser(User::findOrFail($app->user_id))->commit($app->project, $app->provider_data['branch']) : null;
+        abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Er loopt al een stacktaak.');
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $request->user()->id,
+            'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued']);
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($request->user()->subject, 'coolify.stack.'.$data['action'].'.queued', $app->id);
+
+        return response()->json(['state' => 'queued'], 202);
+    }
+
+    public function access(Request $request, string $id): JsonResponse
+    {
+        $this->admin($request);
+        $app = $this->stack($request, $id, true);
+        $data = $request->validate(['access' => 'present|array|max:100', 'access.*' => 'array:userId,role',
+            'access.*.userId' => 'required|integer|distinct|exists:users,id', 'access.*.role' => 'required|in:view,manage',
+            'groups' => 'sometimes|array|max:100', 'groups.*' => 'array:name,role', 'groups.*.name' => 'required|string|distinct|exists:local_groups,name', 'groups.*.role' => 'required|in:view,manage']);
+        $access = [];
+        foreach ($data['access'] as $grant) {
+            abort_unless(User::find($grant['userId'])?->is_active, 422, 'Kies een actieve gebruiker.');
+            $access[(string) $grant['userId']] = $grant['role'];
+        }
+        $groups = array_column($data['groups'] ?? [], 'role', 'name');
+        DB::transaction(function () use ($app, $access, $groups): void {
+            $current = Application::query()->lockForUpdate()->findOrFail($app->id);
+            $current->update(['provider_data' => [...$current->provider_data, 'access' => $access, 'groupAccess' => $groups]]);
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.stack.access.updated', $app->id);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function logs(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $integration->remote($app);
+        $logs = $client->request('GET', '/applications/'.$client->id($app->provider_uuid).'/logs', ['lines' => 100]);
+
+        return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_UNESCAPED_UNICODE), 0, 65536)])->header('Cache-Control', 'no-store');
+    }
+
+    public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyClient $client): JsonResponse
+    {
+        $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_unless($app->manageableBy($request->user()), 404);
+        $job = Deployment::where('application_id', $id)->findOrFail($jobId);
+        if (! empty($job->result['error']) && empty($job->result['deployment'])) {
+            return response()->json(['logs' => $job->result['error']])->header('Cache-Control', 'no-store');
+        }
+        $client->assertOrigin($job->result);
+        $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment'] ?? null));
+        $logs = $data['logs'] ?? 'Nog geen deploymentlog beschikbaar.';
+
+        return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), -65536)])->header('Cache-Control', 'no-store');
+    }
+
+    public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $data = $request->validate(['variables' => 'required|array|max:100', 'variables.*' => 'array:key,value',
+            'variables.*.key' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'], 'variables.*.value' => 'present|nullable|string|max:8192']);
+        foreach ($data['variables'] as &$variable) {
+            abort_if(str_starts_with($variable['key'], 'COOLIFY_') || str_starts_with($variable['key'], 'OLYMPRA_'), 422, 'Deze variabelenaam is gereserveerd voor het platform.');
+            $variable['value'] = $variable['value'] ?? '';
+        }
+        unset($variable);
+        abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de huidige deployment klaar is.');
+        if ($app->provider_uuid) {
+            $integration->remote($app);
+            $client->request('PATCH', '/applications/'.$client->id($app->provider_uuid).'/envs/bulk', ['data' => array_map(fn ($variable) => [...$variable, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true], $data['variables'])]);
+        }
+        DB::transaction(function () use ($app, $data): void {
+            $current = Application::query()->lockForUpdate()->findOrFail($app->id);
+            $current->update(['provider_data' => [...$current->provider_data, 'environment' => [...($current->provider_data['environment'] ?? []), ...array_column($data['variables'], 'value', 'key')]]]);
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.stack.environment.updated', $app->id);
+
+        return response()->json(['ok' => true]);
+    }
+}

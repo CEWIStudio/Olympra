@@ -1,0 +1,81 @@
+---
+- name: Validate personal identity
+  ansible.builtin.assert:
+    that:
+      - olympra_person.name is match('^[a-z_][a-z0-9_-]{0,30}$')
+      - not olympra_person.name.startswith('olympra')
+      - olympra_person.name not in ['root', 'daemon', 'bin', 'sys', 'nobody', 'www-data', 'sshd', '_apt']
+      - olympra_person.managedId | string is match('^[1-9][0-9]*$')
+      - olympra_person.publicKeys | length == 1
+      - olympra_person.publicKeys[0] is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\r\n]*)?$')
+- name: Inspect ownership marker
+  ansible.builtin.stat:
+    path: '/var/lib/olympra-ssh/{{ olympra_person.name }}'
+    follow: false
+  register: olympra_marker_stat
+- name: Read ownership marker
+  ansible.builtin.slurp:
+    src: '/var/lib/olympra-ssh/{{ olympra_person.name }}'
+  register: olympra_marker_value
+  when: olympra_marker_stat.stat.exists and not (olympra_marker_stat.stat.islnk | default(false))
+- name: Refuse unmanaged existing accounts
+  ansible.builtin.assert:
+    that:
+      - not (olympra_marker_stat.stat.islnk | default(false))
+      - olympra_person.name not in ansible_facts.getent_passwd or ((olympra_marker_value.content | default('') | b64decode) == (olympra_person.managedId | string))
+    fail_msg: Existing account is not owned by this Olympra identity.
+- name: Create or enable selected account
+  ansible.builtin.user:
+    name: '{{ olympra_person.name }}'
+    create_home: true
+    shell: /bin/bash
+    password_lock: true
+- name: Store account ownership
+  ansible.builtin.copy:
+    dest: '/var/lib/olympra-ssh/{{ olympra_person.name }}'
+    content: '{{ olympra_person.managedId | string }}'
+    owner: root
+    group: root
+    mode: '0600'
+- name: Inspect externally managed groups
+  ansible.builtin.command:
+    argv: ['id', '-nG', '{{ olympra_person.name }}']
+  changed_when: false
+  register: olympra_person_groups
+- name: Refuse hidden privilege from external groups
+  ansible.builtin.assert:
+    that: olympra_person_groups.stdout.split() | intersect(['sudo', 'wheel', 'admin', 'docker', 'lxd']) | length == 0
+- name: Publish selected public key
+  ansible.builtin.copy:
+    dest: '/etc/ssh/olympra-keys/{{ olympra_person.name }}'
+    content: "{{ olympra_person.publicKeys | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+- name: Grant explicit per-VM sudo
+  ansible.builtin.copy:
+    dest: '/etc/sudoers.d/olympra-{{ olympra_person.name }}'
+    content: "{{ olympra_person.name }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+  when: olympra_person.sudo | bool
+- name: Revoke per-VM sudo when not selected
+  ansible.builtin.file:
+    path: '/etc/sudoers.d/olympra-{{ olympra_person.name }}'
+    state: absent
+  when: not (olympra_person.sudo | bool)
+
+- name: Detect sudo access configured outside Olympra
+  ansible.builtin.command:
+    argv: ['/usr/bin/sudo', '-n', '-l', '-U', '{{ olympra_person.name }}']
+  register: olympra_external_sudo
+  changed_when: false
+  failed_when: false
+  when: not (olympra_person.sudo | bool)
+- name: Refuse to claim sudo is revoked while external sudo rules remain
+  ansible.builtin.assert:
+    that: olympra_external_sudo.rc != 0
+    fail_msg: External sudoers rules still grant this account access; Olympra did not remove external rules.
+  when: not (olympra_person.sudo | bool)

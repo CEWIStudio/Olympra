@@ -1,0 +1,39 @@
+---
+- name: Update selected VM packages
+  hosts: managed
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require Debian or Ubuntu
+      ansible.builtin.assert:
+        that: ansible_facts.os_family == 'Debian'
+    - name: Refresh package cache and install available upgrades
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: safe
+        lock_timeout: 180
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_MODE: a
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: olympra_reboot_marker
+    - name: Inspect default kernel symlink for Debian guests
+      ansible.builtin.stat:
+        path: /vmlinuz
+        follow: false
+        get_checksum: false
+      register: olympra_kernel_link
+    - name: Determine pending reboot
+      ansible.builtin.set_fact:
+        olympra_reboot_needed: "{{ olympra_reboot_marker.stat.exists or ((olympra_kernel_link.stat.islnk | default(false)) and ((olympra_kernel_link.stat.lnk_source | default('') | basename) != 'vmlinuz-' ~ ansible_facts.kernel)) }}"
+    - name: Reboot only when explicitly selected
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+        msg: 'Olympra requested reboot after package updates'
+      when: olympra_reboot_allowed | bool and olympra_reboot_needed | bool
+    - name: Report pending reboot
+      ansible.builtin.set_stats:
+        data:
+          olympra_reboot_required: '{{ olympra_reboot_needed | bool and not (olympra_reboot_allowed | bool) }}'

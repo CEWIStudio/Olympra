@@ -1,0 +1,6 @@
+all:
+  children:
+    managed:
+      hosts:
+        olympra_target:
+          ansible_connection: local

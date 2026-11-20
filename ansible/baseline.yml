@@ -1,0 +1,6 @@
+---
+- name: Apply Olympra baseline to explicitly selected guests
+  hosts: managed
+  become: true
+  roles:
+    - olympra_baseline

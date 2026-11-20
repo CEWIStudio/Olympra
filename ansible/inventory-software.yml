@@ -1,0 +1,34 @@
+---
+- name: Read package, service and Docker inventory
+  hosts: managed
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Collect installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+    - name: Collect service state
+      ansible.builtin.service_facts:
+    - name: Detect Docker executable
+      ansible.builtin.stat:
+        path: /usr/bin/docker
+      register: docker_binary
+    - name: Read container list without environment variables or credentials
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/docker
+          - ps
+          - --all
+          - --no-trunc
+          - --format
+          - !unsafe '{{json .}}'
+      changed_when: false
+      when: docker_binary.stat.exists
+      register: containers
+    - name: Show timestamped inventory in task output
+      ansible.builtin.debug:
+        msg:
+          observed_at: '{{ ansible_facts.date_time.iso8601 }}'
+          packages: '{{ ansible_facts.packages }}'
+          services: '{{ ansible_facts.services }}'
+          containers: '{{ containers.stdout_lines | default([]) }}'

@@ -1,0 +1,82 @@
+---
+- name: Install Olympra software profile
+  hosts: managed
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require Debian or Ubuntu
+      ansible.builtin.assert:
+        that: ansible_facts.os_family == 'Debian'
+    - name: Install selected standard packages
+      ansible.builtin.apt:
+        name: '{{ olympra_packages }}'
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 180
+      when: olympra_packages | length > 0
+    - name: Install distribution Zabbix agent
+      ansible.builtin.apt:
+        name: zabbix-agent
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 180
+      when: olympra_zabbix.enabled | bool
+    - name: Prepare Zabbix runtime directory
+      ansible.builtin.file:
+        path: /run/zabbix
+        state: directory
+        owner: zabbix
+        group: zabbix
+        mode: '0755'
+      when: olympra_zabbix.enabled | bool
+    - name: Configure selected Zabbix agent
+      ansible.builtin.template:
+        src: templates/zabbix-agent.conf.j2
+        dest: /etc/zabbix/zabbix_agentd.conf
+        owner: root
+        group: zabbix
+        mode: '0640'
+      when: olympra_zabbix.enabled | bool
+      no_log: true
+      notify: Restart Zabbix agent
+    - name: Store optional Zabbix PSK
+      ansible.builtin.copy:
+        dest: /etc/zabbix/olympra-agent.psk
+        content: '{{ olympra_zabbix.psk }}'
+        owner: root
+        group: zabbix
+        mode: '0640'
+      when: olympra_zabbix.enabled | bool and (olympra_zabbix.psk | default('') | length > 0)
+      no_log: true
+      notify: Restart Zabbix agent
+    - name: Inspect Olympra Zabbix management marker
+      ansible.builtin.stat:
+        path: /var/lib/olympra-zabbix-managed
+      register: olympra_zabbix_marker
+    - name: Stop previously managed Zabbix agent when deselected
+      ansible.builtin.service:
+        name: zabbix-agent
+        state: stopped
+        enabled: false
+      when: not (olympra_zabbix.enabled | bool) and olympra_zabbix_marker.stat.exists
+    - name: Enable selected Zabbix agent
+      ansible.builtin.service:
+        name: zabbix-agent
+        state: started
+        enabled: true
+      when: olympra_zabbix.enabled | bool
+    - name: Remember Zabbix management ownership
+      ansible.builtin.copy:
+        dest: /var/lib/olympra-zabbix-managed
+        content: 'Olympra Zabbix agent'
+        owner: root
+        group: root
+        mode: '0600'
+      when: olympra_zabbix.enabled | bool
+  handlers:
+    - name: Restart Zabbix agent
+      ansible.builtin.service:
+        name: zabbix-agent
+        state: restarted
