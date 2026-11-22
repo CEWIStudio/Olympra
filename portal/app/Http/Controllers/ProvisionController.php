@@ -12,6 +12,7 @@ use App\Services\OpenTofuConfiguration;
 use App\Services\PlaybookSource;
 use App\Services\ProvisionRecovery;
 use App\Services\Proxmox;
+use App\Services\VmLayout;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -180,7 +181,8 @@ class ProvisionController extends Controller
         $data['sshPolicy'] = true;
         $managed = [];
         abort_if(count($managed) + count($data['sshUsers']) > 10 || count(array_unique(array_column([...$managed, ...$data['sshUsers']], 'name'))) !== count($managed) + count($data['sshUsers']), 422, 'Dubbele SSH-gebruikersnaam of te veel accounts.');
-        $bootstrap->script([...$data['sshUsers'], ...$managed]); // Fail before enqueueing if the public key or payload is invalid.
+        $data['vmRoot'] = app(VmLayout::class)->settings()['root'];
+        $bootstrap->script([...$data['sshUsers'], ...$managed], $data['vmRoot']); // Fail before enqueueing if the public key or payload is invalid.
         $settings = Setting::current()['proxmox'] ?? [];
         $resources = (new Proxmox($settings))->resources();
         $template = collect($resources)->first(fn ($row) => ($row['type'] ?? '') === 'qemu' && (int) ($row['vmid'] ?? 0) === $data['template'] && ! empty($row['template']));

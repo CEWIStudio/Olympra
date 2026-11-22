@@ -11,6 +11,26 @@ bash "$SOURCE/ops/layout.sh"
 . "$SOURCE/ops/platform.sh"
 olympra_platform "$ID" "$VERSION_ID" "$VERSION_CODENAME" || { echo 'Niet-ondersteunde Linux-versie.' >&2; exit 1; }
 FQDN=$(hostname -f)
+# New installs use restricted; existing installs retain their profile until explicitly switched.
+network_profile=${OLYMPRA_NETWORK_PROFILE:-}
+if [[ -z $network_profile && -f /etc/olympra/network-profile ]]; then network_profile=$(cat /etc/olympra/network-profile); fi
+if [[ -z $network_profile ]]; then
+  if [[ -f /var/lib/olympra-installer/complete ]]; then network_profile=legacy; else network_profile=restricted; fi
+fi
+[[ $network_profile == restricted || $network_profile == legacy ]] || { echo 'Ongeldig netwerkprofiel.' >&2; exit 1; }
+if [[ -f /etc/olympra/network-profile ]] && [[ $(cat /etc/olympra/network-profile) == restricted && $network_profile != restricted ]]; then
+  echo 'Geen automatische terugkeer naar externe beheerpoorten.' >&2; exit 1
+fi
+OLYMPRA_HTTPS_PORT=8444
+KUMA_LISTEN=8445
+KUMA_VHOST='*:8445'
+if [[ $network_profile == restricted ]]; then
+  bash "$SOURCE/ops/restrict-management.sh" "$FQDN"
+  OLYMPRA_HTTPS_PORT=443
+  KUMA_LISTEN='127.0.0.1:8445'
+  KUMA_VHOST='127.0.0.1:8445'
+fi
+printf '%s\n' "$network_profile" > /etc/olympra/network-profile
 CERT="/etc/puppetlabs/puppet/ssl/certs/$FQDN.pem"
 KEY="/etc/puppetlabs/puppet/ssl/private_keys/$FQDN.pem"
 CA=/etc/puppetlabs/puppet/ssl/certs/ca.pem
@@ -127,6 +147,24 @@ if grep -q '^DB_QUEUE_RETRY_AFTER=' .env; then
 else
   printf '\nDB_QUEUE_RETRY_AFTER=5700\n' >> .env
 fi
+# Keep the host/IP, but explicitly switch the public port when restricted is selected.
+python3 - "$network_profile" /opt/olympra/.env <<'PYNETWORK'
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit, urlunsplit
+file=Path(sys.argv[2]); lines=file.read_text().splitlines()
+if sys.argv[1] == 'restricted':
+    for index,line in enumerate(lines):
+        if line.startswith('APP_URL='):
+            value=urlsplit(line.partition('=')[2].strip().strip("\"'"))
+            if value.scheme != 'https' or not value.hostname or value.username or value.password or value.port not in (None,443,8444) or value.path not in ('','/') or value.query or value.fragment:
+                raise SystemExit('Ongeldige APP_URL')
+            host='['+value.hostname+']' if ':' in value.hostname else value.hostname
+            lines[index]='APP_URL='+urlunsplit(('https',host,'','',''))
+lines=[line for line in lines if not line.startswith('OLYMPRA_NETWORK_PROFILE=')]
+lines.append('OLYMPRA_NETWORK_PROFILE='+sys.argv[1])
+file.write_text('\n'.join(lines)+'\n')
+PYNETWORK
 # Preserve an explicitly configured IP URL on upgrades as well as FQDN URLs.
 PUBLIC_AUTHORITY=$(python3 "$SOURCE/ops/public-origin.py" /opt/olympra/.env)
 install -d -m 700 -o 1000 -g 1000 /var/lib/olympra-kuma
@@ -158,10 +196,15 @@ fi
   docker compose run --rm --no-deps app php artisan olympra:ssh-reconcile
   docker compose up -d --wait --wait-timeout 300
 
-# Foreman retains 443; the independently authenticated Laravel panel uses 8444.
-cat > /etc/apache2/sites-available/olympra.conf <<EOF
-Listen 8444
-<VirtualHost *:8444>
+# The restricted profile reuses Apache's global 443 listener.
+if [[ $network_profile == legacy ]]; then
+  printf 'Listen 8444\n' > /etc/apache2/sites-available/olympra.conf
+else
+  : > /etc/apache2/sites-available/olympra.conf
+  python3 "$SOURCE/ops/apache-listener.py" >> /etc/apache2/sites-available/olympra.conf
+fi
+cat >> /etc/apache2/sites-available/olympra.conf <<EOF
+<VirtualHost *:$OLYMPRA_HTTPS_PORT>
   ServerName $FQDN
   LimitRequestBody 131072
   SSLEngine on
@@ -193,8 +236,8 @@ if [[ -L /etc/apache2/conf-enabled/olympra.conf ]]; then
   a2disconf olympra
 fi
 cat > /etc/apache2/sites-available/olympra-kuma.conf <<EOF
-Listen 8445
-<VirtualHost *:8445>
+Listen $KUMA_LISTEN
+<VirtualHost $KUMA_VHOST>
   ServerName $FQDN
   SSLEngine on
   SSLCertificateFile $CERT
@@ -214,5 +257,5 @@ if ! grep -Fq '/etc/apache2/sites-enabled/olympra.conf' <<< "$includes"; then
   exit 1
 fi
 systemctl restart apache2
-olympra_https_health "$FQDN" "$CA"
-printf '\nOlympra: https://%s:8444\nNoodlogin: /root/olympra-secrets/olympra-breakglass.txt\n' "$FQDN"
+olympra_https_health "$FQDN" "$CA" "$OLYMPRA_HTTPS_PORT"
+printf '\nOlympra: https://%s:%s\nNoodlogin: /root/olympra-secrets/olympra-breakglass.txt\n' "$FQDN" "$OLYMPRA_HTTPS_PORT"

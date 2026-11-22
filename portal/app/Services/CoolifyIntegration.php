@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Application;
 use App\Models\Deployment;
 use App\Models\ManagedServer;
+use App\Models\StackMove;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -149,6 +150,7 @@ class CoolifyIntegration
             'dockerfile_location' => $config['path'], 'docker_compose_location' => $config['path'], 'ports_exposes' => (string) $app->container_port,
             'ports_mappings' => $app->port.':'.$app->container_port, 'is_auto_deploy_enabled' => false, 'instant_deploy' => false,
             'is_preview_deployments_enabled' => false, 'is_force_https_enabled' => false, 'is_git_submodules_enabled' => false,
+            ...app(StackResources::class)->native($app),
         ]);
         $config['stage'] = 'ready';
         $config['verifiedSha'] = $sha;
@@ -171,17 +173,19 @@ class CoolifyIntegration
     public function deploy(Application $app, string $sha): array
     {
         app(StackSafety::class)->verify($app, $sha);
+        app(CentralDatabase::class)->provision($app);
         $this->provision($app, $sha);
         $this->remote($app);
-        $variables = [['key' => 'OLYMPRA_PORT', 'value' => (string) $app->port, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true]];
-        foreach ($app->provider_data['environment'] ?? [] as $key => $value) {
-            $variables[] = ['key' => $key, 'value' => $value, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true];
+        $variables = [];
+        foreach ([...($app->provider_data['environment'] ?? []), ...app(StackResources::class)->environment($app)] as $key => $value) {
+            $variables[] = ['key' => $key, 'value' => $value, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true,
+                'is_runtime' => true, 'is_buildtime' => str_starts_with($key, 'OLYMPRA_')];
         }
         if ($variables) {
             $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
         }
-        $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), ['git_commit_sha' => $sha]);
-        $this->saveApplication($app, [...$app->fresh()->provider_data, 'verifiedSha' => $sha]);
+        $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), ['git_commit_sha' => $sha, ...app(StackResources::class)->native($app)]);
+        $this->saveApplication($app, [...$app->fresh()->provider_data, 'verifiedSha' => $sha, 'submittedResources' => $app->provider_data['resources'] ?? null]);
         $result = $this->client->request('POST', '/deploy', ['uuid' => $app->provider_uuid]);
         $id = $this->client->id($result['deployments'][0]['deployment_uuid'] ?? null);
 
@@ -193,6 +197,7 @@ class CoolifyIntegration
         abort_unless(in_array($action, ['start', 'stop', 'restart'], true), 422);
         $remote = $this->remote($app);
         if ($action !== 'stop') {
+            abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Resourcegrenzen zijn gewijzigd. Voer eerst een volledige deployment uit.');
             abort_unless(preg_match('/^[a-f0-9]{40}$/D', $app->provider_data['verifiedSha'] ?? '') && ($remote['git_commit_sha'] ?? '') === $app->provider_data['verifiedSha'], 409, 'De buildconfiguratie is niet als gecontroleerde commit vastgelegd. Voer eerst een gecontroleerde deployment uit.');
         }
         $this->client->request('POST', '/applications/'.$this->client->id($app->provider_uuid).'/'.$action, $action === 'stop' ? ['docker_cleanup' => false] : []);
@@ -217,6 +222,13 @@ class CoolifyIntegration
                 $state = match ($remote['status'] ?? '') {
                     'finished' => 'succeeded', 'failed', 'cancelled-by-user', 'cancelled' => 'failed', default => 'submitted'
                 };
+                if ($state === 'succeeded' && ! StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists()) {
+                    try {
+                        app(StackRouting::class)->apply($app);
+                    } catch (\Throwable) {
+                        $job->update(['result' => [...$job->result, 'routingError' => 'Deployment geslaagd; domeinroute niet bevestigd. Controleer centrale routering en deploy opnieuw.']]);
+                    }
+                }
                 $job->update(['state' => $state, 'result' => [...$job->result, 'status' => $remote['status'] ?? 'unknown', 'observedAt' => now()->toIso8601String()]]);
                 $count++;
             } catch (\Throwable) {

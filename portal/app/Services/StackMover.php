@@ -6,8 +6,10 @@ use App\Models\Application;
 use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\StackMove;
+use App\Models\StackRoute;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class StackMover
 {
@@ -35,10 +37,10 @@ class StackMover
             if (str_starts_with($key, 'COOLIFY_')) {
                 continue;
             }
-            $shadow = $key === 'OLYMPRA_PORT' ? (string) $app->port : ($app->provider_data['environment'][$key] ?? null);
+            $shadow = app(StackResources::class)->environment($app)[$key] ?? ($app->provider_data['environment'][$key] ?? null);
             $value = ! empty($variable['is_shown_once']) ? $shadow : ($variable['value'] ?? $shadow);
             abort_unless(is_string($value) && strlen($value) <= 8192, 422, 'Een secret is niet beschikbaar voor overdracht. Sla die eerst opnieuw op via Olympra.');
-            $result[] = ['key' => $key, 'value' => $value, 'is_literal' => (bool) ($variable['is_literal'] ?? true), 'is_preview' => false, 'is_shown_once' => true];
+            $result[] = ['key' => $key, 'value' => $value, 'is_literal' => (bool) ($variable['is_literal'] ?? true), 'is_preview' => false, 'is_shown_once' => true, 'is_runtime' => true, 'is_buildtime' => str_starts_with($key, 'OLYMPRA_')];
         }
 
         return $result;
@@ -47,6 +49,10 @@ class StackMover
     public function plan(Application $app, ManagedServer $target, User $actor): StackMove
     {
         abort_unless($actor->isSuperUser() && $app->engine === 'coolify' && $app->provider_uuid && $app->server_id !== $target->id, 403);
+        abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Deploy gewijzigde resourcegrenzen eerst voordat je een verhuisplan maakt.');
+        if ($route = StackRoute::find($app->id)) {
+            app(StackRouting::class)->active($route->exposure === 'external');
+        }
         $remote = $this->integration->remote($app);
         $this->integration->assertServer($target);
         abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de stacktaken klaar zijn.');
@@ -96,6 +102,7 @@ class StackMover
             'dockerfile_location' => $config['path'], 'docker_compose_location' => $config['path'], 'ports_exposes' => (string) $app->container_port,
             'ports_mappings' => $app->port.':'.$app->container_port, 'is_auto_deploy_enabled' => false, 'instant_deploy' => false,
             'is_preview_deployments_enabled' => false, 'is_force_https_enabled' => false, 'is_git_submodules_enabled' => false,
+            ...app(StackResources::class)->native($app),
         ]);
         $plan['targetUuid'] = $this->client->id($remote['uuid'] ?? null);
         $move->update(['plan' => $plan, 'state' => 'configuring_target']);
@@ -117,18 +124,30 @@ class StackMover
 
     public function finish(StackMove $move, User $actor): void
     {
-        abort_unless($actor->isSuperUser() && $move->state === 'awaiting_verification', 403);
+        abort_unless($actor->isSuperUser() && in_array($move->state, ['awaiting_verification', 'finalizing_route'], true), 403);
         $plan = $move->plan;
         $this->client->assertOrigin($plan);
+        $target = ManagedServer::findOrFail($move->target_id);
+        abort_unless(ManagedServer::findOrFail($move->source_id)->host === ($plan['sourceHost'] ?? '') && $target->host === ($plan['targetHost'] ?? ''), 409, 'Een verhuisadres is gewijzigd; bevestig eerst de oorspronkelijke hostidentiteiten.');
+        $app = Application::findOrFail($move->application_id);
+        abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De oorspronkelijke stackkoppeling is gewijzigd.');
         $deployment = $this->client->request('GET', '/deployments/'.$this->client->id($plan['deployment']));
         abort_unless(($deployment['status'] ?? '') === 'finished' && ($deployment['deployment_uuid'] ?? '') === $plan['deployment'], 409, 'De deployment op de doelserver is nog niet succesvol afgerond.');
         $remote = $this->client->request('GET', '/applications/'.$this->client->id($plan['targetUuid']));
         abort_unless(($remote['description'] ?? '') === 'Olympra managed '.$move->application_id
-            && ($remote['destination']['server']['uuid'] ?? '') === ManagedServer::findOrFail($move->target_id)->coolify['uuid']
+            && ($remote['destination']['server']['uuid'] ?? '') === $target->coolify['uuid']
             && str_starts_with($remote['status'] ?? '', 'running') && ! str_contains($remote['status'], 'unhealthy'), 409, 'Controleer eerst de doelstack; status of identiteit is niet bevestigd.');
+        app(StackRouting::class)->apply($app, $target, $move);
         DB::transaction(function () use ($move, $plan): void {
             $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
             abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De oorspronkelijke stackkoppeling is gewijzigd.');
+            if ($payload = $move->plan['routeCutover']['payload'] ?? null) {
+                $route = StackRoute::query()->lockForUpdate()->find($app->id);
+                abort_unless($route?->state === 'configured'
+                    && $route->sequence === $payload['sequence'] && $route->domain === $payload['domain']
+                    && $route->applied_host === $payload['host'] && $route->exposure === $payload['exposure']
+                    && $route->applied_exposure === $payload['exposure'], 409, 'De bevestigde route is gewijzigd voordat de stackkoppeling kon worden omgezet.');
+            }
             $data = $app->provider_data;
             $data['destination'] = $plan['targetDestination'];
             $data['verifiedSha'] = $plan['sha'];
@@ -140,24 +159,51 @@ class StackMover
 
     public function recover(StackMove $move, User $actor): void
     {
-        abort_unless($actor->isSuperUser() && in_array($move->state, ['failed', 'awaiting_verification'], true), 403);
+        abort_unless($actor->isSuperUser() && in_array($move->state, ['failed', 'awaiting_verification', 'verifying_source'], true), 403);
         $plan = $move->plan;
         $this->client->assertOrigin($plan);
-        if (! empty($plan['targetUuid'])) {
-            $this->client->request('POST', '/applications/'.$this->client->id($plan['targetUuid']).'/stop', ['docker_cleanup' => false]);
-            $snapshot = $this->volumes->inspect(ManagedServer::findOrFail($move->target_id), $plan['targetUuid']);
-            abort_unless(empty($snapshot['running']), 409, 'De doelstack is nog niet bevestigd gestopt. Bron wordt niet gestart.');
-        }
+        $source = ManagedServer::findOrFail($move->source_id);
+        $target = ManagedServer::findOrFail($move->target_id);
+        abort_unless($source->host === ($plan['sourceHost'] ?? '') && $target->host === ($plan['targetHost'] ?? ''), 409, 'Een verhuisadres is gewijzigd; bevestig eerst de oorspronkelijke hostidentiteiten.');
         $app = Application::findOrFail($move->application_id);
         abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De bronkoppeling is gewijzigd.');
-        $sourceSnapshot = $this->volumes->inspect(ManagedServer::findOrFail($move->source_id), $plan['sourceUuid']);
-        if (empty($sourceSnapshot['running'])) {
-            $this->integration->action($app, 'start');
+        if (! empty($plan['targetUuid'])) {
+            $targetUuid = $this->client->id($plan['targetUuid']);
+            if ($move->state !== 'verifying_source') {
+                try {
+                    $this->client->request('POST', '/applications/'.$targetUuid.'/stop', ['docker_cleanup' => false]);
+                } catch (HttpException $error) {
+                    if ($error->getStatusCode() !== 502) {
+                        throw $error;
+                    }
+                    // The stop may have succeeded even though Coolify returned no usable response.
+                }
+            }
+            $snapshot = $this->volumes->inspect($target, $targetUuid);
+            abort_unless(($snapshot['running'] ?? null) === 0, 409, 'De doelstack is nog niet bevestigd gestopt. Controleer het doel voordat je verdergaat.');
         }
+        $sourceSnapshot = $this->volumes->inspect($source, $plan['sourceUuid']);
+        $running = $sourceSnapshot['running'] ?? null;
+        abort_unless(is_int($running) && $running >= 0, 502, 'De containerstatus van de bron kon niet worden vastgesteld.');
+        if ($running === 0 && $move->state !== 'verifying_source') {
+            $move->update(['state' => 'verifying_source']);
+            $this->integration->action($app, 'start');
+            $move->update(['result' => [...($move->result ?? []), 'sourceRestartRequested' => true]]);
+
+            return;
+        }
+        if ($running === 0 || ($this->integration->remote($app)['status'] ?? null) !== 'running:healthy') {
+            $move->update(['state' => 'verifying_source']);
+
+            return;
+        }
+        app(StackRouting::class)->apply($app, $source);
         DB::transaction(function () use ($move, $plan): void {
             $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
             $app->update(['provider_data' => [...$app->provider_data, 'migration' => null], 'auto_deploy' => $plan['automatic']]);
-            $move->update(['state' => 'cancelled', 'result' => [...($move->result ?? []), 'sourceRestartRequested' => true, 'targetDataRetained' => true]]);
+            $result = $move->result ?? [];
+            unset($result['error']);
+            $move->update(['state' => 'cancelled', 'result' => [...$result, 'sourceVerifiedAt' => now()->toIso8601String(), 'targetDataRetained' => true]]);
         });
     }
 }

@@ -1,6 +1,7 @@
 import base64
 import importlib.util
 import io
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -44,6 +45,24 @@ class ExtractionTest(unittest.TestCase):
             self.assertIn('olympra/demo:' + 'a' * 40, build)
             self.assertIn('olympra.commit=' + 'a' * 40, build)
             self.assertEqual(1, len(list(release_root.iterdir())))
+
+    def test_guest_metadata_selects_custom_root_and_legacy_falls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            metadata = Path(folder)/'paths.json'
+            self.assertEqual(Path.home()/'olympra-apps', target.configured_root(metadata))
+            metadata.write_text('{"root":"/srv/dse","apps":"/srv/dse/apps"}')
+            original_stat = Path.stat
+            def unix_stat(path, *args, **kwargs):
+                result = list(original_stat(path, *args, **kwargs))
+                if path == metadata:
+                    result[0] &= ~0o022
+                    result[4] = 0
+                return os.stat_result(result)
+            with patch.object(Path, 'resolve', lambda path: path), patch.object(Path, 'stat', unix_stat):
+                self.assertEqual(Path('/srv/dse/apps'), target.configured_root(metadata))
+            metadata.write_text('{"root":"/srv/../etc","apps":"/srv/../etc/apps"}')
+            with self.assertRaises(ValueError):
+                target.configured_root(metadata)
 
     def test_valid_gitlab_archive_strips_project_root(self):
         with tempfile.TemporaryDirectory() as folder:

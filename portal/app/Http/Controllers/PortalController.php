@@ -18,6 +18,7 @@ use App\Services\GitLab;
 use App\Services\InventoryCollection;
 use App\Services\Proxmox;
 use App\Services\StackReservations;
+use App\Services\VmLayout;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -64,7 +65,7 @@ class PortalController extends Controller
         $user = $request->user();
         $settings = Setting::current();
 
-        return response()->json(['kumaUrl' => $user->role === 'admin' ? 'https://'.$request->getHost().':8445/' : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
+        return response()->json(['restrictedManagement' => config('olympra.network_profile') === 'restricted', 'kumaUrl' => $user->role === 'admin' ? (config('olympra.network_profile') === 'restricted' ? 'http://127.0.0.1:3301/' : 'https://'.$request->getHost().':8445/') : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
             'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
     }
 
@@ -76,7 +77,7 @@ class PortalController extends Controller
         $settings['oidc']['clientSecret'] = '';
         $settings['proxmox'] = [...($settings['proxmox'] ?? []), 'hasSecret' => ! empty($settings['proxmox']['tokenSecret']), 'tokenSecret' => ''];
         $settings['proxmox']['hasCa'] = ! empty($settings['proxmox']['caFile']);
-        unset($settings['oidcVerified'], $settings['proxmox']['caFile'], $settings['ansible'], $settings['kuma'], $settings['zabbix'], $settings['zabbixRegistration'], $settings['coolify']);
+        unset($settings['oidcVerified'], $settings['proxmox']['caFile'], $settings['ansible'], $settings['kuma'], $settings['zabbix'], $settings['zabbixRegistration'], $settings['coolify'], $settings['centralDatabase'], $settings['routing']);
 
         return response()->json($settings);
     }
@@ -211,7 +212,7 @@ class PortalController extends Controller
         $jobs = Deployment::where('server_id', $id)->where(fn ($query) => $query->whereNull('application_id')->orWhereIn('application_id', $apps->pluck('id')))->latest()->limit(30)->get()->map(fn ($job) => ['id' => $job->id, 'created' => $job->created_at->toIso8601String(), 'state' => $job->state,
             'value' => ['action' => $job->action, 'sha' => $job->sha, 'error' => $job->result['error'] ?? null]]);
 
-        return response()->json(['server' => $this->shape($server), 'snapshot' => $server->snapshot, 'deploy' => $server->deployableBy($user), 'jobs' => $jobs, 'inventory' => app(InventoryCollection::class)->settings(),
+        return response()->json(['vmPaths' => app(VmLayout::class)->forServer($server), 'server' => $this->shape($server), 'snapshot' => $server->snapshot, 'deploy' => $server->deployableBy($user), 'jobs' => $jobs, 'inventory' => app(InventoryCollection::class)->settings(),
             'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,
                 'ownerDeleted' => ! User::whereKey($app->user_id)->exists(),
                 'canConfigureHook' => User::whereKey($app->user_id)->exists() && $server->manageableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),

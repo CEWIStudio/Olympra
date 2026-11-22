@@ -13,7 +13,21 @@ import time
 
 os.umask(0o077)
 os.environ['DOCKER_HOST'] = f'unix:///run/user/{os.getuid()}/docker.sock'
-ROOT = Path.home() / 'olympra-apps'
+def configured_root(metadata=Path('/etc/olympra/guest-paths.json')):
+    if not metadata.exists() and not metadata.is_symlink():
+        return Path.home() / 'olympra-apps'
+    if metadata.is_symlink() or not metadata.is_file() or metadata.stat().st_uid != 0 or metadata.stat().st_mode & 0o022 or metadata.stat().st_size > 4096:
+        raise ValueError('Untrusted guest paths metadata')
+    data = json.loads(metadata.read_text())
+    root = data.get('root', '')
+    if not isinstance(root, str) or not re.fullmatch(r'/srv/[a-z][a-z0-9_-]{0,47}', root) or data.get('apps') != root + '/apps':
+        raise ValueError('Invalid guest paths metadata')
+    if Path(root).resolve() != Path(root) or Path(data['apps']).resolve() != Path(data['apps']):
+        raise ValueError('Symlink refused in application path')
+    return Path(data['apps'])
+
+
+ROOT = configured_root()
 
 
 def command(args, timeout=60):

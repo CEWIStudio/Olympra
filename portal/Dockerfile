@@ -1,7 +1,7 @@
 FROM composer:2 AS composer
-FROM php:8.4-cli-trixie AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libicu-dev libzip-dev libsqlite3-dev python3 python3-venv openssh-client unzip git ca-certificates \
-    && docker-php-ext-install -j2 intl zip pcntl pdo_sqlite bcmath \
+FROM php:8.6.0-cli-trixie@sha256:d84acf3155d907afaa5afa9b9457c5f12016b6dc7ade84659f40cdc505cc087d AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libicu-dev libzip-dev libsqlite3-dev libpq-dev python3 python3-venv openssh-client unzip git ca-certificates \
+    && docker-php-ext-install -j2 intl zip pcntl pdo_sqlite pdo_mysql pdo_pgsql bcmath \
     && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/olympra-ansible && /opt/olympra-ansible/bin/pip install --no-cache-dir 'ansible-core==2.21.6'
 COPY resources/provisioning/install-opentofu.py /tmp/install-opentofu.py

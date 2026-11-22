@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate shared-host Compose without evaluating templates or executing code."""
 import json
+import math
 import re
 import sys
 import yaml
@@ -11,7 +12,17 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def validate(document, host_port):
+def validate(document, host_port, policy=None):
+    policy = policy or {}
+    if policy.get("expected") is not None:
+        require(document == policy["expected"], "Catalogussjabloon wijkt af. Download het gekozen Compose-sjabloon opnieuw en commit het in GitLab.")
+    environment = policy.get("environment", {})
+    def resolve(value):
+        value = str(value)
+        for key, replacement in environment.items():
+            value = value.replace("${" + key + "}", str(replacement))
+        return value
+    totals = {"memoryMiB": 0, "cpus": 0, "pids": 0}
     require(isinstance(document, dict) and set(document) <= {'services', 'volumes', 'version'}, 'Alleen services en eigen named volumes zijn toegestaan.')
     services = document.get('services')
     require(isinstance(services, dict) and 1 <= len(services) <= 12, 'Gebruik 1 tot 12 services.')
@@ -20,7 +31,7 @@ def validate(document, host_port):
     for name, options in volumes.items():
         require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name) and options in (None, {}), 'Alleen eigen named volumes zonder external, name of driver-opties zijn toegestaan.')
     port_used = False
-    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'cpus', 'init', 'read_only', 'stop_grace_period'}
+    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period'}
     for name, service in services.items():
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name), 'Ongeldige servicenaam.')
         require(isinstance(service, dict) and set(service) <= allowed, 'Onveilige of niet-ondersteunde service-opties: gebruik geen hostmounts, sockets, privileged, extra netwerken of container_name.')
@@ -31,7 +42,20 @@ def validate(document, host_port):
             require(build == '.' or isinstance(build, dict) and set(build) <= {'context', 'dockerfile', 'target', 'args'} and build.get('context', '.') == '.', 'Buildcontext moet de repository zijn, zonder externe contexts of hostnetwerk.')
             if isinstance(build, dict) and 'dockerfile' in build:
                 require(isinstance(build['dockerfile'], str) and re.fullmatch(r'[A-Za-z0-9_./-]{1,150}', build['dockerfile']) and '..' not in build['dockerfile'].split('/') and not build['dockerfile'].startswith('/'), 'Ongeldig Dockerfilepad.')
+        if policy.get('budget'):
+            memory = resolve(service.get('mem_limit', ''))
+            match = re.fullmatch(r'([0-9]+)([mMgG])', memory)
+            require(match is not None, 'Iedere service moet een eindige mem_limit in MiB (m) of GiB (g) hebben.')
+            memory_mib = int(match[1]) * (1024 if match[2].lower() == 'g' else 1)
+            require(resolve(service.get('memswap_limit', '')) == memory and memory_mib > 0, 'Stel memswap_limit gelijk aan de positieve mem_limit.')
+            cpu = float(resolve(service.get('cpus', 'nan')))
+            pids_value = resolve(service.get('pids_limit', ''))
+            require(math.isfinite(cpu) and cpu > 0 and re.fullmatch(r'[0-9]+', pids_value) and int(pids_value) > 0, 'Iedere service moet positieve eindige CPU- en PID-grenzen hebben.')
+            totals['memoryMiB'] += memory_mib
+            totals['cpus'] += cpu
+            totals['pids'] += int(pids_value)
         for port in service.get('ports') or []:
+            port = resolve(port)
             require(isinstance(port, str) and re.fullmatch(r'(?:'+str(host_port)+r'|\$\{OLYMPRA_PORT\}):[0-9]{1,5}', port) and not port_used, 'Gebruik alleen de toegewezen hostpoort of ${OLYMPRA_PORT}, eenmaal per stack.')
             require(1 <= int(port.split(':')[1]) <= 65535, 'Ongeldige containerpoort.')
             port_used = True
@@ -40,6 +64,9 @@ def validate(document, host_port):
             match = re.fullmatch(r'([A-Za-z][A-Za-z0-9_-]{0,50}):(/[A-Za-z0-9_./-]+)(:ro)?', mount)
             require(match and match[1] in volumes and '..' not in match[2].split('/'), 'Bindmounts en volumes van andere stacks zijn niet toegestaan.')
         require(service.get('restart', 'unless-stopped') in ('no', 'always', 'unless-stopped', 'on-failure'), 'Ongeldig herstartbeleid.')
+    if policy.get('budget'):
+        for key, value in totals.items():
+            require(value <= policy['budget'][key] + 0.000001, 'De som van containergrenzen overschrijdt het stackbudget.')
     return {'ok': True, 'services': len(services), 'volumes': list(volumes)}
 
 
@@ -47,7 +74,7 @@ try:
     content = sys.stdin.read(131073)
     require(len(content.encode()) <= 131072 and content.count('\n') <= 3000, 'Composebestand is te groot.')
     require(not re.search(r'(^|\s)[&*!][A-Za-z]', content), 'YAML-tags en anchors zijn niet toegestaan.')
-    result = validate(yaml.safe_load(content), int(sys.argv[1]))
+    result = validate(yaml.safe_load(content), int(sys.argv[1]), json.loads(sys.argv[2]) if len(sys.argv) > 2 else None)
     print(json.dumps(result))
 except yaml.YAMLError:
     print(json.dumps({'ok': False, 'error': 'Ongeldige YAML; parserdetails worden niet opgeslagen.'}))

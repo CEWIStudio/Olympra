@@ -29,7 +29,7 @@ Groepen regelen toegang tot serverpagina's. De rol regelt welke acties zijn
 1. Maak in jullie bestaande Authentik een Application en confidential OAuth2/
    OpenID-provider. Gebruik authorization code met PKCE/S256.
 2. Stel de strict redirect URI in op
-   `https://<hub-host>:8444/auth/authentik/callback`; host en poort moeten kloppen.
+   `https://<hub-host>/auth/authentik/callback`; host en poort moeten kloppen. Legacy-installaties gebruiken nog :8444; bij omschakelen naar het beperkte 443-profiel moet de redirect worden bijgewerkt.
 3. Gebruik scopes **openid, profile, email**. De gebruiker moet hetzelfde
    e-mailadres hebben als zijn lokale Olympra-account. Geef alleen gewenste
    personen toegang tot de applicatie. MFA kan via Authentik worden afgedwongen.

@@ -270,6 +270,9 @@ class AutomationTest extends TestCase
         $this->postJson('/api/zabbix/settings', ['enabled' => true, 'server' => 'zabbix.example.test', 'activeServer' => 'proxy.example.test', 'psk' => str_repeat('b', 64), 'pskIdentity' => 'new-vms'])->assertOk();
         $id = $this->postJson('/api/proxmox/provisions', $this->plan())->assertAccepted()->json('id');
         $row = VmProvision::findOrFail($id);
+        $this->assertSame('/srv/olympra', $row->plan['vmRoot']);
+        $this->putJson('/api/system/vm-paths', ['root' => '/srv/dse'])->assertOk();
+        $this->assertSame('/srv/olympra', $row->fresh()->plan['vmRoot']);
         $this->assertTrue($row->plan['applySoftware']);
         $this->assertTrue($row->plan['softwareProfile']['zabbix']['enabled']);
         $this->assertSame('zabbix.example.test', $row->plan['softwareProfile']['zabbix']['server']);

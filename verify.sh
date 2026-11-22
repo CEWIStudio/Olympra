@@ -4,6 +4,7 @@ set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 bash -n install.sh
 bash -n ops/install-hub.sh
+bash -n ops/restrict-management.sh
 bash -n ops/platform.sh
 bash -n ops/test_platform.sh
 bash ops/test_platform.sh

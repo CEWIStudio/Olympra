@@ -16,7 +16,10 @@ use App\Models\VmProvision;
 use App\Services\CoolifyClient;
 use App\Services\CoolifyIntegration;
 use App\Services\GitLab;
+use App\Services\StackCatalog;
 use App\Services\StackReservations;
+use App\Services\StackResources;
+use App\Services\StackRouting;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -109,7 +112,7 @@ class CoolifyController extends Controller
 
     public function options(Request $request, CoolifyClient $client): JsonResponse
     {
-        return response()->json(['groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
+        return response()->json(['routing' => ['enabled' => app(StackRouting::class)->settings()['enabled'], 'baseDomain' => app(StackRouting::class)->settings()['baseDomain']], 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
             ->filter(fn ($server) => $server->manageableBy($request->user()) && ($server->coolify['state'] ?? '') === 'ready')
             ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values(),
             'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
@@ -146,8 +149,10 @@ class CoolifyController extends Controller
             'stage' => $config['stage'] ?? 'new', 'canManage' => $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
             'maintenance' => ! empty($config['migration']), 'move' => $move ? ['id' => $move->id, 'state' => $move->state] : null,
             'status' => $config['status'] ?? ($app->provider_uuid ? 'unknown' : 'not-deployed'), 'statusObservedAt' => $config['statusObservedAt'] ?? null,
-            'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
-            'url' => ($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null];
+            'catalog' => $config['catalog'] ?? null, 'databaseMode' => $config['databaseMode'] ?? 'none', 'resources' => $config['resources'] ?? null,
+            'database' => app(StackCatalog::class)->connection($app),
+            'routing' => app(StackRouting::class)->shape($app), 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
+            'url' => app(StackRouting::class)->shape($app)['url'] ?? (($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null)];
     }
 
     public function show(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
@@ -164,7 +169,7 @@ class CoolifyController extends Controller
             }
         }
         $jobs = Deployment::where('application_id', $app->id)->latest()->limit(15)->get()->map(fn ($job) => ['id' => $job->id, 'state' => $job->state,
-            'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null,
+            'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null, 'routingError' => $job->result['routingError'] ?? null,
             'observedAt' => $job->result['observedAt'] ?? null]);
 
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
@@ -178,7 +183,14 @@ class CoolifyController extends Controller
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
             'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
             'port' => 'required|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
-            'profile' => 'nullable|string|max:40', 'ownerId' => 'nullable|integer|min:1']);
+            'profile' => 'nullable|string|max:40', 'ownerId' => 'nullable|integer|min:1',
+            'exposure' => 'sometimes|in:internal,external', 'domain' => 'nullable|string|max:253', 'publish' => 'sometimes|boolean', 'catalog' => 'nullable|string|max:40', 'databaseMode' => 'sometimes|in:none,stack,central', 'resources' => 'sometimes|array:memoryMiB,cpus,pids']);
+        $data['exposure'] = $data['exposure'] ?? 'internal';
+        abort_if($data['exposure'] === 'external' && empty($data['domain']), 422, 'Externe publicatie vereist een domein.');
+        if (! empty($data['domain'])) {
+            abort_unless($data['exposure'] === 'internal' || ($data['publish'] ?? false), 422, 'Bevestig dat het domein via de tunnel wordt gepubliceerd.');
+            $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure']);
+        }
         $server = ManagedServer::findOrFail($data['serverId']);
         abort_unless($server->manageableBy($request->user()), 403);
         abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
@@ -192,6 +204,18 @@ class CoolifyController extends Controller
                 $data[$field] = $profile[$field];
             }
         }
+        $catalog = app(StackCatalog::class);
+        $profile = $catalog->profile($data['catalog'] ?? null);
+        $data['databaseMode'] = $data['databaseMode'] ?? ($profile && $profile['database'] ? 'stack' : 'none');
+        abort_if(! $profile && $data['databaseMode'] !== 'none', 422, 'Kies een catalogusprofiel voor databasebeheer.');
+        if ($profile) {
+            abort_if(! empty($data['profile']), 422, 'Kies een catalogusprofiel of een eigen bronprofiel.');
+            $catalog->compose($data['catalog'], $data['databaseMode']);
+            $data['buildPack'] = 'dockercompose';
+            abort_unless($data['path'] === '/docker-compose.yml', 422, 'Catalogusstacks gebruiken /docker-compose.yml in de repository-root.');
+        }
+        $data['resources'] = app(StackResources::class)->validate($data['resources'] ?? ['memoryMiB' => 1536, 'cpus' => 2, 'pids' => 384]);
+        $catalog->allocations($data['catalog'] ?? null, $data['databaseMode'], $data['resources']);
         abort_if(in_array('..', explode('/', $data['path']), true), 422);
         $gitlab = GitLab::forUser($owner);
         $gitlab->project($data['project']);
@@ -200,9 +224,18 @@ class CoolifyController extends Controller
             app(StackReservations::class)->assertFree($server->id, (int) $data['port']);
             abort_if(Application::where('server_id', $server->id)->where(fn ($query) => $query->where('slug', $data['name'])->orWhere('port', $data['port']))->exists(), 409, 'Naam of hostpoort is al in gebruik.');
 
-            return Application::create(['server_id' => $server->id, 'user_id' => $owner->id, 'slug' => $data['name'], 'project' => $data['project'],
-                'port' => $data['port'], 'container_port' => $data['containerPort'], 'engine' => 'coolify', 'provider_data' => [
-                    'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => []]]);
+            return DB::transaction(function () use ($server, $data, $owner, $client): Application {
+                $app = Application::create(['server_id' => $server->id, 'user_id' => $owner->id, 'slug' => $data['name'], 'project' => $data['project'],
+                    'port' => $data['port'], 'container_port' => $data['containerPort'], 'engine' => 'coolify', 'provider_data' => [
+                        'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => [],
+                        'catalog' => $data['catalog'] ?? null, 'databaseMode' => $data['databaseMode'], 'resources' => $data['resources'],
+                        ...(! empty($data['catalog']) ? app(StackCatalog::class)->credentials($data['catalog'], $data['databaseMode'], $data['name']) : [])]]);
+                if (! empty($data['domain'])) {
+                    app(StackRouting::class)->reserve($app, $data['domain'], $data['exposure']);
+                }
+
+                return $app;
+            });
         });
         AuditEvent::record($request->user()->subject, 'coolify.stack.created', $app->id);
 
@@ -277,13 +310,14 @@ class CoolifyController extends Controller
             'variables.*.key' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'], 'variables.*.value' => 'present|nullable|string|max:8192']);
         foreach ($data['variables'] as &$variable) {
             abort_if(str_starts_with($variable['key'], 'COOLIFY_') || str_starts_with($variable['key'], 'OLYMPRA_'), 422, 'Deze variabelenaam is gereserveerd voor het platform.');
+            abort_if(in_array($variable['key'], $app->provider_data['managedEnvironmentKeys'] ?? [], true), 422, 'Deze verbindingsgegevens worden door Olympra beheerd.');
             $variable['value'] = $variable['value'] ?? '';
         }
         unset($variable);
         abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de huidige deployment klaar is.');
         if ($app->provider_uuid) {
             $integration->remote($app);
-            $client->request('PATCH', '/applications/'.$client->id($app->provider_uuid).'/envs/bulk', ['data' => array_map(fn ($variable) => [...$variable, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true], $data['variables'])]);
+            $client->request('PATCH', '/applications/'.$client->id($app->provider_uuid).'/envs/bulk', ['data' => array_map(fn ($variable) => [...$variable, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true, 'is_runtime' => true, 'is_buildtime' => false], $data['variables'])]);
         }
         DB::transaction(function () use ($app, $data): void {
             $current = Application::query()->lockForUpdate()->findOrFail($app->id);

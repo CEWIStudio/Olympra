@@ -48,6 +48,19 @@ class SystemPathsTest extends TestCase
         $this->assertSame('/srv/olympra', json_decode(file_get_contents($this->file), true)['root']);
     }
 
+    public function test_vm_defaults_are_separate_authorized_and_reject_unsafe_roots(): void
+    {
+        $this->getJson('/api/system/vm-paths')->assertUnauthorized();
+        $this->actingAs($this->actor('operator'))->putJson('/api/system/vm-paths', ['root' => '/srv/dse'])->assertForbidden();
+        $this->actingAs($this->actor())->getJson('/api/system/vm-paths')->assertOk()->assertJsonPath('root', '/srv/olympra');
+        $this->putJson('/api/system/vm-paths', ['root' => '/srv/dse'])->assertOk()->assertJsonPath('apps', '/srv/dse/apps');
+        foreach (['/etc', '/srv', '/srv/../etc', '/srv/dse/apps', '/srv/dse;id', '/srv/DSE'] as $root) {
+            $this->putJson('/api/system/vm-paths', ['root' => $root])->assertUnprocessable();
+        }
+        $this->getJson('/api/system/vm-paths')->assertOk()->assertJsonPath('root', '/srv/dse');
+        $this->assertFileDoesNotExist($this->file);
+    }
+
     public function test_legacy_installations_are_identified_and_missing_or_invalid_metadata_is_not_presented_as_configured(): void
     {
         $this->actingAs($this->actor())->getJson('/api/system/paths')->assertStatus(503);

@@ -108,7 +108,7 @@ class StackMoveController extends Controller
         $this->admin($request);
         $request->validate(['confirm' => 'required|accepted', 'applicationChecked' => 'required|accepted']);
         $move = StackMove::findOrFail($id);
-        $mover->finish($move, $request->user());
+        Cache::lock('stack-move-finalize:'.$id, 1900)->block(2, fn () => $mover->finish($move->fresh(), $request->user()));
         AuditEvent::record($request->user()->subject, 'stack.move.completed', $move->id);
 
         return response()->json($this->shape($move->fresh()));
@@ -119,9 +119,11 @@ class StackMoveController extends Controller
         $this->admin($request);
         $request->validate(['confirm' => 'required|accepted', 'discardTargetChanges' => 'required|accepted']);
         $move = StackMove::findOrFail($id);
-        $mover->recover($move, $request->user());
-        AuditEvent::record($request->user()->subject, 'stack.move.source_recovery.requested', $move->id);
+        Cache::lock('stack-move-finalize:'.$id, 1900)->block(2, fn () => $mover->recover($move->fresh(), $request->user()));
+        $move->refresh();
+        $verified = $move->state === 'cancelled';
+        AuditEvent::record($request->user()->subject, $verified ? 'stack.move.source_recovery.verified' : 'stack.move.source_recovery.pending', $move->id);
 
-        return response()->json($this->shape($move->fresh()));
+        return response()->json($this->shape($move), $verified ? 200 : 202);
     }
 }

@@ -208,6 +208,7 @@ class CoolifyIntegrationTest extends TestCase
         $owner = $this->actor();
         $app = $this->stack($owner);
         $grantee = $this->actor();
+        $app->update(['provider_data' => [...$app->provider_data, 'resources' => ['memoryMiB' => 512, 'cpus' => 1.0, 'pids' => 128], 'environment' => ['APP_SECRET' => 'runtime-secret-fixture']]]);
         GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
         $this->mock(StackSafety::class)->shouldReceive('verify')->once()->andReturn(['ok' => true]);
         Http::fake(function (Request $request) use ($app, $grantee) {
@@ -236,6 +237,10 @@ class CoolifyIntegrationTest extends TestCase
             }
             if ($path === '/api/v1/applications/private-deploy-key') {
                 $this->assertSame('stack-network', $request['destination_uuid']);
+                $this->assertSame('512m', $request['limits_memory']);
+                $this->assertSame('512m', $request['limits_memory_swap']);
+                $this->assertSame('1', $request['limits_cpus']);
+                $this->assertSame('--pids-limit=128', $request['custom_docker_run_options']);
                 $this->assertSame('repository-key', $request['private_key_uuid']);
                 $this->assertFalse($request['is_auto_deploy_enabled']);
                 $this->assertFalse($request['instant_deploy']);
@@ -248,6 +253,11 @@ class CoolifyIntegrationTest extends TestCase
                 return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
             }
             if ($path === '/api/v1/applications/new-application/envs/bulk') {
+                $secret = collect($request['data'])->firstWhere('key', 'APP_SECRET');
+                $this->assertTrue($secret['is_runtime']);
+                $this->assertFalse($secret['is_buildtime']);
+                $this->assertTrue($secret['is_shown_once']);
+
                 return Http::response([], 201);
             }
             if ($path === '/api/v1/applications/new-application') {

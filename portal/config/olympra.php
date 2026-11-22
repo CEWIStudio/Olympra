@@ -1,6 +1,6 @@
 <?php
 
-return ['zabbix_ca_directory' => env('OLYMPRA_ZABBIX_CA_DIRECTORY', '/var/lib/olympra/zabbix-ca'), 'kuma_internal_url' => env('OLYMPRA_KUMA_INTERNAL_URL', 'http://uptime-kuma:3001'),
+return ['network_profile' => env('OLYMPRA_NETWORK_PROFILE', 'legacy'), 'zabbix_ca_directory' => env('OLYMPRA_ZABBIX_CA_DIRECTORY', '/var/lib/olympra/zabbix-ca'), 'kuma_internal_url' => env('OLYMPRA_KUMA_INTERNAL_URL', 'http://uptime-kuma:3001'),
     'layout_file' => env('OLYMPRA_LAYOUT_FILE', '/etc/olympra/paths.json'),
     'coolify_url' => 'http://coolify:8080',
     'stack_python' => env('OLYMPRA_STACK_PYTHON', '/opt/olympra-ansible/bin/python3'),

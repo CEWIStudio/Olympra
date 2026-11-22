@@ -21,6 +21,7 @@ const pageInfo = {
   applications: ['Applicaties', 'Applicaties', 'box'], deployments: ['Taken & deployments', 'Applicaties', 'activity'], gitlab: ['Mijn GitLab', 'Applicaties', 'git'],
   'settings/inventory': ['Inventarisatie','Beheer','server',true],
   stacks: ['Stacks','Applicaties','layers'],
+  'settings/routing': ['Domeinroutering','Beheer','layers',true],
   'settings/coolify': ['Coolify en stackprofielen','Beheer','layers',true],
   'settings/system': ['Systeem en paden','Beheer','settings',true],
   'settings/zabbix': ['Zabbix','Beheer','activity',true],
@@ -111,7 +112,7 @@ async function renderRoute() {
     const info = pageInfo[route];
     if (!info || (info[3] && me.actor.role !== 'admin')) { await dashboard(); return; }
     const views = { dashboard, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
-    if(route==='settings/coolify')await coolifySettingsPage(); else if(route==='settings/system')await systemPathsPage(); else if(route==='settings/zabbix')await zabbixSettingsPage(); else if(route==='settings/inventory')await inventorySettingsPage(); else if (route === 'settings/ansible') await ansibleSettingsPage(); else if (route === 'settings/monitoring') await monitoringPage(); else if (route === 'settings/branding') await brandingPage(); else if (route.startsWith('settings/')) await settings(route.split('/')[1]); else await views[route]();
+    if(route==='settings/routing')await routingSettingsPage(); else if(route==='settings/coolify')await coolifySettingsPage(); else if(route==='settings/system')await systemPathsPage(); else if(route==='settings/zabbix')await zabbixSettingsPage(); else if(route==='settings/inventory')await inventorySettingsPage(); else if (route === 'settings/ansible') await ansibleSettingsPage(); else if (route === 'settings/monitoring') await monitoringPage(); else if (route === 'settings/branding') await brandingPage(); else if (route.startsWith('settings/')) await settings(route.split('/')[1]); else await views[route]();
   } catch (error) { if (error.name !== 'AbortError') { clear('Pagina niet beschikbaar', error.message, route); root.append(button('Opnieuw proberen', renderRoute)); } }
 }
 async function session(render = true) {
@@ -119,7 +120,7 @@ async function session(render = true) {
   document.querySelector('.brand').textContent = me.name;
   nav.replaceChildren();
   if (!me.actor) { location.href = '/login'; return; }
-  const groups = [['Werkruimte', ['dashboard']], ['Infrastructuur', ['servers', 'provision', 'templates']], ['Applicaties', ['stacks','applications', 'deployments', 'gitlab']], ['Beheer', ['users','groups','settings', 'settings/proxmox', 'settings/authentik', 'settings/gitlab', 'settings/ansible', 'settings/coolify', 'settings/zabbix', 'settings/monitoring', 'audit']]];
+  const groups = [['Werkruimte', ['dashboard']], ['Infrastructuur', ['servers', 'provision', 'templates']], ['Applicaties', ['stacks','applications', 'deployments', 'gitlab']], ['Beheer', ['users','groups','settings', 'settings/proxmox', 'settings/authentik', 'settings/gitlab', 'settings/ansible', 'settings/coolify', 'settings/routing', 'settings/zabbix', 'settings/monitoring', 'audit']]];
   for (const [label, pages] of groups) {
     const allowed = pages.filter(page => !pageInfo[page][3] || me.actor.role === 'admin'); if (!allowed.length) continue;
     const section = append(node('div', undefined, 'nav-group'), node('p', label, 'nav-group-label'));
@@ -525,7 +526,7 @@ async function settings(section = '') {
   const data = await api('/settings');
   if (!section) {
     const grid = node('div', undefined, 'settings-grid');
-    for (const [key, title, text, symbol] of [['coolify','Coolify en stackprofielen','Applicatiemotor en herbruikbare GitLab-stackprofielen.','layers'],['system','Systeem en paden','Installatiemap, opslag en stackpaden.','settings'],['inventory','Inventarisatie','Automatische verzameling en interval','server'],['ansible','Ansible','GitLab-playbooks en standaardpakketten.','activity'],['zabbix','Zabbix','Centrale server/proxy en agentinstellingen voor nieuwe VM’s.','activity'], ['monitoring','Uptime Kuma','Centrale beschikbaarheidsbewaking op deze hub.','activity'], ['branding','Branding','Bedrijfslogo, achtergrond en bedrijfskleuren.','layers'], ['general','Algemeen','Naam en uitstraling van jouw hub.','settings'], ['proxmox','Proxmox','API-koppeling, verbindingstest en VM-templates.','server'], ['authentik','Authentik','Single sign-on, groepsrollen en de lokale noodlogin.','shield'], ['gitlab','GitLab-server','Stel jullie eigen GitLab-server centraal in.','git']]) grid.append(shortcut(title, text, symbol, 'settings/'+key));
+    for (const [key, title, text, symbol] of [['routing','Domeinroutering','Centrale Traefik-VM en Cloudflare Tunnel.','layers'],['coolify','Coolify en stackprofielen','Applicatiemotor en herbruikbare GitLab-stackprofielen.','layers'],['system','Systeem en paden','Installatiemap, opslag en stackpaden.','settings'],['inventory','Inventarisatie','Automatische verzameling en interval','server'],['ansible','Ansible','GitLab-playbooks en standaardpakketten.','activity'],['zabbix','Zabbix','Centrale server/proxy en agentinstellingen voor nieuwe VM’s.','activity'], ['monitoring','Uptime Kuma','Centrale beschikbaarheidsbewaking op deze hub.','activity'], ['branding','Branding','Bedrijfslogo, achtergrond en bedrijfskleuren.','layers'], ['general','Algemeen','Naam en uitstraling van jouw hub.','settings'], ['proxmox','Proxmox','API-koppeling, verbindingstest en VM-templates.','server'], ['authentik','Authentik','Single sign-on, groepsrollen en de lokale noodlogin.','shield'], ['gitlab','GitLab-server','Stel jullie eigen GitLab-server centraal in.','git']]) grid.append(shortcut(title, text, symbol, 'settings/'+key));
     root.append(grid); return;
   }
   root.append(routeLink('settings', '← Alle instellingen', 'text-link'));
@@ -1022,6 +1023,7 @@ async function monitoringPage() {
   clear('Uptime Kuma','Beschikbaarheid, automatische VM-monitors en toegang tot monitoring.','settings/monitoring');
   const [data,servers,groups]=await Promise.all([api('/monitoring/settings'),api('/servers'),api('/groups')]);
   const link=node('a','Uptime Kuma openen →','button');link.href=me.kumaUrl || ('https://'+location.hostname+':8445/');link.target='_blank';link.rel='noopener';const pageHeading=root.querySelector('.page-heading');pageHeading.classList.add('monitoring-heading');pageHeading.append(link);
+  if(me.restrictedManagement)root.append(node('p','Kuma-beheer is alleen lokaal bereikbaar. Start op je werkplek: ssh -N -L 3301:127.0.0.1:3301 <beheerder>@<hub>. Open daarna Uptime Kuma via de knop. De dashboardkoppeling werkt intern zonder tunnel.','muted'));
   const columns=node('div',undefined,'ansible-settings-grid monitoring-setup-grid');root.append(columns);
   const config=panel('Dashboard & automatische registratie');columns.append(config);
   const enabled=field(config,'Kuma op het dashboard tonen','','checkbox');enabled.checked=data.enabled;
@@ -1134,6 +1136,12 @@ async function systemPathsPage() {
   card.append(table(['Onderdeel','Hostpad'],[['Basisinstelling · OLYMPRA_ROOT',data.root],['Applicatie',data.application],['Olympra-opslag',data.storage],['Coolify-opslag',data.coolifyStorage],['Technische SSH-sleutels',data.ssh],['Stackopslag',data.stacks]]));
   card.append(node('p',data.migrationRequired?'Deze installatie gebruikt nog de bestaande applicatiemap. De ingestelde doelmap is nog niet door een datamigratie geactiveerd.':'Het basispad is bij installatie vastgelegd.','muted'));
   card.append(node('p','Een ander basispad kies je bij een schone installatie met OLYMPRA_ROOT. Verplaatsen van een bestaande installatie vereist controle van data, Docker-mounts en rechten; alleen deze tekstinstelling wijzigen verplaatst geen bestanden.','muted'));
+  const vm=await api('/system/vm-paths');const targets=panel('Mappen op nieuwe doel-VM’s');root.append(targets);
+  const vmRoot=field(targets,'Applicatiebasis op doel-VM’s',vm.root);vmRoot.placeholder='/srv/dse';
+  const preview=node('p','','muted');const update=()=>{preview.textContent=vmRoot.value+'/apps · '+vmRoot.value+'/stacks · '+vmRoot.value+'/storage';};vmRoot.addEventListener('input',update);update();targets.append(preview);
+  targets.append(node('p','Alleen nieuwe VM-aanvragen gebruiken deze instelling. De hubmap en bestaande of al ingeplande VM’s blijven behouden. Rootless applicatiereleases gebruiken apps; stacks en storage zijn afgeschermde reservemappen. Coolify behoudt /data/coolify en Docker zijn eigen volumeopslag. SSH-sleutels blijven in de account-homemappen.','muted'));
+  targets.append(button('Doel-VM-mappen opslaan',async()=>{const saved=await api('/system/vm-paths','PUT',{root:vmRoot.value});vmRoot.value=saved.root;update();notice('Mapstandaard opgeslagen voor nieuwe VM’s.');},'primary'));
+
 }
 async function coolifySettingsPage() {
   clear('Coolify en stackprofielen','Lokale applicatiemotor, met bediening en rechten in Olympra.','settings/coolify');
@@ -1150,6 +1158,7 @@ async function coolifySettingsPage() {
   }
   (data.profiles || []).forEach(addProfile);profiles.append(button('Standaardprofiel toevoegen',()=>addProfile()));
   profiles.append(node('p','Een profiel verwijst naar een vertrouwd GitLab-project. De eigenaar moet daar leesrechten hebben en bij de eerste deployment een deploykey kunnen registreren. Bestanden worden per te deployen commit gecontroleerd.','muted'));
+  await stackPlatformSettings();
   service.append(button('Instellingen opslaan',async()=>{await api('/coolify/settings','POST',{enabled:enabled.checked,profiles:entries.map(row=>({id:row.id.value,name:row.name.value,project:Number(row.project.value),branch:row.branch.value,buildPack:row.buildPack.value,path:row.path.value}))});notice('Coolify-instellingen opgeslagen.');},'primary'),button('Verbinding testen',async()=>{const result=await api('/coolify/test','POST',{});notice('Coolify bereikbaar · '+result.version);}));
 }
 async function serverCoolifyPanel(id) {
@@ -1168,7 +1177,7 @@ async function serverCoolifyPanel(id) {
 }
 async function stacksPage() {
   clear('Stacks','Applicaties per omgeving, met eigen toegang en beheer.','stacks');
-  const [data,options]=await Promise.all([api('/stacks'),api('/stack-options')]);
+  const [data,options,catalog]=await Promise.all([api('/stacks'),api('/stack-options'),api('/stack-catalog')]);
   const list=panel('Mijn stacks');root.append(list);
     const filterBar=node('div',undefined,'grid');list.append(filterBar);const search=field(filterBar,'Zoek stack of host','');const environment=selectInput(filterBar,'Omgeving',[['','Alle omgevingen'],['test','Test'],['acceptatie','Acceptatie / semi-productie'],['productie','Productie']],'');const results=node('div');list.append(results);
   const draw=()=>{const rows=data.filter(stack=>(!environment.value || stack.environment===environment.value) && (stack.name+' '+stack.serverName+' '+stack.owner).toLowerCase().includes(search.value.toLowerCase()));results.replaceChildren(rows.length?table(['Stack','Omgeving','Deploymenthost','Status','Eigenaar','Toegang',''],rows.map(stack=>[stack.name,stack.environment,stack.serverName,node('span',stack.statusObservedAt && Date.now()-new Date(stack.statusObservedAt).getTime()>120000?'Status verouderd':stackStatusLabel(stack.status),'tag neutral'),stack.owner,stack.canManage?'Beheren':'Bekijken',button('Openen',()=>navigate('stack/'+stack.id))])):node('p','Geen stacks binnen deze selectie.','muted'));};search.addEventListener('input',draw);environment.addEventListener('change',draw);draw();
@@ -1178,11 +1187,19 @@ async function stacksPage() {
   const owner=selectInput(grid,'Eigenaar',options.owners.map(item=>[String(item.id),item.name]),String(me.actor.id));
   const profile=selectInput(grid,'Standaardprofiel',[['','Eigen GitLab-applicatie'],...options.profiles.map(item=>[item.id,item.name])],'');
   const project=selectInput(grid,'GitLab-project',[],'');const branch=field(grid,'Branch','main');const buildPack=selectInput(grid,'Buildmethode',[['dockerfile','Dockerfile'],['dockercompose','Docker Compose']],'dockerfile');
+  const recipe=selectInput(grid,'Stackcatalogus',[['','Eigen configuratie'],...catalog.profiles.map(item=>[item.id,item.name])],'');
+  const databaseMode=selectInput(grid,'Database',[['none','Geen database'],['stack','Database binnen de stack'],['central','Account op centrale database']],'none');
   const path=field(grid,'Bestand in repository','/Dockerfile');const port=field(grid,'Gereserveerde hostpoort',20080,'number');const container=field(grid,'Containerpoort',8080,'number');
+  const domain=field(grid,'Domein (optioneel)','');domain.placeholder='app.'+(options.routing?.baseDomain || 'apps.jouwdomein.nl');domain.disabled=!options.routing?.enabled;const exposure=selectInput(grid,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(form,'Externe publicatie bevestigen','','checkbox');
+  const budget=stackResourceFields(form,{memoryMiB:Math.min(1536,catalog.maximum.memoryMiB),cpus:Math.min(2,catalog.maximum.cpus),pids:Math.min(384,catalog.maximum.pids)});
+  const instructions=node('p','Kies een profiel of gebruik je eigen GitLab-configuratie. Iedere container krijgt een eindige resourcegrens.','muted');form.append(instructions);
+  const download=button('Compose-sjabloon downloaden',async()=>{const result=await api('/stack-catalog/'+recipe.value+'/compose?databaseMode='+databaseMode.value);const url=URL.createObjectURL(new Blob([result.compose+'\n'],{type:'text/yaml'}));const link=node('a');link.href=url;link.download=result.filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});download.hidden=true;form.append(download);
+  const updateRecipe=()=>{const selected=catalog.profiles.find(item=>item.id===recipe.value);download.hidden=!selected;profile.disabled=Boolean(selected);buildPack.disabled=Boolean(selected);path.disabled=Boolean(selected);databaseMode.disabled=!selected?.database;if(selected){profile.value='';project.disabled=false;branch.disabled=false;buildPack.value='dockercompose';path.value='/docker-compose.yml';container.value=selected.port;if(!selected.database)databaseMode.value='none';else if(databaseMode.value==='none'||(databaseMode.value==='central'&&(!catalog.central.enabled||catalog.central.engine!==selected.database)))databaseMode.value='stack';instructions.textContent=selected.description+' Download het sjabloon en commit dit als docker-compose.yml naast je eigen HTTP-Dockerfile in GitLab. Geheimen worden automatisch ingevuld; migraties en applicatieconfiguratie horen bij je eigen code.';}else{databaseMode.value='none';instructions.textContent='Eigen configuratie: stel in iedere Compose-service mem_limit, memswap_limit, cpus en pids_limit in. De som moet binnen het stackbudget blijven.';}};
+  recipe.addEventListener('change',updateRecipe);databaseMode.addEventListener('change',()=>{if(databaseMode.value==='central'){const selected=catalog.profiles.find(item=>item.id===recipe.value);if(!catalog.central.enabled || selected?.database!==catalog.central.engine){databaseMode.value='stack';notice('Er is geen actieve centrale database met de juiste engine. Laat een Super user de koppeling instellen.');}}});
   form.append(button('Repositories ophalen',async()=>{const projects=await api('/stack-projects?ownerId='+owner.value);project.replaceChildren();projects.forEach(item=>{const option=node('option',item.name);option.value=String(item.id);project.append(option);});}));
   profile.addEventListener('change',()=>{const selected=options.profiles.find(item=>item.id===profile.value);for(const input of [project,branch,buildPack,path])input.disabled=Boolean(selected);if(selected){project.replaceChildren();const option=node('option','Standaardprofiel · project '+selected.project);option.value=String(selected.project);project.append(option);branch.value=selected.branch;buildPack.value=selected.buildPack;path.value=selected.path;}});
   buildPack.addEventListener('change',()=>{path.value=buildPack.value==='dockercompose'?'/docker-compose.yml':'/Dockerfile';});
-  form.append(button('Stack aanmaken',async()=>{const result=await api('/stacks','POST',{serverId:server.value,ownerId:Number(owner.value),name:name.value,project:Number(project.value),branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,port:Number(port.value),containerPort:Number(container.value)});await navigate('stack/'+result.id);},'primary'));
+  form.append(button('Stack aanmaken',async()=>{const result=await api('/stacks','POST',{serverId:server.value,ownerId:Number(owner.value),name:name.value,project:Number(project.value),branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,domain:domain.value.trim()||null,exposure:exposure.value,publish:publish.checked,catalog:recipe.value || null,databaseMode:databaseMode.value,resources:budget(),port:Number(port.value),containerPort:Number(container.value)});await navigate('stack/'+result.id);},'primary'));
 }
 async function stackPage(id) {
   const data=await api('/stacks/'+id);clear(data.name,data.environment+' · '+data.serverName+' · '+data.owner,'stacks');root.append(routeLink('stacks','← Alle stacks','text-link'));
@@ -1197,8 +1214,10 @@ async function stackPage(id) {
     const environment=append(node('details'),node('summary','Omgevingsvariabelen en secrets'));controls.append(environment);const values=field(environment,'Nieuwe waarden · KEY=VALUE per regel','','textarea');environment.append(node('p','Bestaande secretwaarden worden niet teruggelezen. Na opslaan moet je opnieuw deployen om wijzigingen toe te passen.','muted'),button('Waarden veilig opslaan',async()=>{const variables=values.value.split('\n').filter(line=>line.trim()).map(line=>{const split=line.indexOf('=');if(split<1)throw new Error('Gebruik KEY=VALUE per regel.');return {key:line.slice(0,split),value:line.slice(split+1)};});await api('/stacks/'+id+'/environment','PUT',{variables});values.value='';notice('Omgevingsvariabelen opgeslagen.');}));
   }
   if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));root.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}
+  await stackRoutingPanel(data);
+  await stackResourcePanel(data);
   if(data.canAssign)await stackMovePanel(data);
-  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status);showJobs(latest.jobs);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
+  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status);showJobs(latest.jobs);const routeState=root.querySelector('[data-routing-status]');if(routeState)routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name,logs) {
   const dialog=node('dialog',undefined,'kuma-dialog');dialog.setAttribute('aria-label','Logs · '+name);
@@ -1212,20 +1231,40 @@ async function stackMovePanel(stack) {
   card.append(node('p','Deze cold-copy stopt de bronstack en kopieert de configuratie, secrets en eigen named volumes. Daarna deployt het doel dezelfde GitLab-commit. Na jouw controle schakelt Olympra de koppeling om. Brondata en archieven blijven behouden. Er is downtime.','muted'));
   card.append(node('p','Ondersteund: lokale named volumes tot samen 2 GiB. Bindmounts, anonieme volumes en data in de beschrijfbare containerlaag vragen een afzonderlijke migratie. Externe databases en DNS worden hiermee niet verhuisd.','muted'));
   const options=await api('/stack-options');const targets=options.servers.filter(server=>server.id!==stack.serverId);const result=node('div');card.append(result);
-  const labels={planned:'Plan klaar',queued:'In wachtrij',preparing_target:'Doel voorbereiden',creating_target:'Doelstack aanmaken',configuring_target:'Secrets instellen',stopping_source:'Bron stoppen',copying_volumes:'Volumes kopiëren',starting_target:'Doel deployen',awaiting_verification:'Wacht op jouw controle',completed:'Verhuizing afgerond',failed:'Verhuizing onderbroken',cancelled:'Terugkeer naar bron aangevraagd'};
+  const labels={planned:'Plan klaar',queued:'In wachtrij',preparing_target:'Doel voorbereiden',creating_target:'Doelstack aanmaken',configuring_target:'Secrets instellen',stopping_source:'Bron stoppen',copying_volumes:'Volumes kopiëren',starting_target:'Doel deployen',awaiting_verification:'Wacht op jouw controle',finalizing_route:'Routewissel wacht op afronding',completed:'Verhuizing afgerond',failed:'Verhuizing onderbroken',verifying_source:'Wacht op een gezonde bronstack',cancelled:'Bronstack hersteld'};
+  async function finishMove(id) {
+    try {
+      await api('/stack-moves/'+id+'/finish','POST',{confirm:true,applicationChecked:true});
+    } catch(error) {
+      await showMove(id);
+      throw error;
+    }
+    await stackPage(stack.id);
+  }
+  async function recoverMove(id) {
+    const move=await api('/stack-moves/'+id+'/recover','POST',{confirm:true,discardTargetChanges:true});
+    if(move.state==='cancelled'){
+      notice('Bronstack is gezond en het herstel is afgerond.');
+      await stackPage(stack.id);
+      return;
+    }
+    await showMove(id);
+  }
   async function showMove(id) {
     const move=await api('/stack-moves/'+id);if(!card.isConnected)return;
     result.replaceChildren(node('h3',move.source+' → '+move.target),node('p',labels[move.state] || 'Onbekende status','tag neutral'));
     result.append(table(['Overdracht','Gegevens'],[['GitLab-commit',move.sha.slice(0,12)],['Named volumes',move.volumes.map(volume=>volume.name+' · '+Math.ceil(volume.bytes/1048576)+' MiB').join(', ') || 'Geen'],['Omgevingsvariabelen',move.environmentKeys.join(', ') || 'Geen']]));
-    if(move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
+    if(move.state==='failed' && move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
     if(move.state==='planned')result.append(button('Verhuizing uitvoeren',async()=>{if(!confirm('Bronstack stoppen en met downtime verhuizen naar '+move.target+'? Alleen data in de getoonde named volumes worden gekopieerd.'))return;await api('/stack-moves/'+id+'/execute','POST',{confirm:true,downtimeAccepted:true});await showMove(id);},'primary'));
     if(move.state==='awaiting_verification'){
       result.append(node('p','Doeldeployment: '+(({finished:'Geslaagd',failed:'Mislukt',queued:'In wachtrij',in_progress:'Bezig',unknown:'Onbekend'})[move.deploymentStatus] || 'Bezig'),'muted'),button('Doelstatus vernieuwen',()=>showMove(id)),button('Doeldeploymentlog',async()=>{const details=await api('/stack-moves/'+id+'/logs');openStackLogs(stack.name+' · doel',details.logs);}));
       const link=node('a','Doelapplicatie controleren ↗','button');link.href=move.targetUrl;link.target='_blank';link.rel='noopener noreferrer';result.append(link);
-      result.append(button('Doel gecontroleerd · verhuizing afronden',async()=>{if(!confirm('Heb je de applicatie en data op de doelserver gecontroleerd? Olympra schakelt de stackkoppeling nu om. Eventuele DNS pas je apart aan.'))return;await api('/stack-moves/'+id+'/finish','POST',{confirm:true,applicationChecked:true});await stackPage(stack.id);},'primary'));
+      result.append(button('Doel gecontroleerd · verhuizing afronden',async()=>{if(!confirm('Heb je de applicatie en data op de doelserver gecontroleerd? Olympra schakelt de stackkoppeling nu om. Eventuele DNS pas je apart aan.'))return;await finishMove(id);},'primary'));
     }
-    if(['failed','awaiting_verification'].includes(move.state))result.append(button('Doel stoppen en oorspronkelijke bron hervatten',async()=>{if(!confirm('Doel stoppen en de oorspronkelijke brondata hervatten? Nieuwe wijzigingen op het doel worden niet teruggekopieerd. Doeldata blijven wel bewaard.'))return;await api('/stack-moves/'+id+'/recover','POST',{confirm:true,discardTargetChanges:true});await stackPage(stack.id);}));
-    if(!['planned','completed','cancelled','failed','awaiting_verification'].includes(move.state))setTimeout(()=>{if(card.isConnected)showMove(id).catch(error=>notice(error.message));},5000);
+    if(move.state==='finalizing_route')result.append(node('p','De route kan al naar de doelstack wijzen. Olympra controleert het doel en bevestigt dezelfde routewissel opnieuw.'),button('Routewissel hervatten',()=>finishMove(id),'primary'));
+    if(['failed','awaiting_verification'].includes(move.state))result.append(button('Doel stoppen en oorspronkelijke bron hervatten',async()=>{if(!confirm('Doel stoppen en de oorspronkelijke brondata hervatten? Nieuwe wijzigingen op het doel worden niet teruggekopieerd. Doeldata blijven wel bewaard.'))return;await recoverMove(id);}));
+    if(move.state==='verifying_source')result.append(button('Bronstatus opnieuw controleren',()=>recoverMove(id)));
+    if(!['planned','completed','cancelled','failed','awaiting_verification','verifying_source','finalizing_route'].includes(move.state))setTimeout(()=>{if(card.isConnected)showMove(id).catch(error=>notice(error.message));},5000);
   }
   if(stack.move && !['completed','cancelled'].includes(stack.move.state))await showMove(stack.move.id);
   else if(targets.length){const target=selectInput(card,'Doelserver',targets.map(server=>[server.id,server.name+' · '+server.environment]),targets[0].id);card.append(button('Verhuisplan maken',async()=>{const move=await api('/stacks/'+stack.id+'/move-plan','POST',{targetId:target.value});await showMove(move.id);}));}
@@ -1236,4 +1275,69 @@ function stackStatusLabel(status) {
   if(typeof status==='string' && status.startsWith('running'))return status.includes('unhealthy')?'Online · controle mislukt':'Online';
   if(typeof status==='string' && /exited|stopped/.test(status))return 'Gestopt';
   return ({unknown:'Onbekend',starting:'Wordt gestart',restarting:'Wordt herstart'})[status] || 'Onbekend';
+}
+function stackResourceFields(parent,values) {
+  const grid=node('div',undefined,'grid');parent.append(grid);
+  const memory=field(grid,'Totaal RAM-budget (MiB)',values.memoryMiB,'number');memory.min=128;
+  const cpus=field(grid,'Totaal CPU-budget',values.cpus,'number');cpus.min=0.1;cpus.step=0.1;
+  const pids=field(grid,'Totaal procesbudget (PID)',values.pids,'number');pids.min=32;
+  return ()=>({memoryMiB:Number(memory.value),cpus:Number(cpus.value),pids:Number(pids.value)});
+}
+async function stackResourcePanel(data) {
+  const section=panel('Resources en database');root.append(section);
+  if(data.resources){section.append(node('p',data.resources.memoryMiB+' MiB RAM · '+data.resources.cpus+' CPU · '+data.resources.pids+' processen','tag neutral'));}
+  else section.append(node('p','Bestaande stack zonder Olympra-resourcebudget. Stel een budget in en deploy opnieuw om grenzen toe te passen.','muted'));
+  section.append(node('p','Het budget geldt voor de som van de containergrenzen, inclusief database en cache. Wijzigingen gaan via een nieuwe deployment. Dit is geen schijfquotum of limiet voor het buildproces.','muted'));
+  if(data.canManage && !data.maintenance){const details=append(node('details'),node('summary','Resourcebudget wijzigen'));section.append(details);const values=stackResourceFields(details,data.resources || {memoryMiB:1536,cpus:2,pids:384});details.append(button('Budget opslaan',async()=>{await api('/stacks/'+data.id+'/resources','PUT',values());notice('Budget opgeslagen. Deploy de stack opnieuw om het toe te passen.');await stackPage(data.id);},'primary'));}
+  if(data.database){const db=data.database;section.append(table(['Database','Verbinding'],[['Locatie',db.mode==='central'?'Centrale database':'Binnen de eigen stack'],['Engine',db.engine],['Host / poort',db.host+':'+db.port],['Database',db.database],['Account',db.username],['Aanmaak',({pending:'Bij de eerste deployment',creating:'Wordt aangemaakt',ready:'Aangemaakt',failed:'Niet bevestigd · controle door databasebeheerder nodig',stack:'Bij deployment binnen de stack'})[db.state] || db.state]]),node('p','Het wachtwoord wordt versleuteld bewaard en alleen als runtime-secret doorgegeven. Herdeployen en verhuizen behouden dezelfde credentials. Een database binnen de stack krijgt geen publieke poort.','muted'));}
+}
+async function stackPlatformSettings() {
+  const [catalog,database]=await Promise.all([api('/stack-catalog'),api('/central-database/settings')]);
+  const resource=panel('Maximale resources per stack');root.append(resource);const values=stackResourceFields(resource,catalog.maximum);
+  resource.append(node('p','Nieuwe budgetten mogen deze bovengrens niet overschrijden. Bestaande containers wijzigen pas bij een nieuwe deployment; bouwprocessen en schijfgebruik vallen hier buiten.','muted'),button('Resourcebeleid opslaan',async()=>{await api('/stack-resources/settings','PUT',values());notice('Bovengrenzen opgeslagen.');},'primary'));
+  const section=panel('Centrale databasekoppeling');root.append(section);section.append(node('span',database.enabled?'Actief':database.tested?'Getest · uitgeschakeld':'Niet actief / nog niet getest','tag neutral'));
+  const grid=node('div',undefined,'grid');section.append(grid);
+  const engine=selectInput(grid,'Database-engine',[['mysql','MySQL / MariaDB'],['pgsql','PostgreSQL']],database.engine);
+  const host=field(grid,'Databasehost',database.host);const port=field(grid,'Poort',database.port,'number');
+  const username=field(grid,'Beheeraccount',database.username);const password=field(grid,database.hasPassword?'Nieuw wachtwoord (leeg = behouden)':'Beheerwachtwoord','','password');
+  const admin=field(grid,'Beheerdatabase (PostgreSQL)',database.adminDatabase);const enabled=field(section,'Automatisch databases en accounts aanmaken toegestaan','','checkbox');enabled.checked=database.enabled;
+  engine.addEventListener('change',()=>{port.value=engine.value==='mysql'?3306:5432;});
+  section.append(node('p','Sla eerst uitgeschakeld op, test de TLS-verbinding en schakel daarna in. Het centrale beheeraccount wordt nooit aan stacks doorgegeven. Zorg dat de database-CA in de hub en applicatie-images vertrouwd wordt. Een geslaagde verbindingstest controleert geen aanmaakrechten.','muted'));
+  section.append(button('Databasekoppeling opslaan',async()=>{await api('/central-database/settings','POST',{enabled:enabled.checked,engine:engine.value,host:host.value,port:Number(port.value),username:username.value,password:password.value,adminDatabase:admin.value});password.value='';notice('Databasekoppeling opgeslagen.');await coolifySettingsPage();},'primary'),button('Opgeslagen TLS-verbinding testen',async()=>{const result=await api('/central-database/test','POST',{});notice(result.message);await coolifySettingsPage();}));
+}
+
+function routingStateLabel(route) {
+  if(!route)return 'Geen domein gekoppeld';
+  const state=({pending:'Nog niet toegepast',applying:'Route wordt geschreven',configured:'Routebestand bevestigd',failed:'Route niet bevestigd · controleer de centrale koppeling'})[route.state] || 'Onbekend';
+  return (route.exposure==='external'?'Extern via Cloudflare':'Alleen intern')+' · '+state+(route.appliedExposure==='external'&&route.exposure==='internal'&&route.state!=='configured'?' · LET OP: de laatst bevestigde route is nog extern':'');
+}
+async function stackRoutingPanel(data) {
+  const section=panel('Domeinroutering');root.append(section);
+  const status=node('p',routingStateLabel(data.routing),'muted');status.dataset.routingStatus='true';section.append(status);
+  if(data.routing){const route=data.routing;const link=node('a',route.domain+' ↗','button');link.href=route.url;link.target='_blank';link.rel='noopener noreferrer';section.append(link);
+    if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],route.exposure);const publish=field(fields,'Externe publicatie bevestigen','','checkbox');section.append(button('Beschikbaarheid toepassen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:route.domain,exposure:exposure.value,publish:publish.checked});await stackPage(data.id);notice('Beschikbaarheid opgeslagen. Controleer de bevestigde routestatus.');},'primary'),button('Route opnieuw toepassen',async()=>{await api('/stacks/'+data.id+'/domain/apply','POST',{});await stackPage(data.id);notice('Routebestand bevestigd. Controleer de applicatie afzonderlijk.');}));}}
+  else if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const domain=field(fields,'Domein','');const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(section,'Externe publicatie bevestigen','','checkbox');section.append(button('Domein vastleggen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:domain.value,exposure:exposure.value,publish:publish.checked});await stackPage(data.id);notice('Domein vastgelegd. De volgende geslaagde deployment past de route toe.');},'primary'));}
+  const help=append(node('details'),node('summary','Internetoegang en interne DNS'));section.append(help);
+  help.append(node('p','Intern gebruikt een eigen Traefik-ingang buiten de tunnel; interne DNS of hosts moet naar het LAN-adres van Traefik wijzen. Houd ook de VM-poorten en interne proxy-ingang buiten WAN/NAT. Extern vraagt expliciete publicatie. Hubrollen beschermen het beheer, niet de website zelf: gebruik applicatie-authenticatie of apart ingerichte Cloudflare Access.','muted'));
+  help.append(node('p','Routebestand bevestigd is geen bereikbaarheidstest. Bij een mislukte wijziging kan de oude route nog gelden. Verhuizen behoudt het domein en de beschikbaarheidskeuze.','muted'));
+}
+async function routingSettingsPage() {
+  clear('Domeinroutering','Jullie centrale Traefik- en cloudflared-VM in Docker.','settings/routing');root.append(routeLink('settings','← Alle instellingen','text-link'));
+  const data=await api('/routing/settings');
+  const section=panel('Centrale Traefik-VM');root.append(section);section.append(node('span',data.enabled?'Actief':data.tested?'SSH getest · niet actief':'Nog niet actief','tag neutral'));
+  const grid=node('div',undefined,'grid');section.append(grid);
+  const host=field(grid,'IP-adres van de Traefik-VM',data.host);const port=field(grid,'SSH-poort',data.port,'number');
+  const base=field(grid,'Domeinbasis voor stacks',data.baseDomain);base.placeholder='apps.jouwdomein.nl';
+  const entrypoint=field(grid,'Externe Traefik-entrypoint',data.entryPoint);const internalEntry=field(grid,'Interne Traefik-entrypoint',data.internalEntryPoint);const internalPort=field(grid,'Interne webpoort voor gebruikers',data.internalPort,'number');const internalScheme=selectInput(grid,'Intern protocol',[['http','HTTP (privénetwerk)'],['https','HTTPS (TLS zelf in Traefik inrichten)']],data.internalScheme);const hostKey=field(section,'Publieke SSH-hostkey (ssh-ed25519 + sleutel)',data.hostKey);
+  const enabled=field(section,'Domeinroutering inschakelen','','checkbox');enabled.checked=data.enabled;const allowExternal=field(section,'Externe publicatie van stacks toestaan','','checkbox');allowExternal.checked=data.allowExternal;
+  section.append(node('p','Sla eerst uitgeschakeld op. Installeer daarna eenmalig de beperkte edge-helper op de Traefik-VM, mount de configuratiemap in jullie bestaande Traefik-container en test SSH. Het account krijgt geen sudo- of Dockerrechten. Uitschakelen van automatisering verwijdert bestaande routes niet; zet een stack op intern om publicatie te stoppen.','muted'));
+  section.append(button('Routinginstellingen opslaan',async()=>{await api('/routing/settings','POST',{enabled:enabled.checked,host:host.value,port:Number(port.value),baseDomain:base.value.trim().toLowerCase(),entryPoint:entrypoint.value,internalEntryPoint:internalEntry.value,internalPort:Number(internalPort.value),internalScheme:internalScheme.value,allowExternal:allowExternal.checked,hostKey:hostKey.value.trim()});notice('Routinginstellingen opgeslagen.');await routingSettingsPage();},'primary'),button('Opgeslagen SSH-koppeling testen',async()=>{const result=await api('/routing/test','POST',{});notice(result.message);await routingSettingsPage();}));
+  const key=panel('Beperkte routingsleutel');root.append(key);if(data.publicKey){const code=node('pre',data.publicKey);code.style.whiteSpace='pre-wrap';code.style.overflowWrap='anywhere';key.append(code);}else key.append(button('Routingsleutel aanmaken',async()=>{await api('/routing/key','POST',{});await routingSettingsPage();}));
+  key.append(node('p','De private sleutel blijft op de hub. Gebruik de getoonde publieke sleutel bij ops/install-routing-edge.sh op jullie aparte VM. Zie de README voor het installatiecommando en de Docker-mount. Neem de hostkey over vanuit een vertrouwde VM-console.','muted'));
+  const cf=panel('Cloudflare-wildcard eenmalig instellen');root.append(cf);cf.append(node('span',data.cloudflareReady?'Wildcardconfiguratie bevestigd':'Wildcard nog niet bevestigd','tag neutral'));
+  const fields=node('div',undefined,'grid');cf.append(fields);const account=field(fields,'Cloudflare-account-ID',data.cloudflare?.accountId || '');const zone=field(fields,'DNS-zone-ID',data.cloudflare?.zoneId || '');const tunnel=field(fields,'Tunnel-ID',data.cloudflare?.tunnelId || '');const service=field(fields,'cloudflared → Traefik-service',data.cloudflare?.service || 'http://traefik:8088');
+  const token=field(cf,'Tijdelijk Cloudflare API-token','','password');const confirmField=field(cf,'Wildcard publiceren en deze namespace exclusief voor Olympra gebruiken','','checkbox');
+  cf.append(node('p','Voegt *.domeinbasis als eerste tunnelregel toe en maakt een proxied wildcard-CNAME. Bestaande andere tunneldomeinen blijven behouden; conflicten worden geweigerd. Gebruik een token voor dit account en deze zone met Tunnel Write, DNS Edit en Zone Read. Het token wordt niet opgeslagen. De Docker-servicenaam moet vanuit cloudflared bereikbaar zijn; behoud de oorspronkelijke Host-header.','muted'));
+  cf.append(node('p','Dit maakt geen Cloudflare Access-policy. Zorg vóór publicatie voor passende applicatie-authenticatie of Access en een Cloudflare-edgecertificaat dat de gekozen subdomeinen dekt. Wijzig de tunnel tijdens deze eenmalige inrichting niet tegelijk in het dashboard.','monitoring-warning'));
+  cf.append(button('Wildcard gecontroleerd inrichten',async()=>{try{await api('/routing/cloudflare','POST',{confirm:confirmField.checked,accountId:account.value,zoneId:zone.value,tunnelId:tunnel.value,service:service.value,token:token.value});notice('Cloudflare-wildcardconfiguratie bevestigd. Je kunt routering nu activeren.');await routingSettingsPage();}finally{token.value='';}},'primary'));
 }
