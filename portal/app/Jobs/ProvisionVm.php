@@ -94,7 +94,8 @@ class ProvisionVm implements ShouldQueue
                     $network = 'virtio,bridge='.$plan['bridge'].(empty($plan['vlan']) ? '' : ',tag='.$plan['vlan']);
                     $ip = empty($plan['ipv4']) ? 'ip=dhcp' : 'ip='.$plan['ipv4'].',gw='.$plan['gateway'];
                     $api->request('PUT', $base.'/config', ['cores' => $plan['cores'], 'memory' => $plan['memory'], 'net0' => $network,
-                        'agent' => 'enabled=1', 'ciuser' => 'olympra-bootstrap', 'sshkeys' => rawurlencode($bootstrap->publicKey()), 'ipconfig0' => $ip]);
+                        'agent' => 'enabled=1', 'ciuser' => 'olympra-bootstrap', 'sshkeys' => rawurlencode($bootstrap->publicKey()), 'ipconfig0' => $ip,
+                        ...(isset($plan['displayName']) ? ['description' => $plan['displayName']] : [])]);
                     $config = $api->request('GET', $base.'/config');
                     if (! empty($plan['diskGiB'])) {
                         $disk = $config['bootdisk'] ?? collect(['scsi0', 'virtio0', 'sata0'])->first(fn ($disk) => isset($config[$disk]));
@@ -129,7 +130,7 @@ class ProvisionVm implements ShouldQueue
             }
             $hostKey = $api->request('GET', $base.'/agent/file-read', ['file' => '/etc/ssh/ssh_host_ed25519_key.pub', 'count' => 4096]);
             $bootstrap->trustHost($host, $hostKey['content']);
-            $server = new ManagedServer(['name' => $plan['name'], 'host' => $host, 'port' => 22, 'ssh_user' => 'olympra-apps',
+            $server = new ManagedServer(['name' => $plan['displayName'] ?? $plan['name'], 'host' => $host, 'port' => 22, 'ssh_user' => 'olympra-apps',
                 'ansible_ready' => true, 'software_profile' => $plan['softwareProfile'] ?? null, 'ssh_access' => $plan['sshAccounts'] ?? [], 'ssh_sync_state' => 'applied', 'groups' => $plan['groups'], 'subjects' => $plan['subjects']]);
             $server->ssh_access = app(AutomaticSshAccess::class)->grants($server);
             $row->update(['stage' => 'ansible']);

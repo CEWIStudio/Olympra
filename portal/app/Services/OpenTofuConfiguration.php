@@ -21,7 +21,8 @@ class OpenTofuConfiguration
         abort_unless($diskGiB >= $size && $diskGiB <= 2048, 422, 'De systeemschijf mag alleen worden vergroot, tot maximaal 2048 GiB.');
         abort_unless(($template['bios'] ?? 'seabios') === 'seabios' && empty($template['efidisk0']) && empty($template['tpmstate0']), 422, 'Gebruik een BIOS-cloud-init-template zonder EFI/TPM-schijven.');
 
-        return ['name' => $plan['name'], 'node' => $plan['node'], 'sourceNode' => $plan['sourceNode'], 'template' => (int) $plan['template'],
+        return ['name' => $plan['name'], 'description' => $plan['displayName'] ?? null,
+            'node' => $plan['node'], 'sourceNode' => $plan['sourceNode'], 'template' => (int) $plan['template'],
             'vmid' => (int) $plan['vmid'], 'storage' => $plan['storage'], 'pool' => $plan['pool'] ?? null,
             'cores' => (int) $plan['cores'], 'memory' => (int) $plan['memory'], 'diskGiB' => $diskGiB, 'diskInterface' => $interface,
             'scsiHardware' => $template['scsihw'] ?? 'virtio-scsi-pci', 'cpuType' => explode(',', $template['cpu'] ?? 'qemu64')[0],
@@ -47,6 +48,9 @@ class OpenTofuConfiguration
             'lifecycle' => ['prevent_destroy' => true]];
         if (! empty($desired['pool'])) {
             $vm['pool_id'] = $desired['pool'];
+        }
+        if (isset($desired['description'])) {
+            $vm['description'] = $desired['description'];
         }
 
         return $this->literals(['terraform' => ['required_version' => '= '.self::VERSION,

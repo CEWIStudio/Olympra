@@ -26,7 +26,7 @@ const pageInfo = {
   'settings/system': ['Systeem en paden','Beheer','settings',true],
   'settings/zabbix': ['Zabbix','Beheer','activity',true],
   'settings/ansible': ['Ansible','Beheer','activity',true], 'settings/monitoring': ['Uptime Kuma','Beheer','activity',true],
-  'settings/general': ['Algemeen', 'Beheer', 'settings', true], 'settings/branding': ['Branding', 'Beheer', 'settings', true], settings: ['Instellingen', 'Beheer', 'settings', true], 'settings/proxmox': ['Proxmox', 'Koppelingen', 'server', true],
+  'settings/general': ['Algemeen', 'Beheer', 'settings', true], 'settings/branding': ['Branding', 'Beheer', 'settings', true], 'settings/email': ['E-mail', 'Beheer', 'settings', true], settings: ['Instellingen', 'Beheer', 'settings', true], 'settings/proxmox': ['Proxmox', 'Koppelingen', 'server', true],
   'settings/authentik': ['Authentik', 'Koppelingen', 'shield', true], 'settings/gitlab': ['GitLab-server', 'Koppelingen', 'git', true],
   users: ['Gebruikers','Beheer','user',true], groups: ['Groepen','Beheer','shield',true], audit: ['Auditlog', 'Beheer', 'list', true], account: ['Mijn account', 'Account', 'user'],
 };
@@ -799,7 +799,53 @@ async function brandingPage() {
   form.append(button('Alle branding terugzetten naar Olympra',async()=> { await api('/branding','POST',{reset:true}); await session(false); await brandingPage(); notice('Standaard Olympra-uitstraling hersteld.'); }));
   columns.append(form,preview); root.append(columns);
 }
+async function emailSettingsPage() {
+  clear('E-mail', 'Stel SMTP en de welkomstmail voor nieuwe accounts in.', 'settings/email');
+  const data = await api('/welcome-mail');
+  root.append(routeLink('settings', '← Alle instellingen', 'text-link'));
+  const connection = panel('SMTP-verbinding');
+  const template = panel('Welkomstmail');
+  connection.classList.add('settings-form');
+  template.classList.add('settings-form');
+  const host = field(connection, 'SMTP-server', data.host);
+  host.placeholder = 'smtp.example.nl';
+  const port = field(connection, 'SMTP-poort', data.port, 'number');
+  port.min = 1;
+  port.max = 65535;
+  const scheme = selectInput(connection, 'Versleuteling', [['smtp', 'STARTTLS verplicht'], ['smtps', 'TLS bij verbinding']], data.scheme);
+  const username = field(connection, 'SMTP-gebruikersnaam (optioneel)', data.username);
+  const password = field(connection, data.hasPassword ? 'Nieuw SMTP-wachtwoord (leeg = behouden bij dezelfde verbinding)' : 'SMTP-wachtwoord (optioneel)', '', 'password');
+  const clearPassword = data.hasPassword ? field(connection, 'Opgeslagen SMTP-wachtwoord verwijderen', '', 'checkbox') : null;
+  const fromAddress = field(connection, 'E-mailadres van de afzender', data.fromAddress, 'email');
+  connection.append(node('p', 'De hubnaam verschijnt als afzender. Deze SMTP-verbinding wordt ook gebruikt voor lokale wachtwoordresets.', 'muted'));
+
+  const enabled = field(template, 'Welkomstmail sturen naar nieuwe actieve accounts', '', 'checkbox');
+  enabled.checked = data.enabled;
+  const subject = field(template, 'Onderwerp', data.subject);
+  const body = field(template, 'Bericht', data.body, 'textarea');
+  subject.maxLength = 150;
+  body.maxLength = 5000;
+  body.rows = 7;
+  template.append(node('p', 'Beschikbare velden: {hubnaam}, {naam} en {aanmeldlink}.', 'muted'));
+  const actions = node('div', undefined, 'actions');
+  actions.append(button('E-mailinstellingen opslaan', async () => {
+    await api('/welcome-mail', 'POST', {
+      host: host.value.trim(), port: Number(port.value), scheme: scheme.value, username: username.value.trim(),
+      password: password.value || null, clearPassword: Boolean(clearPassword?.checked), fromAddress: fromAddress.value.trim(),
+      enabled: enabled.checked, subject: subject.value, body: body.value,
+    });
+    await emailSettingsPage();
+    notice('E-mailinstellingen opgeslagen.');
+  }, 'primary'), button('Testmail sturen', async () => {
+    await api('/welcome-mail/test', 'POST', {});
+    notice('De SMTP-server heeft de testmail geaccepteerd.');
+  }));
+  root.append(append(node('div', undefined, 'settings-grid'), connection, template),
+    node('p', 'De testmail gebruikt de opgeslagen instellingen en gaat naar ' + data.testRecipient + '.', 'muted'), actions);
+}
+
 async function settings(section = '') {
+  if (section === 'email') return emailSettingsPage();
   const titles = { general: 'Algemeen', proxmox: 'Proxmox', authentik: 'Authentik', gitlab: 'GitLab-server' };
   clear(titles[section] || 'Instellingen', 'Beheer de hub en de verbindingen met jouw omgeving.', section ? 'settings/'+section : 'settings');
   if (!section) {
@@ -826,6 +872,7 @@ async function settings(section = '') {
       ['Algemeen', [
         ['general', 'Naam van de hub'],
         ['branding', 'Logo, achtergrond en kleuren'],
+        ['email', 'SMTP en welkomstmail'],
       ]],
     ];
     for (const [label, entries] of groups) {
@@ -1158,19 +1205,33 @@ async function templatesPage() {
 
 async function provisionPage() {
   clear('VM uitrollen op Proxmox', 'Kies een template, bepaal de resources en stel direct de SSH-gebruikers en toegang in.', 'provision');
-  const history = panel('Uitroltaken'); root.append(history);
+  const form = panel('Nieuwe VM'); form.classList.add('vm-form', 'provision-form');
+  const historySummary = node('summary', 'Uitroltaken');
+  const historyBody = node('div', undefined, 'provision-history-body');
+  const history = append(node('details', undefined, 'panel provision-history'), historySummary, historyBody);
+  root.append(form, history);
+  let historyRequest = 0;
   async function loadHistory() {
     if (!history.isConnected) return;
+    const request = ++historyRequest;
     clearTimeout(refreshTimer);
     const jobs = (await api('/proxmox/provisions')).filter(row=>row.kind!=='template');
-    history.replaceChildren(node('h2', 'Uitroltaken'), table(['Tijd', 'VMID', 'Naam', 'Status / stap', 'Resultaat'], jobs.map(x => [x.created, x.vmid, x.name, `${x.state} · ${x.stage}`, x.result?.error || x.result?.address || ''])));
-    for (const job of jobs.filter(x => x.serverId)) history.append(button(`${job.name} openen`, () => serverPage(job.serverId)));
-    if (jobs.some(x => ['queued', 'running'].includes(x.state))) refreshTimer = setTimeout(() => loadHistory().catch(error => notice(error.message)), 4000);
+    if (!history.isConnected || request !== historyRequest) return;
+    const active = jobs.filter(job => ['queued', 'running'].includes(job.state)).length;
+    historySummary.textContent = active ? `Uitroltaken · ${active} actief` : `Uitroltaken · ${jobs.length}`;
+    historyBody.replaceChildren(jobs.length
+      ? table(['Tijd', 'VMID', 'Naam', 'Status / stap', 'Resultaat'], jobs.map(job => [
+        new Date(job.created).toLocaleString('nl-NL'), job.vmid,
+        job.serverId ? button(job.displayName || job.name, () => serverPage(job.serverId), 'text-link') : job.displayName || job.name,
+        `${job.state} · ${job.stage}`, job.result?.error || job.result?.address || '',
+      ]))
+      : node('p', 'Er zijn nog geen uitroltaken.', 'muted'));
+    if (active) refreshTimer = setTimeout(() => loadHistory().catch(error => notice(error.message)), 4000);
   }
-  await loadHistory();
+  loadHistory().catch(error => {
+    if (error.name !== 'AbortError') historyBody.replaceChildren(node('p', error.message, 'muted'));
+  });
   const catalog = await api('/proxmox/catalog');
-  const form = panel('Nieuwe VM'); form.classList.add('vm-form'); root.append(form);
-  form.append(node('p','OpenTofu maakt en beheert de VM. Ansible richt daarna SSH-rechten en de geselecteerde software in. Gebruik een BIOS-cloud-init-template met één systeemschijf en QEMU Guest Agent.','muted'));
   if (catalog.defaultTemplateWarning) form.append(node('p', catalog.defaultTemplateWarning, 'muted'));
   if (!catalog.templates.length) { form.append(node('p', 'Er zijn geen QEMU-templates zichtbaar. Controleer je Proxmox-token en maak eerst een cloud-init-template met QEMU Guest Agent.')); return; }
   function selectField(title, rows, key, label) {
@@ -1185,7 +1246,22 @@ async function provisionPage() {
   const target = selectField('Proxmox-node', catalog.nodes, 'node', row => row.node);
   if (catalog.defaultTemplate) target.value = catalog.defaultTemplate.node;
   template.addEventListener('change', () => { const selected = catalog.templates.find(x => String(x.vmid) === template.value); if (selected && target.value!==selected.node) { target.value = selected.node; target.dispatchEvent(new Event('change')); } });
-  const name = field(form, 'VM-hostnaam', 'test-vm');
+  const displayName = field(form, 'Weergavenaam', '');
+  displayName.placeholder = 'CEM - Test Omgeving';
+  displayName.maxLength = 80;
+  const name = field(form, 'Hostnaam / naam in Proxmox', '');
+  name.placeholder = 'cem-test-omgeving';
+  name.maxLength = 63;
+  const hostnamePattern = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  let suggestedName = '';
+  displayName.addEventListener('input', () => {
+    const previousSuggestion = suggestedName;
+    suggestedName = displayName.value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (/^[0-9]/.test(suggestedName)) suggestedName = 'vm-' + suggestedName;
+    suggestedName = suggestedName.slice(0, 63).replace(/-+$/, '');
+    if (!name.value || name.value === previousSuggestion) name.value = suggestedName;
+  });
   const vmid = field(form, 'Nieuw VMID', catalog.nextId, 'number');
   const storage = selectField('Doelopslag', [], 'storage', row=>row.storage);
   const pool = field(form, 'Proxmox-resourcepool (optioneel)', '');
@@ -1199,30 +1275,37 @@ async function provisionPage() {
   const gateway = field(form, 'Gateway (alleen bij vast IPv4)', '');
   const groups = field(form, 'Toegang: Olympra-groepen, kommagescheiden', '');
   const subjects = field(form, 'Toegang: exacte subject-ID’s, kommagescheiden', '');
-  form.append(node('p', 'Zonder groepen of subject-ID’s zien alleen beheerders deze server. De aparte Olympra-deploysleutel en rootless Docker worden automatisch geplaatst.', 'muted'));
   function formSection(title, inputs, expanded=true) {
     const section=node(expanded?'section':'details',undefined,'vm-section');
     section.append(node(expanded?'h3':'summary',title));const fields=node('div',undefined,'vm-section-fields');
     inputs.forEach(input=>fields.append(input.closest('.field')));section.append(fields);form.append(section);return section;
   }
-  formSection('Basis',[template,target,name,vmid]);
-  formSection('Resources',[cores,memory,disk,storage]);
-  const networkSection=formSection('Netwerk',[bridge,vlan,ip,gateway]);networkSection.append(optionsStatus);
-  formSection('Geavanceerd & toegang tot de hub',[pool,groups,subjects],false);
-  const applySoftware=field(form,'Centraal standaardsoftwareprofiel via Ansible toepassen','','checkbox');applySoftware.checked=true;
-  form.append(node('p','SSH en sudo volgen automatisch de rol en servertoewijzing. Super users krijgen toegang tot alle VM’s; Beheerders tot toegewezen VM’s; Gebruikers krijgen geen SSH. De persoonlijke sleutel moet beschikbaar zijn.','muted'));
-  const assignments=append(node('details',undefined,'vm-section'),node('summary','Gebruikers aan deze VM toewijzen'));form.append(assignments);
+  formSection('Basis',[template,target,vmid]).append(
+    append(node('div', undefined, 'vm-section-fields'), displayName.closest('.field'), name.closest('.field')),
+    node('p', 'De weergavenaam verschijnt ook bij Notities in Proxmox. Je kunt de voorgestelde hostnaam aanpassen.', 'muted'),
+  );
+  const resourcesSection = formSection('Resources', [cores, memory, disk, storage]);
+  const networkSection = formSection('Netwerk', [bridge, vlan, ip, gateway]);
+  networkSection.append(optionsStatus);
+  form.append(append(node('div', undefined, 'provision-columns'), resourcesSection, networkSection));
+  const access = formSection('Geavanceerd & toegang',[pool,groups,subjects],false);
+  access.append(node('p','Zonder toewijzingen zien alleen beheerders deze VM. SSH en sudo volgen de hubrol en servertoewijzing.','muted'));
+  const assignments=append(node('details',undefined,'vm-section'),node('summary','Gebruikers toewijzen'));
+  form.append(append(node('div', undefined, 'provision-columns'), access, assignments));
+  const applySoftware=field(form,'Standaardsoftware via Ansible toepassen','','checkbox');applySoftware.checked=true;
   const assignedChoices=(await api('/users')).filter(user=>user.active && user.role!=='admin').map(user=>{const input=field(assignments,user.name+' · '+roleLabels[user.role],'','checkbox');return {id:user.id,input};});
   let optionsReady=false; let optionsVersion=0;
   const submit=button('VM aanmaken en inrichten', async () => {
     if(!optionsReady || !storage.value || !bridge.value) throw new Error('Kies eerst beschikbare doelopslag en een netwerkbridge.');
     if (!template.value) throw new Error('Kies eerst een template voor deze VM.');
-    const result = await api('/proxmox/provisions', 'POST', { name: name.value, vmid: Number(vmid.value), template: Number(template.value), node: target.value,
+    const hostname = name.value.trim();
+    if (!hostnamePattern.test(hostname)) throw new Error('Gebruik een hostnaam van maximaal 63 tekens die begint met een kleine letter en eindigt op een letter of cijfer.');
+    const result = await api('/proxmox/provisions', 'POST', { name: hostname, displayName: displayName.value.trim() || null, vmid: Number(vmid.value), template: Number(template.value), node: target.value,
       storage: storage.value, pool: pool.value || null, cores: Number(cores.value), memory: Number(memory.value), diskGiB: disk.value ? Number(disk.value) : null,
       bridge: bridge.value, vlan: vlan.value ? Number(vlan.value) : null, ipv4: ip.value || null, gateway: gateway.value || null,
       groups:lines(groups.value),subjects:lines(subjects.value),applySoftware:applySoftware.checked,assignedUsers:assignedChoices.filter(row=>row.input.checked).map(row=>row.id),sshAccounts:[],sshUsers:[] });
     notice(`Uitrol voor VMID ${result.vmid} ingepland.`); await loadHistory();
-  }, 'primary'); form.append(submit);
+  }, 'primary');
   async function loadNodeOptions() {
     const version=++optionsVersion; optionsReady=false; submit.disabled=true; storage.disabled=true;bridge.disabled=true;
     storage.replaceChildren();bridge.replaceChildren();optionsStatus.textContent='Opslag en netwerkbridges ophalen voor '+target.value+'…';
@@ -1238,7 +1321,7 @@ async function provisionPage() {
     } catch(error) {if(error.name!=='AbortError' && version===optionsVersion) optionsStatus.textContent='Node-opties ophalen mislukt: '+error.message;}
   }
   target.addEventListener('change',loadNodeOptions);
-  form.append(button('Opslag en bridges vernieuwen',loadNodeOptions));
+  form.append(append(node('div', undefined, 'provision-actions'), submit, button('Opslag en bridges vernieuwen',loadNodeOptions)));
   await loadNodeOptions();
 }
 document.querySelector('.skip-link').addEventListener('click',event=> { event.preventDefault(); root.focus(); });

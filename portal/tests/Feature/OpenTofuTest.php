@@ -263,6 +263,18 @@ class OpenTofuTest extends TestCase
         $this->assertStringContainsString('%%{if true}', $key);
     }
 
+    public function test_vm_description_does_not_replace_the_proxmox_name(): void
+    {
+        [, , , $desired] = $this->environment();
+        $configuration = app(OpenTofuConfiguration::class);
+        $resource = $configuration->document($desired)['resource']['proxmox_virtual_environment_vm']['managed'];
+        $this->assertArrayNotHasKey('description', $resource);
+
+        $resource = $configuration->document([...$desired, 'description' => 'CEM - Test Omgeving'])['resource']['proxmox_virtual_environment_vm']['managed'];
+        $this->assertSame('web-01', $resource['name']);
+        $this->assertSame('CEM - Test Omgeving', $resource['description']);
+    }
+
     public function test_missing_state_never_runs_apply_and_process_output_does_not_leak(): void
     {
         [, , $row, $desired] = $this->environment();

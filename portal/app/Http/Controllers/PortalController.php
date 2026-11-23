@@ -75,6 +75,7 @@ class PortalController extends Controller
         $this->admin($request);
         $settings = Setting::current();
         $settings['canSetPublicUrl'] = $request->user()->isSuperUser();
+        unset($settings['welcomeMail']);
         $settings['activePublicUrl'] = ($settings['publicUrl'] ?? '') ?: config('app.url');
         $settings['oidc']['hasSecret'] = (bool) $settings['oidc']['clientSecret'];
         $settings['oidc']['clientSecret'] = '';

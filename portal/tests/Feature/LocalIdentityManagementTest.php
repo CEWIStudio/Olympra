@@ -3,15 +3,21 @@
 namespace Tests\Feature;
 
 use App\Filament\Pages\Login;
+use App\Jobs\SendWelcomeMail;
+use App\Jobs\SendLocalPasswordReset;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Identity;
+use App\Services\WelcomeMail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\User as SocialiteUser;
@@ -95,6 +101,57 @@ class LocalIdentityManagementTest extends TestCase
         $this->getJson('/api/users')->assertForbidden();
         $this->postJson('/api/users', [])->assertForbidden();
         $this->postJson('/api/groups', [])->assertForbidden();
+    }
+
+    public function test_welcome_mail_settings_keep_credentials_private_and_queue_only_for_new_active_accounts(): void
+    {
+        $this->actingAs($this->local())->getJson('/api/welcome-mail')->assertForbidden();
+        $this->actingAs($this->admin());
+        $settings = ['enabled' => true, 'host' => 'smtp.example.test', 'port' => 587,
+            'scheme' => 'smtp', 'username' => 'sender', 'password' => 'smtp-test-secret',
+            'fromAddress' => 'sender@example.test', 'subject' => 'Welkom bij {hubnaam}', 'body' => 'Hallo {naam}. {aanmeldlink}'];
+        $this->postJson('/api/welcome-mail', $settings)->assertOk();
+        $this->getJson('/api/welcome-mail')->assertOk()->assertJsonPath('hasPassword', true)->assertJsonMissingPath('password');
+        $this->getJson('/api/settings')->assertOk()->assertJsonMissingPath('welcomeMail');
+        $this->assertStringNotContainsString('smtp-test-secret', (string) DB::table('settings')->value('value'));
+
+        Queue::fake();
+        $person = ['name' => 'New member', 'email' => 'new@example.test', 'role' => 'viewer',
+            'active' => true, 'localLogin' => true, 'password' => self::PASSWORD, 'groups' => []];
+        $id = $this->postJson('/api/users', $person)->assertCreated()->json('id');
+        $this->putJson('/api/users/'.$id, $person)->assertOk();
+        $this->postJson('/api/users', [...$person, 'email' => 'disabled@example.test', 'active' => false])->assertCreated();
+        Queue::assertPushed(SendWelcomeMail::class, 1);
+        Queue::assertPushed(SendWelcomeMail::class, fn ($job) => $job->userId === $id && $job->email === $person['email']);
+    }
+
+    public function test_local_password_reset_is_single_use_and_linked_accounts_are_excluded(): void
+    {
+        $local = $this->local('unlinked@example.test');
+        $linked = $this->local('linked@example.test');
+        $linked->update(['authentik_subject' => 'provider-subject']);
+        $disabled = $this->local('disabled@example.test');
+        $disabled->update(['is_active' => false]);
+        Setting::saveCurrent([...Setting::current(), 'welcomeMail' => ['host' => 'smtp.example.test', 'fromAddress' => 'hub@example.test']]);
+        $mailer = \Mockery::mock(WelcomeMail::class)->makePartial();
+        $token = null;
+        $mailer->shouldReceive('sendPasswordReset')->once()->withArgs(function (User $user, string $resetToken) use ($local, &$token): bool {
+            $token = $resetToken;
+            return $user->is($local);
+        });
+        foreach ([$linked, $disabled, $local] as $user) {
+            (new SendLocalPasswordReset($user->email))->handle($mailer);
+        }
+        $this->assertIsString($token);
+        $password = 'New-password-for-tests-123!';
+        $data = ['email' => $local->email, 'password' => $password, 'password_confirmation' => $password];
+        $this->post('/wachtwoord-herstellen/'.$token, $data)->assertRedirect('/login');
+        $this->assertTrue(Hash::check($password, $local->fresh()->password));
+        $this->post('/wachtwoord-herstellen/'.$token, $data)->assertSessionHasErrors('email');
+
+        $linkedToken = Password::broker('users')->createToken($linked);
+        $this->post('/wachtwoord-herstellen/'.$linkedToken, [...$data, 'email' => $linked->email])->assertSessionHasErrors('email');
+        $this->assertTrue(Hash::check(self::PASSWORD, $linked->fresh()->password));
     }
 
     public function test_admin_can_create_local_user_and_assign_group_based_server_access(): void

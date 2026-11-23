@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\SendWelcomeMail;
 use App\Models\Application;
 use App\Models\AuditEvent;
 use App\Models\Deployment;
@@ -11,6 +12,7 @@ use App\Models\KumaMonitor;
 use App\Models\LocalGroup;
 use App\Models\ManagedServer;
 use App\Models\ManagementRun;
+use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\AutomaticSshAccess;
@@ -139,6 +141,10 @@ class UserManagementController extends Controller
         });
         AutomaticSshAccess::changed();
         AuditEvent::record($request->user()->subject, $created ? 'user.created' : 'user.updated', (string) $user->id);
+
+        if ($created && $user->is_active && (Setting::current()['welcomeMail']['enabled'] ?? false)) {
+            SendWelcomeMail::dispatch($user->id, $user->email)->afterCommit();
+        }
 
         return response()->json($this->shape($user), $created ? 201 : 200);
     }

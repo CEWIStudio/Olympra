@@ -6,6 +6,7 @@ use App\Http\Controllers\BrandingController;
 use App\Http\Controllers\CoolifyController;
 use App\Http\Controllers\InfrastructureController;
 use App\Http\Controllers\InventorySettingsController;
+use App\Http\Controllers\LocalPasswordResetController;
 use App\Http\Controllers\ManagementController;
 use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\PlaybookPublicationController;
@@ -18,6 +19,7 @@ use App\Http\Controllers\StackCatalogController;
 use App\Http\Controllers\StackMoveController;
 use App\Http\Controllers\SystemSettingsController;
 use App\Http\Controllers\UserManagementController;
+use App\Http\Controllers\WelcomeMailController;
 use App\Http\Controllers\ZabbixCertificateController;
 use App\Http\Controllers\ZabbixSettingsController;
 use App\Http\Middleware\RefreshIdentity;
@@ -28,6 +30,10 @@ Route::get('/auth/authentik/redirect', [AuthentikController::class, 'redirect'])
 Route::get('/auth/authentik/link', [AuthentikController::class, 'linkForm'])->name('authentik.link');
 Route::post('/auth/authentik/link', [AuthentikController::class, 'confirmLink'])->middleware('throttle:5,1,authentik-link:')->name('authentik.link.confirm');
 Route::get('/auth/authentik/callback', [AuthentikController::class, 'callback'])->middleware('throttle:20,1')->name('authentik.callback');
+Route::get('/wachtwoord-vergeten', [LocalPasswordResetController::class, 'show'])->name('local-password.request');
+Route::post('/wachtwoord-vergeten', [LocalPasswordResetController::class, 'send'])->middleware('throttle:5,1,local-password-send:');
+Route::get('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'show'])->where('token', '[a-f0-9]{64}')->name('local-password.reset');
+Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'reset'])->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1,local-password-reset:');
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
 Route::get('/health', function () {
     app(PersonalSshKeys::class)->prune();
@@ -124,6 +130,9 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/logout', [PortalController::class, 'logout']);
     Route::post('/password', [PortalController::class, 'password'])->middleware('throttle:5,1,password:');
     Route::get('/branding', [BrandingController::class, 'show']);
+    Route::get('/welcome-mail', [WelcomeMailController::class, 'show']);
+    Route::post('/welcome-mail', [WelcomeMailController::class, 'store'])->middleware('throttle:10,1,welcome-mail:');
+    Route::post('/welcome-mail/test', [WelcomeMailController::class, 'test'])->middleware('throttle:3,1,welcome-mail-test:');
     Route::post('/branding', [BrandingController::class, 'store'])->middleware('throttle:15,1,branding:');
     Route::get('/settings', [PortalController::class, 'settings']);
     Route::post('/settings', [PortalController::class, 'saveSettings']);

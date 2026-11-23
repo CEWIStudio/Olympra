@@ -182,6 +182,23 @@ body{margin:0;background:#080f16}
 .ssh-grant-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-bottom:1px solid var(--border);padding:.5rem 0}.ssh-grant-row .field{margin:0} @media(max-width:650px){.ssh-grant-row{flex-wrap:wrap}}
 
 .vm-form>.vm-section{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:14px;margin:0}.vm-section h3{margin:0 0 12px}.vm-section-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}.vm-section-fields .field{margin:0}.vm-form>button{justify-self:start;width:auto}.vm-section summary{cursor:pointer}.vm-section[open] summary{margin-bottom:14px}@media(min-width:1200px){.vm-section-fields{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:650px){.vm-section-fields{grid-template-columns:1fr}}
+#olympra-workspace .provision-form{grid-template-columns:minmax(0,1fr);gap:12px}
+#olympra-workspace .provision-form>h2{margin-bottom:0}
+.provision-form .vm-section{min-width:0}
+.provision-form .vm-section p{margin:8px 0 0}
+.provision-form .vm-section-fields+.vm-section-fields{margin-top:10px}
+.provision-columns{display:grid;gap:12px;align-items:start}
+.provision-columns>.vm-section{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px;margin:0}
+.provision-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#olympra-workspace .provision-actions>*{margin:0}
+.provision-history>summary{cursor:pointer;font-weight:700}
+.provision-history-body{margin-top:12px;overflow-x:auto}
+@media(min-width:900px){
+  .provision-columns{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .provision-form .provision-columns .vm-section-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .provision-form>section>.vm-section-fields:first-of-type{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .provision-form>section>.vm-section-fields+.vm-section-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 
 .ansible-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}.ansible-settings-grid>.panel{min-width:0}.ansible-settings-grid .field input,.ansible-settings-grid .field select{max-width:100%}@media(max-width:1100px){.ansible-settings-grid{grid-template-columns:1fr}}
 

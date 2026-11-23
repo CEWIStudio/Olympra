@@ -4,7 +4,7 @@ Olympra is een infrastructuurhub voor het uitrollen van virtuele machines, het b
 
 De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
 
-**Huidige pakketversie: 0.22.17 · Status: ontwikkel- en testversie.**
+**Huidige pakketversie: 0.22.21 · Status: ontwikkel- en testversie.**
 
 Begin in een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests). In [VERIFICATION.md](VERIFICATION.md) staan de uitgevoerde controles en de open praktijktests.
 
@@ -187,13 +187,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.17.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.21.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.17.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.21.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -274,6 +274,14 @@ Open daarna `http://127.0.0.1:3301` op die werkplek. Kuma-dashboardgegevens blij
 Onder **Instellingen → Algemeen** stel je de hubnaam en de publieke HTTPS-URL in. De hubnaam verschijnt op het aanmeldscherm, in de werkruimte en bij de ingebouwde hub op het dashboard. De publieke URL bepaalt de aanmeldredirects en links. Laat het veld leeg om de installatie-URL te gebruiken.
 
 Open Olympra via de **actieve URL** en kies **Actieve URL testen** om de aanmeldredirect, het Livewire-script en het verzendadres van het formulier te controleren. Werk bij een domeinwijziging ook eventuele Authentik-callbacks en bestaande GitLab-webhooks bij. Voor het logo, de achtergrond en de kleuren ga je naar [Branding](#branding).
+
+### SMTP en welkomstmail
+
+Open **Instellingen → E-mail** als superuser. Stel de SMTP-server, poort, TLS-modus, afzender en eventuele inloggegevens in. Sla op en stuur een testmail naar het e-mailadres van je eigen account. Zodra dat werkt, kun je welkomstmail inschakelen.
+
+Het onderwerp en de tekst ondersteunen `{hubnaam}`, `{naam}` en `{aanmeldlink}`. Olympra verstuurt de mail via de achtergrondworker bij het aanmaken van een actief account via Gebruikersbeheer. Het accountwachtwoord wordt niet meegestuurd.
+
+Zodra SMTP is ingesteld kunnen gebruikers van actieve lokale accounts via **Lokaal wachtwoord vergeten?** een eenmalige resetlink aanvragen. Die blijft standaard 60 minuten geldig. Gebruikers met een gekoppelde Authentik-identiteit herstellen hun wachtwoord bij Authentik. Het standaard noodaccount heeft een `.local`-adres en kan daardoor alleen resetmail ontvangen als mailbezorging voor dat adres is ingericht.
 
 ### Proxmox
 
@@ -486,7 +494,7 @@ Bij een onzekere of gedeeltelijke aanmaak blokkeert Olympra automatische herhali
 
 ### Namen, rechten en domeinen
 
-VM-namen zijn vrij binnen de hostnamevalidatie: `monitoring-01`, `gitlab-runner-01` of `klantportaal-01`. Test, acceptatie en productie zijn labels voor deploymenthosts; meerdere hosts per label zijn mogelijk. De labels dwingen geen VM-naam of vast aantal hosts af.
+Bij **Nieuwe VM** kun je een weergavenaam invullen, bijvoorbeeld `CEM - Test Omgeving`. Die naam verschijnt in het portaal en bij **Notities** in Proxmox. Het formulier stelt `cem-test-omgeving` voor als hostnaam en naam in de Proxmox-boom. Je kunt die suggestie vóór uitrol aanpassen. Test, acceptatie en productie zijn labels voor deploymenthosts. Meerdere hosts per label zijn mogelijk.
 
 VM-toewijzingen en stacktoewijzingen zijn afzonderlijk. Een gebruiker kan alleen stack A op een gedeelde VM beheren zonder daarmee VM-, SSH-, sudo- of stack-B-rechten te krijgen. De eigenaar, Super users en beheerders van de betreffende host behouden wel toegang. SSH/sudo op een gedeelde host biedt geen isolatie tussen stacks; geef dat alleen aan vertrouwde hostbeheerders. Containers delen bovendien een kernel; gebruik aparte VM’s voor een harde vertrouwensgrens.
 
@@ -854,7 +862,15 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.17</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.21</summary>
+
+**0.22.21** · Wachtwoordherstel via SMTP voor actieve lokale accounts zonder Authentik-koppeling.
+
+**0.22.20** · SMTP-instellingen, testmail en een instelbare welkomstmail voor nieuwe accounts.
+
+**0.22.19** · Compacter VM-uitrolscherm met ingeklapte uitrolhistorie.
+
+**0.22.18** · Weergavenaam en bewerkbare hostnaamsuggestie bij het aanmaken van VM’s.
 
 **0.22.17** · De ingebouwde hub volgt de ingestelde hubnaam in Beschikbaarheid, Mijn servers en Recente taken.
 
@@ -900,7 +916,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.17.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.21.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.
