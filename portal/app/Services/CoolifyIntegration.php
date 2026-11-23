@@ -43,6 +43,8 @@ class CoolifyIntegration
 
     public function connect(ManagedServer $server): void
     {
+        abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
+        abort_if($server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
         $this->client->assertOrigin($server->coolify);
         $data = $server->coolify;
         $data['state'] = 'running';
@@ -104,12 +106,53 @@ class CoolifyIntegration
 
     public function assertServer(ManagedServer $server): void
     {
+        abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
+        abort_if($server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
         $data = $server->coolify;
         $this->client->assertOrigin($data);
         abort_unless(($data['state'] ?? '') === 'ready' && ($data['host'] ?? '') === $server->host, 409, 'Koppel deze VM eerst succesvol aan Coolify.');
         $remote = $this->client->request('GET', '/servers/'.$this->client->id($data['uuid']));
         abort_unless(($remote['ip'] ?? '') === $server->host && ($remote['user'] ?? '') === 'olympra-coolify', 409, 'De Coolify-serveridentiteit is gewijzigd.');
         abort_unless(($remote['settings']['is_reachable'] ?? false) === true && ($remote['settings']['is_usable'] ?? false) === true && empty($remote['settings']['force_disabled']), 409, 'Coolify heeft deze VM niet als bereikbaar en bruikbaar bevestigd.');
+    }
+
+    public function unlink(ManagedServer $server): void
+    {
+        $data = $server->coolify;
+        $this->client->assertOrigin($data);
+        $id = $this->client->id($data['uuid'] ?? null);
+        $project = $this->client->id($data['project'] ?? null);
+        $key = $this->client->id($data['key'] ?? null);
+        $description = 'Olympra managed '.$server->id;
+        $serverPath = '/servers/'.$id;
+        $projectPath = '/projects/'.$project;
+        $keyPath = '/security/keys/'.$key;
+        $remote = $this->client->request('GET', $serverPath, allowMissing: true);
+        if ($remote !== null) {
+            abort_unless(($remote['uuid'] ?? '') === $id && ($remote['description'] ?? '') === $description
+                && ($remote['ip'] ?? '') === $server->host && ($remote['user'] ?? '') === 'olympra-coolify', 409, 'De Coolify-serveridentiteit is gewijzigd.');
+            abort_unless($this->client->request('GET', $serverPath.'/resources') === [], 409, 'Ruim eerst de resterende resources in Coolify op.');
+        }
+        $remoteProject = $this->client->request('GET', $projectPath, allowMissing: true);
+        abort_if($remoteProject !== null && (($remoteProject['uuid'] ?? '') !== $project || ($remoteProject['description'] ?? '') !== $description),
+            409, 'Het Coolify-project komt niet overeen met de Olympra-koppeling.');
+        $remoteKey = $this->client->request('GET', $keyPath, allowMissing: true);
+        abort_if($remoteKey !== null && (($remoteKey['uuid'] ?? '') !== $key || ($remoteKey['name'] ?? '') !== 'Olympra VM '.$server->id),
+            409, 'De Coolify-sleutel komt niet overeen met de Olympra-koppeling.');
+
+        if ($remoteProject !== null) {
+            $this->client->request('DELETE', $projectPath);
+        }
+        if ($remote !== null) {
+            $this->client->request('DELETE', $serverPath.'?force=false&delete_from_provider=false&remove_ssh_key=true');
+        }
+        if ($remoteKey !== null) {
+            $this->client->request('DELETE', $keyPath);
+        }
+        foreach ([$serverPath, $projectPath, $keyPath] as $path) {
+            abort_unless($this->client->request('GET', $path, allowMissing: true) === null, 409, 'Coolify heeft het ontkoppelen nog niet bevestigd.');
+        }
+        $server->update(['coolify' => null]);
     }
 
     public function provision(Application $app, string $sha): void
@@ -172,7 +215,7 @@ class CoolifyIntegration
 
     public function deploy(Application $app, string $sha): array
     {
-        app(StackSafety::class)->verify($app, $sha);
+        $inventory = app(StackSafety::class)->verify($app, $sha);
         app(CentralDatabase::class)->provision($app);
         $this->provision($app, $sha);
         $this->remote($app);
@@ -189,7 +232,8 @@ class CoolifyIntegration
         $result = $this->client->request('POST', '/deploy', ['uuid' => $app->provider_uuid]);
         $id = $this->client->id($result['deployments'][0]['deployment_uuid'] ?? null);
 
-        return ['provider' => 'coolify', 'deployment' => $id, 'origin' => $this->client->origin(), 'submittedAt' => now()->toIso8601String()];
+        return ['provider' => 'coolify', 'deployment' => $id, 'origin' => $this->client->origin(), 'submittedAt' => now()->toIso8601String(),
+            'declaredImages' => $inventory['images'] ?? []];
     }
 
     public function action(Application $app, string $action): array
@@ -217,7 +261,17 @@ class CoolifyIntegration
                 // Read-only system monitoring of work already accepted by the provider.
                 abort_unless($app->engine === 'coolify' && $app->server_id === $job->server_id, 409);
                 $this->client->assertOrigin($job->result);
-                $remote = $this->client->request('GET', '/deployments/'.$this->client->id($job->result['deployment']));
+                $remote = $this->client->request('GET', '/deployments/'.$this->client->id($job->result['deployment']), allowMissing: true);
+                if ($remote === null) {
+                    $submitted = \Carbon\CarbonImmutable::parse($job->result['submittedAt'] ?? $job->created_at);
+                    if ($submitted->lte(now()->subMinutes(2))) {
+                        $job->update(['state' => 'unconfirmed', 'result' => [...$job->result, 'status' => 'missing', 'observedAt' => now()->toIso8601String(),
+                            'error' => 'Coolify heeft deze deployment niet meer in de historie. Controleer de stackstatus voordat je opnieuw deployt.']]);
+                        $count++;
+                    }
+
+                    continue;
+                }
                 abort_unless(($remote['application_id'] ?? null) !== null && ($remote['deployment_uuid'] ?? '') === $job->result['deployment'], 502);
                 $state = match ($remote['status'] ?? '') {
                     'finished' => 'succeeded', 'failed', 'cancelled-by-user', 'cancelled' => 'failed', default => 'submitted'
@@ -229,7 +283,10 @@ class CoolifyIntegration
                         $job->update(['result' => [...$job->result, 'routingError' => 'Deployment geslaagd; domeinroute niet bevestigd. Controleer centrale routering en deploy opnieuw.']]);
                     }
                 }
-                $job->update(['state' => $state, 'result' => [...$job->result, 'status' => $remote['status'] ?? 'unknown', 'observedAt' => now()->toIso8601String()]]);
+                $observedImages = $state === 'succeeded' && $app->provider_uuid
+                    ? app(StackVolumes::class)->observedImages(ManagedServer::findOrFail($app->server_id), $app->provider_uuid) : null;
+                $job->update(['state' => $state, 'result' => [...$job->result, 'status' => $remote['status'] ?? 'unknown', 'observedAt' => now()->toIso8601String(),
+                    'observedImages' => $observedImages]]);
                 $count++;
             } catch (\Throwable) {
                 $job->update(['result' => [...($job->result ?? []), 'pollError' => 'Actuele deploymentstatus niet bereikbaar.', 'checkedAt' => now()->toIso8601String()]]);

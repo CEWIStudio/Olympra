@@ -33,11 +33,11 @@ class KumaMonitoringTest extends TestCase
         return User::factory()->create(['subject' => 'local:'.Str::uuid(), 'role' => $role, 'groups' => $groups, 'local_login_enabled' => true, 'managed_locally' => true]);
     }
 
-    private function protocol(array &$catalog, array &$adds, array $statuses = []): void
+    private function protocol(array &$catalog, array &$adds, array $statuses = [], array $liveStatuses = []): void
     {
         $pending = '';
         Http::preventStrayRequests();
-        Http::fake(function ($request) use (&$catalog, &$adds, &$pending, $statuses) {
+        Http::fake(function ($request) use (&$catalog, &$adds, &$pending, $statuses, $liveStatuses) {
             parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
             $this->assertStringStartsWith('http://uptime-kuma:3001/socket.io/', $request->url());
             if ($request->method() === 'GET' && empty($query['sid'])) {
@@ -60,6 +60,9 @@ class KumaMonitoringTest extends TestCase
                                 ['time' => now()->subMinute()->toDateTimeString(), 'status' => $statuses[$id] ?? 1, 'ping' => 12, 'msg' => 'PRIVATE-HEARTBEAT-MESSAGE'],
                             ]]);
                             $events[] = '42'.json_encode(['uptime', $id, 24, 0.995]);
+                            if (isset($liveStatuses[$id])) {
+                                $events[] = '42'.json_encode(['heartbeat', $id, ['time' => now()->toDateTimeString(), 'status' => $liveStatuses[$id]]]);
+                            }
                         }
                     } elseif ($event[0] === 'add') {
                         $adds[] = $event[1];
@@ -91,18 +94,28 @@ class KumaMonitoringTest extends TestCase
             3 => ['id' => 3, 'name' => 'Paused service', 'type' => 'http', 'active' => false, 'interval' => 60]];
     }
 
-    public function test_visible_names_hide_only_the_internal_registration_suffix(): void
+    public function test_visible_names_show_the_hub_label_and_hide_the_internal_registration_suffix(): void
     {
+        \App\Models\Setting::saveCurrent([...\App\Models\Setting::current(), 'name' => 'DSEHub']);
         $raw = 'Olympra · test-vm [olympra:01a1e9e3-9192-74cc-8700-e5da57b1d455]';
-        $monitor = KumaMonitor::create(['id' => 99, 'name' => $raw, 'type' => 'port']);
-        $this->assertSame('Olympra · test-vm', $monitor->displayName());
+        $vm = ManagedServer::create(['name' => 'test-vm', 'host' => '192.0.2.50', 'port' => 22, 'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $hub = ManagedServer::create(['name' => 'Olympra-hub', 'host' => 'host.docker.internal', 'port' => 22, 'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $monitor = KumaMonitor::create(['id' => 99, 'name' => $raw, 'type' => 'port', 'server_id' => $vm->id]);
+        KumaMonitor::create(['id' => 100, 'name' => $raw, 'type' => 'port', 'server_id' => $hub->id]);
+        $this->assertSame('test-vm', $monitor->displayName());
         $this->assertSame($raw, $monitor->fresh()->name);
         $monitor->name = 'Database [production]';
         $this->assertSame('Database [production]', $monitor->displayName());
         $admin = $this->user('admin');
-        $this->actingAs($admin)->getJson('/api/monitoring/settings')->assertOk()->assertJsonPath('monitors.0.name', 'Olympra · test-vm');
-        $result = app(KumaMonitoring::class)->dashboard($admin);
-        $this->assertSame('Olympra · test-vm', collect($result['monitors'])->firstWhere('id', 99)['name']);
+        $settings = $this->actingAs($admin)->getJson('/api/monitoring/settings')->assertOk()->json('monitors');
+        $dashboard = app(KumaMonitoring::class)->dashboard($admin)['monitors'];
+        foreach ([$settings, $dashboard] as $rows) {
+            $rows = collect($rows)->keyBy('id');
+            $this->assertSame('test-vm', $rows[99]['name']);
+            $this->assertSame($vm->id, $rows[99]['serverId']);
+            $this->assertSame('DSEHub-hub', $rows[100]['name']);
+            $this->assertSame($hub->id, $rows[100]['serverId']);
+        }
     }
 
     public function test_real_polling_protocol_collects_status_uptime_and_history_without_secret_fields(): void
@@ -122,6 +135,67 @@ class KumaMonitoringTest extends TestCase
         $this->assertStringNotContainsString('PRIVATE-HEARTBEAT-MESSAGE', json_encode($result));
         app(KumaMonitoring::class)->poll();
         $this->assertDatabaseCount('kuma_samples', 6);
+    }
+
+    public function test_manual_collection_uses_the_newer_offline_heartbeat_over_online_history(): void
+    {
+        $catalog = $this->catalog();
+        $adds = [];
+        $this->protocol($catalog, $adds, liveStatuses: [1 => 0]);
+
+        $result = $this->actingAs($this->user('admin'))->postJson('/api/monitoring/collect')->assertOk()->json();
+        $monitor = collect($result['monitors'])->firstWhere('id', 1);
+        $this->assertSame('down', $monitor['state']);
+        $this->assertSame(now()->toIso8601String(), $monitor['checkedAt']);
+        $this->assertNull($monitor['ping']);
+    }
+
+    public function test_kuma_login_ack_without_monitor_list_keeps_the_last_catalogue(): void
+    {
+        $monitor = KumaMonitor::create(['id' => 9, 'name' => 'Existing', 'type' => 'port', 'present' => true]);
+        $reads = 0;
+        Http::fake(function ($request) use (&$reads) {
+            if ($request->method() === 'POST') {
+                return Http::response('ok');
+            }
+
+            return match (++$reads) {
+                1 => Http::response('0{"sid":"fixture"}'),
+                2 => Http::response('40'),
+                3 => Http::response('431[{"ok":true}]'),
+                default => Http::response('not available', 503),
+            };
+        });
+        $service = app(KumaMonitoring::class);
+        $service->poll();
+        $this->assertSame(4, $reads);
+        $this->assertTrue($monitor->fresh()->present);
+        $this->assertFalse($service->dashboard($this->user('admin'))['healthy']);
+    }
+
+    public function test_existing_hub_gets_one_http_monitor_without_a_vm_provision(): void
+    {
+        $hub = ManagedServer::create(['name' => 'Olympra-hub', 'host' => 'host.docker.internal', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $catalog = [];
+        $adds = [];
+        $this->protocol($catalog, $adds);
+        $service = app(KumaMonitoring::class);
+        $service->registerPending();
+        $service->registerPending();
+
+        $this->assertCount(1, $adds);
+        $this->assertSame('http', $adds[0]['type']);
+        $this->assertSame('http://app:8000/up', $adds[0]['url']);
+        $this->assertSame('Olympra-hub [olympra:'.$hub->id.']', $adds[0]['name']);
+        $this->assertSame('registered', $hub->fresh()->kuma_registration_state);
+        $this->assertSame($hub->id, KumaMonitor::findOrFail(101)->server_id);
+        $this->assertDatabaseCount('vm_provisions', 0);
+
+        $this->actingAs($this->user('admin'))->postJson('/api/monitoring/servers/'.$hub->id.'/register')->assertAccepted();
+        $service->registerPending();
+        $this->assertCount(1, $adds);
+        $this->assertSame(101, (int) $hub->fresh()->kuma_monitor_id);
     }
 
     public function test_viewer_only_receives_assigned_servers_or_groups_and_counts_are_filtered(): void

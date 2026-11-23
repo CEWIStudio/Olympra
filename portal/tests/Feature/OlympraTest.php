@@ -52,6 +52,36 @@ class OlympraTest extends TestCase
         $this->actingAs($user);
     }
 
+    public function test_superuser_can_set_and_clear_the_public_url(): void
+    {
+        $url = 'https://olympra.example.test';
+        $payload = [...Setting::current(), 'publicUrl' => $url.'/'];
+
+        $this->actingAs($this->person('operator'))->postJson('/api/settings', $payload)->assertForbidden();
+        $this->actingAs($this->person('admin', 'admin'));
+        $this->postJson('/api/settings', [...$payload, 'publicUrl' => $url.'/login'])->assertJsonValidationErrors('publicUrl');
+        $this->postJson('/api/settings', $payload)->assertOk();
+        $this->getJson('/api/settings')->assertJsonPath('publicUrl', $url)->assertJsonPath('activePublicUrl', $url);
+        $this->postJson('/api/settings', [...$payload, 'publicUrl' => ''])->assertOk();
+        $this->getJson('/api/settings')->assertJsonPath('publicUrl', '')->assertJsonPath('activePublicUrl', config('app.url'));
+    }
+
+    public function test_workspace_redirects_guests_to_the_public_login_url(): void
+    {
+        Setting::saveCurrent([...Setting::current(), 'publicUrl' => 'https://olympra.example.test']);
+
+        $this->get('/workspace')->assertRedirect('https://olympra.example.test/login');
+    }
+
+    public function test_login_uses_the_public_url_for_livewire(): void
+    {
+        Setting::saveCurrent([...Setting::current(), 'publicUrl' => 'https://olympra.example.test']);
+
+        $html = $this->get('/login')->assertOk()->getContent();
+        $this->assertMatchesRegularExpression('~src="https://olympra\.example\.test/livewire[^"]+\.js\?~', $html);
+        $this->assertMatchesRegularExpression('~data-update-uri="https://olympra\.example\.test/livewire[^"]+/update"~', $html);
+    }
+
     public function test_login_page_and_local_breakglass_with_filament(): void
     {
         $this->get('/login')->assertOk()->assertSee('One place to oversee it all.');

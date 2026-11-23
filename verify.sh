@@ -4,7 +4,10 @@ set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 bash -n install.sh
 bash -n ops/install-hub.sh
+bash -n ops/install-coolify.sh
 bash -n ops/restrict-management.sh
+bash -n ops/install-routing-edge.sh
+bash -n ops/compact-memory.sh
 bash -n ops/platform.sh
 bash -n ops/test_platform.sh
 bash ops/test_platform.sh
@@ -19,10 +22,7 @@ bash -n ops/test_https_check.sh
 bash ops/test_https_check.sh
 bash -n portal/resources/provisioning/guest.sh
 bash -n verify.sh
-python3 -m unittest discover -s ops -p test_target.py -v
-python3 -m unittest discover -s ops -p test_local_hostkey.py -v
-python3 -m unittest discover -s ops -p test_legacy_migration.py -v
-python3 -m unittest discover -s ops -p test_public_origin.py -v
+python3 -m unittest discover -s ops -p 'test_*.py' -v
 if command -v ansible-playbook >/dev/null; then
   export ANSIBLE_ROLES_PATH="$PWD/ansible/roles"
   export ANSIBLE_LOCAL_TEMP

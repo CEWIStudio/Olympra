@@ -184,7 +184,6 @@ class StackRoutingTest extends TestCase
         $this->assertSame('finalizing_route', $move->fresh()->state);
         $this->assertSame('192.168.40.24', StackRoute::findOrFail($app->id)->applied_host);
         $this->assertSame($app->server_id, $app->fresh()->server_id);
-        $this->actingAs($admin)->postJson('/api/stack-moves/'.$move->id.'/recover', ['confirm' => true, 'discardTargetChanges' => true])->assertForbidden();
 
         $interrupt = false;
         $targetStatus = 'running:unhealthy';
@@ -214,7 +213,8 @@ class StackRoutingTest extends TestCase
         app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
         StackRoute::find($app->id)->update(['sequence' => 1, 'state' => 'configured', 'applied_host' => '192.168.40.24']);
         $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $target->server_id, 'target_port' => $app->port,
-            'user_id' => $admin->id, 'state' => 'failed', 'plan' => ['origin' => app(CoolifyClient::class)->origin(), 'sourceHost' => '192.168.40.23', 'targetHost' => '192.168.40.24', 'sourceUuid' => $app->provider_uuid, 'targetUuid' => 'target-app', 'automatic' => true]]);
+            'user_id' => $admin->id, 'state' => 'finalizing_route', 'plan' => ['origin' => app(CoolifyClient::class)->origin(), 'sourceHost' => '192.168.40.23', 'targetHost' => '192.168.40.24', 'sourceUuid' => $app->provider_uuid, 'targetUuid' => 'target-app', 'automatic' => true,
+                'routeCutover' => ['edge' => app(StackRouting::class)->fingerprint(app(StackRouting::class)->active()), 'payload' => ['sequence' => 1, 'host' => '192.168.40.24']]]]);
         Http::fake(['*/applications/target-app/stop' => Http::response([])]);
         $volumes = $this->mock(StackVolumes::class);
         $volumes->shouldReceive('inspect')->withArgs(fn ($server, $uuid) => $server->id === $target->server_id && $uuid === 'target-app')

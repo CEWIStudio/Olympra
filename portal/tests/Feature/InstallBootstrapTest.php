@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\RunDeployment;
+use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\User;
 use App\Services\Target;
@@ -81,6 +82,37 @@ class InstallBootstrapTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    public function test_the_hub_remains_visible_and_inventory_can_run_without_allowing_deployments(): void
+    {
+        Queue::fake([RunDeployment::class]);
+        $hub = ManagedServer::create(['name' => 'Lokale deployomgeving — rootless Docker', 'host' => 'host.docker.internal', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $user = User::factory()->create(['subject' => 'local:breakglass', 'role' => 'admin']);
+
+        $this->actingAs($user)->getJson('/api/servers/'.$hub->id)
+            ->assertOk()->assertJsonPath('canDeployApps', false)
+            ->assertJsonPath('server.name', 'Olympra-hub')->assertJsonPath('server.isHub', true);
+        $this->getJson('/api/servers/'.$hub->id.'/coolify')
+            ->assertOk()->assertJsonPath('canLink', false);
+        $this->postJson('/api/apps', ['serverId' => $hub->id, 'project' => 1, 'slug' => 'demo', 'port' => 20000, 'containerPort' => 80])
+            ->assertForbidden();
+
+        $this->postJson('/api/servers/'.$hub->id.'/refresh')->assertAccepted();
+        $job = Deployment::sole();
+        $this->mock(Target::class)->shouldReceive('run')->once()
+            ->withArgs(fn (ManagedServer $server, array $command) => $server->is($hub) && $command === ['action' => 'inventory'])
+            ->andReturn(['containers' => []]);
+        app()->call([new RunDeployment($job->id), 'handle']);
+        $this->assertSame('succeeded', $job->fresh()->state);
+        $this->assertSame(['containers' => []], $hub->fresh()->snapshot);
+        $this->assertDatabaseCount('applications', 0);
+
+        $queuedDeploy = Deployment::create(['server_id' => $hub->id, 'user_id' => $user->id, 'action' => 'deploy', 'state' => 'queued']);
+        app()->call([new RunDeployment($queuedDeploy->id), 'handle']);
+        $this->assertSame('failed', $queuedDeploy->fresh()->state);
+        $this->assertSame('De Olympra-hub is geen deploymentdoel.', $queuedDeploy->fresh()->result['error']);
+    }
+
     public function test_missing_or_stale_credentials_never_reset_an_existing_admin(): void
     {
         Queue::fake();
@@ -134,7 +166,7 @@ class InstallBootstrapTest extends TestCase
         $server = ManagedServer::create(['name' => 'Lokale testserver — rootless Docker', 'host' => 'host.docker.internal', 'port' => 22, 'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
         $path = $this->credentials();
         $this->artisan('olympra:install', ['--credentials-file' => $path])->assertSuccessful();
-        $this->assertSame('Lokale deployomgeving — rootless Docker', $server->fresh()->name);
+        $this->assertSame('Olympra-hub', $server->fresh()->name);
         $server->update(['name' => 'My own deployment host']);
         $this->artisan('olympra:install', ['--credentials-file' => $path])->assertSuccessful();
         $this->assertSame('My own deployment host', $server->fresh()->name);

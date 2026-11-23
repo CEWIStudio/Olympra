@@ -58,7 +58,9 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/coolify/settings', [CoolifyController::class, 'saveSettings'])->middleware('throttle:10,1,coolify-settings:');
     Route::post('/coolify/test', [CoolifyController::class, 'test'])->middleware('throttle:5,1,coolify-test:');
     Route::get('/servers/{id}/coolify', [CoolifyController::class, 'server']);
+    Route::put('/servers/{id}/coolify/self-service', [CoolifyController::class, 'selfService']);
     Route::post('/servers/{id}/coolify', [CoolifyController::class, 'connect'])->middleware('throttle:3,1,coolify-connect:');
+    Route::delete('/servers/{id}/coolify', [CoolifyController::class, 'disconnect'])->middleware('throttle:3,1,coolify-disconnect:');
     Route::get('/stack-catalog', [StackCatalogController::class, 'index']);
     Route::get('/stack-catalog/{id}/compose', [StackCatalogController::class, 'compose']);
     Route::put('/stack-resources/settings', [StackCatalogController::class, 'resourcePolicy']);
@@ -78,6 +80,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stack-projects', [CoolifyController::class, 'projects']);
     Route::post('/stacks', [CoolifyController::class, 'create'])->middleware('throttle:10,1,stack-create:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
+    Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');
     Route::put('/stacks/{id}/access', [CoolifyController::class, 'access'])->middleware('throttle:10,1,stack-access:');
     Route::get('/stacks/{id}/logs', [CoolifyController::class, 'logs'])->middleware('throttle:10,1,stack-logs:');
@@ -95,6 +98,8 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/ansible/publish', [PlaybookPublicationController::class, 'publish'])->middleware('throttle:3,1,ansible-publish:');
     Route::get('/servers/{id}/management', [ManagementController::class, 'show']);
     Route::get('/servers/{id}/infrastructure', [InfrastructureController::class, 'show']);
+    Route::get('/servers/{id}/retirement', [InfrastructureController::class, 'retirement']);
+    Route::post('/servers/{id}/retirement', [InfrastructureController::class, 'retire'])->middleware('throttle:10,1,vm-retirement:');
     Route::post('/servers/{id}/infrastructure/plan', [InfrastructureController::class, 'plan'])->middleware('throttle:5,1,infrastructure-plan:');
     Route::post('/servers/{id}/infrastructure/{runId}/apply', [InfrastructureController::class, 'apply'])->middleware('throttle:5,1,infrastructure-apply:');
     Route::post('/servers/{id}/management', [ManagementController::class, 'store'])->middleware('throttle:10,1,ansible-management:');
@@ -115,6 +120,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::put('/servers/{id}/ssh-access', [SshAccessController::class, 'saveAccess'])->middleware('throttle:10,1,ssh-access:');
     Route::get('/me', [PortalController::class, 'me']);
     Route::get('/overview', [PortalController::class, 'overview']);
+    Route::get('/overview/docker-counts', [PortalController::class, 'dockerCounts']);
     Route::post('/logout', [PortalController::class, 'logout']);
     Route::post('/password', [PortalController::class, 'password'])->middleware('throttle:5,1,password:');
     Route::get('/branding', [BrandingController::class, 'show']);

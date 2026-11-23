@@ -26,6 +26,19 @@ class NetworkPolicyTest(unittest.TestCase):
         self.assertIn('nft --check --file', source)
         self.assertIn('systemctl enable --now', source)
 
+    def test_legacy_port_is_restricted_after_https_validation(self):
+        source = Path(__file__).with_name('install-hub.sh').read_text()
+        ready = source.index('portal_cutover=ready')
+        staged = source.index('keep-legacy-portal', ready)
+        healthy = source.index('olympra_https_health "$FQDN" "$CA" "$OLYMPRA_HTTPS_PORT"', staged)
+        final = source.index('bash "$SOURCE/ops/restrict-management.sh" "$FQDN"', healthy)
+        committed = source.index('> /etc/olympra/network-profile', final)
+        self.assertLess(ready, staged)
+        self.assertLess(staged, healthy)
+        self.assertLess(healthy, final)
+        self.assertLess(final, committed)
+        self.assertIn('"$stage/previous-env" /opt/olympra/.env', source)
+
 
 if __name__ == '__main__':
     unittest.main()

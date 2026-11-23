@@ -29,7 +29,7 @@ return new class extends Migration
             }
             $user->forceFill($changes)->save();
         });
-        foreach (User::withTrashed()->get()->pluck('groups')->merge(ManagedServer::all()->pluck('groups'))->flatten()->filter()->unique() as $name) {
+        foreach (User::withTrashed()->get()->pluck('groups')->merge(ManagedServer::withTrashed()->pluck('groups'))->flatten()->filter()->unique() as $name) {
             LocalGroup::firstOrCreate(['name' => $name], ['description' => 'Overgenomen uit bestaande toegangsinstellingen']);
         }
     }

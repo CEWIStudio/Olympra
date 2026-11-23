@@ -4,6 +4,8 @@ set -Eeuo pipefail
 umask 077
 [[ $EUID -eq 0 ]] || exit 1
 fqdn=$1
+transition=${2:-}
+[[ -z $transition || $transition == keep-legacy-portal ]] || exit 1
 [[ $fqdn =~ ^[a-z0-9][a-z0-9.-]+[a-z0-9]$ ]] || exit 1
 apt-get install -y nftables
 install -d -m 755 /etc/nftables.d /usr/local/libexec /etc/olympra
@@ -20,6 +22,9 @@ table inet olympra_management {
   }
 }
 NFT
+if [[ $transition == keep-legacy-portal ]]; then
+  sed -i -e 's/8443, 8444, 8445/8443, 8445/' -e 's/{ 22, 443 }/{ 22, 443, 8444 }/' /etc/nftables.d/olympra-management.nft
+fi
 cat > /usr/local/libexec/olympra-management-firewall <<'FIREWALL'
 #!/usr/bin/env bash
 set -Eeuo pipefail

@@ -156,7 +156,12 @@ class UserManagementController extends Controller
         $input = $request->input('name');
         $request->merge(['name' => is_string($input) ? trim($input) : $input]);
         $data = $request->validate(['name' => ['required', 'string', 'max:100', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_. -]*$/D', 'unique:local_groups,name'], 'description' => 'nullable|string|max:500']);
-        $group = LocalGroup::create(['name' => trim($data['name']), 'description' => $data['description'] ?? '']);
+        $group = DB::transaction(function () use ($data): LocalGroup {
+            $group = LocalGroup::create(['name' => $data['name'], 'description' => $data['description'] ?? '']);
+            $this->removeStackGroupGrants($group->name);
+
+            return $group;
+        });
         AuditEvent::record($request->user()->subject, 'group.created', $group->name);
 
         return response()->json($group, 201);
@@ -167,6 +172,7 @@ class UserManagementController extends Controller
         $this->admin($request);
         $group = LocalGroup::findOrFail($id);
         DB::transaction(function () use ($group): void {
+            $group = LocalGroup::lockForUpdate()->findOrFail($group->id);
             foreach (User::all() as $user) {
                 if (in_array($group->name, $user->groups ?? [], true)) {
                     $user->update(['groups' => array_values(array_diff($user->groups, [$group->name]))]);
@@ -183,12 +189,24 @@ class UserManagementController extends Controller
                     $monitor->update(['groups' => array_values(array_diff($monitor->groups, [$group->name]))]);
                 }
             }
+            $this->removeStackGroupGrants($group->name);
             $group->delete();
         });
         AuditEvent::record($request->user()->subject, 'group.deleted', $group->name);
         AutomaticSshAccess::changed();
 
         return response()->json(['ok' => true]);
+    }
+
+    private function removeStackGroupGrants(string $name): void
+    {
+        foreach (Application::where('engine', 'coolify')->orderBy('id')->lockForUpdate()->get() as $app) {
+            $config = $app->provider_data ?? [];
+            if (array_key_exists($name, $config['groupAccess'] ?? [])) {
+                unset($config['groupAccess'][$name]);
+                $app->update(['provider_data' => $config]);
+            }
+        }
     }
 
     public function unlink(Request $request, int $id): JsonResponse

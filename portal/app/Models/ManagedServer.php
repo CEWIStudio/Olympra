@@ -4,10 +4,13 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class ManagedServer extends Model
 {
-    use HasUuids;
+    use HasUuids, SoftDeletes;
+
+    public const HUB_NAME = 'Olympra-hub';
 
     protected $guarded = [];
 
@@ -24,13 +27,38 @@ class ManagedServer extends Model
             || count(array_intersect($user->groups ?? [], $this->groups ?? [])) > 0);
     }
 
+    public function isHub(): bool
+    {
+        return strcasecmp(rtrim($this->host, '.'), 'host.docker.internal') === 0;
+    }
+
+    public function displayName(): string
+    {
+        return $this->isHub() ? Setting::current()['name'].'-hub' : $this->name;
+    }
+
+    public function normalizedName(): string
+    {
+        if ($this->isHub() && preg_match('/^(?:Lokale (?:testserver|deployomgeving)\s*[-–—]\s*rootless Docker|Olympra\s*[-–—]\s*Test\s*[-–—]\s*VM)$/iuD', $this->name)) {
+            return self::HUB_NAME;
+        }
+
+        return $this->name;
+    }
+
     public function deployableBy(User $user): bool
     {
-        return $this->manageableBy($user);
+        return ! $this->isHub() && $this->manageableBy($user);
     }
 
     public function manageableBy(User $user): bool
     {
-        return $this->visibleTo($user) && $user->isServerAdministrator();
+        return ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
+    }
+
+    public function acceptsStacksFrom(User $user): bool
+    {
+        return ! $this->isHub() && ! $this->retiring_at && ($this->coolify['state'] ?? '') === 'ready'
+            && ($this->deployableBy($user) || (($this->coolify['selfService'] ?? false) && $this->visibleTo($user)));
     }
 }

@@ -22,20 +22,30 @@ class StackSafety
             }
             if (! empty($config['catalog'])) {
                 $policy['expected'] = app(StackCatalog::class)->compose($config['catalog'], $config['databaseMode']);
-                $dockerfile = $gitlab->request('/projects/'.$app->project.'/repository/files/Dockerfile/raw?ref='.$sha, true);
-                abort_unless(is_string($dockerfile) && strlen($dockerfile) <= 131072 && ! preg_match('/^\s*#\s*syntax\s*=/mi', $dockerfile), 422, 'De catalogus vereist een eigen Dockerfile in de repository-root zonder externe frontend.');
             }
             $process = new Process([config('olympra.stack_python'), resource_path('provisioning/validate-stack.py'), (string) $app->port, json_encode($policy, JSON_THROW_ON_ERROR)]);
             $process->setInput($content)->setTimeout(10)->run();
             $result = json_decode($process->getOutput(), true);
             abort_unless($process->isSuccessful() && ($result['ok'] ?? false), 422, 'Compose afgewezen: '.($result['error'] ?? 'veiligheidscontrole mislukt.'));
+            $directory = dirname($path);
+            foreach ($result['dockerfiles'] as $dockerfilePath) {
+                $repositoryPath = $directory === '.' ? $dockerfilePath : $directory.'/'.$dockerfilePath;
+                $dockerfile = $gitlab->request('/projects/'.$app->project.'/repository/files/'.rawurlencode($repositoryPath).'/raw?ref='.$sha, true);
+                abort_unless(is_string($dockerfile) && strlen($dockerfile) <= 131072 && ! str_contains($dockerfile, "\0"), 422, 'Dockerfile ontbreekt of is te groot.');
+                $this->assertDockerfileFrontend($dockerfile);
+            }
 
             return $result;
         }
         abort_unless($config['buildPack'] === 'dockerfile', 422);
         app(StackResources::class)->native($app);
-        abort_if(preg_match('/^\s*#\s*syntax\s*=/mi', $content), 422, 'Externe Dockerfile-frontends zijn niet toegestaan op een gedeelde host.');
+        $this->assertDockerfileFrontend($content);
 
-        return ['ok' => true, 'services' => 1, 'volumes' => []];
+        return ['ok' => true, 'services' => 1, 'volumes' => [], 'images' => [['service' => 'app', 'reference' => null]]];
+    }
+
+    private function assertDockerfileFrontend(string $dockerfile): void
+    {
+        abort_if(preg_match('/^\s*#\s*syntax\s*=/mi', $dockerfile), 422, 'Externe Dockerfile-frontends zijn niet toegestaan op een gedeelde host.');
     }
 }

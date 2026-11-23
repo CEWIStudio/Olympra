@@ -43,6 +43,7 @@ class RunManagement implements ShouldQueue
                 return;
             }
             $server = ManagedServer::findOrFail($run->server_id);
+            abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
             $plan = $run->plan;
             if ($run->system_access) {
                 abort_unless($run->action === 'access' && $run->user_id === null, 403, 'Ongeldige systeem-SSH-taak.');

@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\DB;
 
 class KumaMonitoring
 {
+    private const HUB_HEALTH_URL = 'http://app:8000/up';
+
     public function settings(): array
     {
         return array_replace(['enabled' => false, 'autoRegister' => true, 'controlToken' => ''], Setting::current()['kuma'] ?? []);
@@ -44,6 +46,7 @@ class KumaMonitoring
 
     public function ingest(KumaSocket $socket): void
     {
+        $socket->awaitMonitorList();
         $rows = app(KumaMetrics::class)->normalize($socket);
         abort_if(count($rows) > 1000, 502, 'Te veel Kuma-monitors voor deze koppeling.');
         DB::transaction(function () use ($rows): void {
@@ -73,7 +76,7 @@ class KumaMonitoring
         $config = $this->settings();
         $health = Cache::get('kuma:health');
         $visibleServers = ManagedServer::all()->filter(fn ($server) => $server->visibleTo($user))->pluck('id')->all();
-        $monitors = $config['enabled'] ? KumaMonitor::orderBy('name')->get()->filter(fn ($monitor) => $monitor->visibleTo($user, $visibleServers)) : collect();
+        $monitors = $config['enabled'] ? KumaMonitor::with('server')->orderBy('name')->get()->filter(fn ($monitor) => $monitor->visibleTo($user, $visibleServers)) : collect();
         $history = [];
         foreach (array_chunk($monitors->pluck('id')->all(), 200) as $ids) {
             foreach (DB::table('kuma_samples')->whereIn('kuma_monitor_id', $ids)->where('checked_at', '>=', now()->subDay())->orderBy('checked_at')->cursor() as $sample) {
@@ -128,6 +131,11 @@ class KumaMonitoring
         if (! $config['enabled'] || ! $config['controlToken']) {
             return;
         }
+        if ($config['autoRegister']) {
+            ManagedServer::where('host', 'host.docker.internal')->whereNull('retiring_at')->whereNull('kuma_monitor_id')
+                ->where(fn ($query) => $query->whereNull('kuma_registration_state')->orWhereIn('kuma_registration_state', ['not_configured', 'needs_connection']))
+                ->update(['kuma_registration_state' => 'queued']);
+        }
         foreach (ManagedServer::where('kuma_registration_state', 'queued')->limit(10)->get() as $server) {
             $lock = Cache::lock('kuma:register:'.$server->id, 60);
             if (! $lock->get()) {
@@ -136,21 +144,30 @@ class KumaMonitoring
             $socket = app(KumaSocket::class);
             try {
                 $server->refresh();
-                if ($server->kuma_registration_state !== 'queued') {
+                if ($server->retiring_at || $server->kuma_registration_state !== 'queued') {
                     continue;
                 }
-                abort_unless(VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists(), 422);
-                abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22, 422);
+                $hub = $server->isHub();
+                if (! $hub) {
+                    abort_unless(VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists(), 422);
+                    abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22, 422);
+                }
+                $type = $hub ? 'http' : 'port';
+                $target = $hub ? ['url' => self::HUB_HEALTH_URL, 'method' => 'GET', 'maxredirects' => 0] : ['hostname' => $server->host, 'port' => 22];
+                $displayName = $hub ? ManagedServer::HUB_NAME : mb_substr('Olympra · '.$server->name, 0, 100);
                 $server->update(['kuma_registration_state' => 'running']);
                 $socket->authenticate($config['controlToken']);
+                $socket->awaitMonitorList();
                 $marker = ' [olympra:'.$server->id.']';
                 $existing = collect($socket->monitors)->first(fn ($monitor) => str_ends_with($monitor['name'] ?? '', $marker) || (int) ($monitor['id'] ?? 0) === (int) $server->kuma_monitor_id);
                 if ($existing) {
-                    abort_unless(($existing['type'] ?? '') === 'port' && ($existing['hostname'] ?? '') === $server->host && (int) ($existing['port'] ?? 0) === 22, 409);
+                    $matchesTarget = $hub ? ($existing['url'] ?? '') === self::HUB_HEALTH_URL
+                        : ($existing['hostname'] ?? '') === $server->host && (int) ($existing['port'] ?? 0) === 22;
+                    abort_unless(($existing['type'] ?? '') === $type && $matchesTarget, 409);
                     $id = (int) $existing['id'];
                 } else {
                     $result = $socket->call('add', [[
-                        'name' => mb_substr('Olympra · '.$server->name, 0, 100).$marker, 'type' => 'port', 'hostname' => $server->host, 'port' => 22,
+                        'name' => $displayName.$marker, 'type' => $type, ...$target,
                         'interval' => 60, 'retryInterval' => 60, 'resendInterval' => 0, 'maxretries' => 1, 'timeout' => 10,
                         'active' => true, 'accepted_statuscodes' => ['200-299'], 'notificationIDList' => [], 'parent' => null,
                         'kafkaProducerBrokers' => [], 'kafkaProducerSaslOptions' => [], 'conditions' => [], 'rabbitmqNodes' => [],
@@ -158,7 +175,7 @@ class KumaMonitoring
                     abort_unless(($result['ok'] ?? false) && is_numeric($result['monitorID'] ?? null), 502);
                     $id = (int) $result['monitorID'];
                 }
-                KumaMonitor::firstOrCreate(['id' => $id], ['name' => $server->name.' · SSH', 'type' => 'port']);
+                KumaMonitor::firstOrCreate(['id' => $id], ['name' => $hub ? $displayName : $server->name.' · SSH', 'type' => $type]);
                 KumaMonitor::whereKey($id)->update(['server_id' => $server->id]);
                 $server->update(['kuma_registration_state' => 'registered', 'kuma_monitor_id' => $id]);
                 AuditEvent::record('system', 'kuma.monitor.registered', $server->id);

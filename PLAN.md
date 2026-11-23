@@ -89,8 +89,10 @@ bewijst geen succesvolle VM-provisioning of werkende externe infrastructuur.
 3. Maak Authentik-provider/groepen. Test de login voordat je activeert. Test
    daarna twee gebruikers met ieder een eigen repository en server-ACL.
 4. Controleer dat gebruiker A server B niet via lijst, directe API, detail,
-   jobs of deployments kan openen. Viewer mag niet deployen. Trek een hostgrant
-   of groepslidmaatschap in en controleer reads, writes en queued jobs.
+   jobs of deployments kan openen. Controleer dat een Viewer een eigen Coolify-stack
+   kan aanmaken op een toegewezen VM met zelfbediening, en dat dit geen serverbeheer
+   verleent. Trek een hostgrant of groepslidmaatschap in en controleer reads, writes
+   en queued jobs.
 5. Test tokens intrekken/ontkoppelen, verander de GitLab-URL en laat de Authentik-
    token verlopen. Geen automatische fallback naar een gedeelde GitLab-token.
 6. Koppel Proxmox met minimale tokenrechten. Test TLS en de resourceweergave.

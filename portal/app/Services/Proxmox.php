@@ -47,6 +47,7 @@ class Proxmox
         } catch (ConnectionException $error) {
             $this->connectionFailure($error);
         }
+        abort_if($method === 'DELETE' && in_array($response->status(), [400, 401, 403], true), 422, 'Proxmox heeft het verwijderverzoek geweigerd. Controleer de VM en API-rechten.');
         abort_if($response->status() === 401, 502, 'Proxmox weigert het API-token (HTTP 401). Controleer token-ID en opgeslagen secret.');
         abort_if($response->status() === 403, 502, 'Proxmox weigert toegang (HTTP 403). Controleer de ACL en privilege separation van het API-token.');
         abort_unless($response->successful(), 502, 'Proxmox-actie mislukt (HTTP '.$response->status().'). Controleer TLS, token en rechten.');

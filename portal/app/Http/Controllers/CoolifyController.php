@@ -77,7 +77,24 @@ class CoolifyController extends Controller
         $data = $server->coolify ?? [];
 
         return response()->json(['state' => $data['state'] ?? 'unlinked', 'environment' => $data['environment'] ?? 'test',
-            'error' => $data['error'] ?? null, 'canLink' => $request->user()->isSuperUser()]);
+            'selfService' => (bool) ($data['selfService'] ?? false),
+            'canSetSelfService' => $request->user()->isSuperUser() && ! $server->isHub() && ! $server->retiring_at && ($data['state'] ?? '') === 'ready',
+            'error' => $data['error'] ?? null, 'canLink' => ! $server->isHub() && $request->user()->isSuperUser(),
+            'canUnlink' => ! $server->isHub() && $request->user()->isSuperUser() && in_array($data['state'] ?? '', ['ready', 'unlinking'], true)]);
+    }
+
+    public function selfService(Request $request, string $id): JsonResponse
+    {
+        $this->admin($request);
+        $data = $request->validate(['enabled' => 'required|boolean']);
+        DB::transaction(function () use ($id, $data): void {
+            $server = ManagedServer::query()->lockForUpdate()->findOrFail($id);
+            abort_unless(! $server->isHub() && ! $server->retiring_at && ($server->coolify['state'] ?? '') === 'ready', 409);
+            $server->update(['coolify' => [...$server->coolify, 'selfService' => (bool) $data['enabled']]]);
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.self_service.updated', $id);
+
+        return response()->json(['ok' => true]);
     }
 
     public function connect(Request $request, string $id, CoolifyClient $client): JsonResponse
@@ -85,17 +102,18 @@ class CoolifyController extends Controller
         $this->admin($request);
         $data = $request->validate(['confirm' => 'required|accepted', 'environment' => 'required|in:test,acceptatie,productie']);
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22
+        abort_unless(! $server->isHub() && $server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22
             && VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
         abort_unless($client->settings()['enabled'], 422, 'Schakel Coolify eerst in.');
 
         return Cache::lock('coolify-connect:'.$id, 10)->block(2, function () use ($server, $data, $client, $request): JsonResponse {
             $server->refresh();
+            abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
             $existing = $server->coolify ?? [];
             if (! empty($existing['origin'])) {
                 $client->assertOrigin($existing);
             }
-            abort_if(in_array($existing['state'] ?? '', ['queued', 'running', 'ready'], true), 409, 'Deze VM is al gekoppeld of de koppeling loopt nog.');
+            abort_if(in_array($existing['state'] ?? '', ['queued', 'running', 'ready', 'unlinking'], true), 409, 'Deze VM is al gekoppeld of een wijziging loopt nog.');
             abort_if(str_starts_with($existing['stage'] ?? '', 'creating_'), 409, 'Een eerdere externe aanmaak is niet bevestigd. Controleer de resources eerst; geen automatische herhaling.');
             $server->update(['coolify' => [...$existing, 'origin' => $client->origin(), 'environment' => $data['environment'], 'state' => 'queued']]);
             ConnectCoolifyServer::dispatch($server->id, $request->user()->id)->onQueue('provisioning');
@@ -105,15 +123,55 @@ class CoolifyController extends Controller
         });
     }
 
+    public function disconnect(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        $this->admin($request);
+        $request->validate(['confirm' => 'required|accepted']);
+
+        Cache::lock('server:'.$id, 360)->block(2, function () use ($id, $request, $integration): void {
+            $server = Cache::lock('stack-reservation', 10)->block(2, function () use ($id): ManagedServer {
+                $server = ManagedServer::findOrFail($id);
+                $data = $server->coolify ?? [];
+                abort_unless(! $server->isHub() && ! $server->retiring_at && in_array($data['state'] ?? '', ['ready', 'unlinking'], true), 409, 'Deze server heeft geen ontkoppelbare Coolify-koppeling.');
+                abort_if(Application::where('server_id', $id)->exists() || StackMove::where(fn ($query) => $query->where('source_id', $id)->orWhere('target_id', $id))
+                    ->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Ruim gekoppelde stacks en openstaande verhuizingen eerst op.');
+                $server->update(['coolify' => [...$data, 'state' => 'unlinking']]);
+
+                return $server;
+            });
+            $integration->unlink($server);
+            AuditEvent::record($request->user()->subject, 'coolify.server.disconnected', $id);
+        });
+
+        return response()->json(['state' => 'unlinked']);
+    }
+
     public function index(Request $request): JsonResponse
     {
-        return response()->json(Application::where('engine', 'coolify')->get()->filter(fn ($app) => $app->visibleTo($request->user()))->map(fn ($app) => $this->shape($app, $request->user()))->values());
+        $stacks = Application::where('engine', 'coolify')->get()->filter(fn ($app) => $app->visibleTo($request->user()));
+        $releases = Deployment::query()->whereIn('application_id', $stacks->modelKeys())
+            ->where('action', 'deploy')->where('state', 'succeeded')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('applications')
+                ->whereColumn('applications.id', 'deployments.application_id')
+                ->whereColumn('applications.server_id', 'deployments.server_id'))
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('deployments as newer')
+                ->whereColumn('newer.application_id', 'deployments.application_id')
+                ->whereColumn('newer.server_id', 'deployments.server_id')
+                ->where('newer.action', 'deploy')->where('newer.state', 'succeeded')
+                ->where(fn ($dates) => $dates->whereColumn('newer.created_at', '>', 'deployments.created_at')
+                    ->orWhere(fn ($ties) => $ties->whereColumn('newer.created_at', 'deployments.created_at')
+                        ->whereColumn('newer.id', '>', 'deployments.id'))))
+            ->get()->keyBy('application_id');
+
+        return response()->json($stacks->map(fn ($app) => [...$this->shape($app, $request->user()),
+            'declaredImages' => $releases->get($app->id)?->result['declaredImages'] ?? [],
+            'observedImages' => $releases->get($app->id)?->result['observedImages'] ?? null])->values());
     }
 
     public function options(Request $request, CoolifyClient $client): JsonResponse
     {
         return response()->json(['routing' => ['enabled' => app(StackRouting::class)->settings()['enabled'], 'baseDomain' => app(StackRouting::class)->settings()['baseDomain']], 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
-            ->filter(fn ($server) => $server->manageableBy($request->user()) && ($server->coolify['state'] ?? '') === 'ready')
+            ->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
             ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values(),
             'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
     }
@@ -143,10 +201,10 @@ class CoolifyController extends Controller
         $config = $app->provider_data ?? [];
         $move = $user->isSuperUser() ? StackMove::where('application_id', $app->id)->latest()->first() : null;
 
-        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'environment' => $server->coolify['environment'] ?? 'test',
+        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'environment' => $server->coolify['environment'] ?? 'test',
             'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
             'path' => $config['path'] ?? '/Dockerfile', 'profile' => $config['profile'] ?? null, 'owner' => User::find($app->user_id)?->name ?? 'Verwijderde eigenaar',
-            'stage' => $config['stage'] ?? 'new', 'canManage' => $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
+            'stage' => $config['stage'] ?? 'new', 'canManage' => ! $server->isHub() && $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
             'maintenance' => ! empty($config['migration']), 'move' => $move ? ['id' => $move->id, 'state' => $move->state] : null,
             'status' => $config['status'] ?? ($app->provider_uuid ? 'unknown' : 'not-deployed'), 'statusObservedAt' => $config['statusObservedAt'] ?? null,
             'catalog' => $config['catalog'] ?? null, 'databaseMode' => $config['databaseMode'] ?? 'none', 'resources' => $config['resources'] ?? null,
@@ -172,9 +230,39 @@ class CoolifyController extends Controller
             'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null, 'routingError' => $job->result['routingError'] ?? null,
             'observedAt' => $job->result['observedAt'] ?? null]);
 
+        $release = $this->latestRelease($app);
+
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
+            'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
+                'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
             'groupAccess' => $request->user()->isSuperUser() ? ($app->provider_data['groupAccess'] ?? []) : null]);
+    }
+
+    private function latestRelease(Application $app): ?Deployment
+    {
+        return Deployment::where('application_id', $app->id)->where('server_id', $app->server_id)
+            ->where('action', 'deploy')->where('state', 'succeeded')->latest()->orderByDesc('id')->first();
+    }
+
+    private function assertActiveStack(Application $app): void
+    {
+        $status = $app->provider_data;
+        abort_unless(str_starts_with($status['status'] ?? '', 'running') && ! empty($status['statusObservedAt'])
+            && \Carbon\CarbonImmutable::parse($status['statusObservedAt'])->gt(now()->subMinutes(2)), 409, 'Deze stack heeft geen recente actieve status.');
+    }
+
+    public function updateCandidate(Request $request, string $id): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $this->assertActiveStack($app);
+        $release = $this->latestRelease($app);
+        abort_unless($release && $release->sha, 409, 'Er is geen bevestigde deployment om te vergelijken.');
+        $owner = User::findOrFail($app->user_id);
+        abort_unless($owner->is_active, 422, 'De stackeigenaar is inactief.');
+        $candidate = GitLab::forUser($owner)->commit($app->project, $app->provider_data['branch']);
+
+        return response()->json(['deployed' => $release->sha, 'candidate' => $candidate, 'available' => $candidate !== $release->sha]);
     }
 
     public function create(Request $request, CoolifyClient $client): JsonResponse
@@ -192,8 +280,8 @@ class CoolifyController extends Controller
             $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure']);
         }
         $server = ManagedServer::findOrFail($data['serverId']);
-        abort_unless($server->manageableBy($request->user()), 403);
         abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
+        abort_unless($server->acceptsStacksFrom($request->user()), 403);
         $client->assertOrigin($server->coolify);
         $owner = ! empty($data['ownerId']) ? User::findOrFail($data['ownerId']) : $request->user();
         abort_unless($owner->is_active && ($owner->id === $request->user()->id || $request->user()->isSuperUser()), 403);
@@ -220,7 +308,10 @@ class CoolifyController extends Controller
         $gitlab = GitLab::forUser($owner);
         $gitlab->project($data['project']);
         $gitlab->commit($data['project'], $data['branch']);
-        $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $data, $owner, $client): Application {
+        $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $data, $owner, $client, $request): Application {
+            abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
+            abort_unless(($server->coolify['state'] ?? '') === 'ready', 409, 'De Coolify-koppeling is gewijzigd.');
+            abort_unless($server->acceptsStacksFrom($request->user()), 403);
             app(StackReservations::class)->assertFree($server->id, (int) $data['port']);
             abort_if(Application::where('server_id', $server->id)->where(fn ($query) => $query->where('slug', $data['name'])->orWhere('port', $data['port']))->exists(), 409, 'Naam of hostpoort is al in gebruik.');
 
@@ -245,9 +336,18 @@ class CoolifyController extends Controller
     public function action(Request $request, string $id): JsonResponse
     {
         $app = $this->stack($request, $id, true);
-        $data = $request->validate(['action' => 'required|in:deploy,start,stop,restart']);
+        abort_if(ManagedServer::findOrFail($app->server_id)->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
+        $data = $request->validate(['action' => 'required|in:deploy,start,stop,restart',
+            'expectedCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'], 'environment' => 'required_with:expectedCommit|in:test,acceptatie,productie']);
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
         $sha = $data['action'] === 'deploy' ? GitLab::forUser(User::findOrFail($app->user_id))->commit($app->project, $app->provider_data['branch']) : null;
+        if (isset($data['expectedCommit'])) {
+            $this->assertActiveStack($app);
+            $server = ManagedServer::findOrFail($app->server_id);
+            abort_unless(($server->coolify['environment'] ?? 'test') === $data['environment'] && $sha === $data['expectedCommit'], 409, 'De omgeving of GitLab-commit is gewijzigd. Controleer opnieuw.');
+            $release = $this->latestRelease($app);
+            abort_unless($release?->sha && $release->sha !== $sha, 409, 'Geen eerdere deployment gevonden of deze commit is al gedeployd.');
+        }
         abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Er loopt al een stacktaak.');
         $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $request->user()->id,
             'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued']);
@@ -271,6 +371,8 @@ class CoolifyController extends Controller
         }
         $groups = array_column($data['groups'] ?? [], 'role', 'name');
         DB::transaction(function () use ($app, $access, $groups): void {
+            $present = LocalGroup::whereIn('name', array_keys($groups))->orderBy('id')->lockForUpdate()->pluck('name')->all();
+            abort_if(array_diff(array_keys($groups), $present), 409, 'De gekozen groepen zijn gewijzigd.');
             $current = Application::query()->lockForUpdate()->findOrFail($app->id);
             $current->update(['provider_data' => [...$current->provider_data, 'access' => $access, 'groupAccess' => $groups]]);
         });

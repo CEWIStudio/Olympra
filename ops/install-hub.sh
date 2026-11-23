@@ -24,13 +24,15 @@ fi
 OLYMPRA_HTTPS_PORT=8444
 KUMA_LISTEN=8445
 KUMA_VHOST='*:8445'
+legacy_transition=no
 if [[ $network_profile == restricted ]]; then
-  bash "$SOURCE/ops/restrict-management.sh" "$FQDN"
+  if [[ -f /var/lib/olympra-installer/complete ]] && [[ $(cat /etc/olympra/network-profile 2>/dev/null || true) != restricted ]]; then
+    legacy_transition=yes
+  fi
   OLYMPRA_HTTPS_PORT=443
   KUMA_LISTEN='127.0.0.1:8445'
   KUMA_VHOST='127.0.0.1:8445'
 fi
-printf '%s\n' "$network_profile" > /etc/olympra/network-profile
 CERT="/etc/puppetlabs/puppet/ssl/certs/$FQDN.pem"
 KEY="/etc/puppetlabs/puppet/ssl/private_keys/$FQDN.pem"
 CA=/etc/puppetlabs/puppet/ssl/certs/ca.pem
@@ -68,29 +70,63 @@ if [[ ! -f /var/lib/olympra/.ssh/ansible_ed25519 ]]; then
 fi
 runuser -u olympra -- chmod 600 /var/lib/olympra/.ssh/ansible_ed25519
 
-# Separate rootless engine for user applications. Hub containers never get a Docker socket.
+# Maintain the legacy rootless engine when available. The hub uses system Docker for its services.
 id olympra-apps >/dev/null 2>&1 || useradd --create-home --shell /bin/bash olympra-apps
 [[ $(getent passwd olympra-apps | cut -d: -f6) == /home/olympra-apps ]] || { echo 'Bestaand olympra-apps-account heeft een andere home; geen automatische overname.' >&2; exit 1; }
 passwd -l olympra-apps >/dev/null
 DEPLOY_UID=$(id -u olympra-apps)
-loginctl enable-linger olympra-apps
-systemctl start "user@${DEPLOY_UID}.service"
-user_bus_ready=false
-for ((attempt=0; attempt<15; attempt++)); do
-  if runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" systemctl --user show-environment >/dev/null 2>&1; then
-    user_bus_ready=true
-    break
+prepare_rootless_docker() {
+  loginctl enable-linger olympra-apps || return 1
+  systemctl start "user@${DEPLOY_UID}.service" || return 1
+  local attempt
+  for ((attempt=0; attempt<15; attempt++)); do
+    if runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" systemctl --user show-environment >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  (( attempt < 15 )) || return 1
+  if [[ -f /home/olympra-apps/.config/systemd/user/docker.service ]]; then
+    runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" systemctl --user enable --now docker || return 1
+  else
+    runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" dockerd-rootless-setuptool.sh install --force || return 1
   fi
-  sleep 1
-done
-[[ $user_bus_ready == true ]] || { echo 'De systemd-gebruikersbus voor rootless Docker is niet beschikbaar.' >&2; exit 1; }
-if [[ -f /home/olympra-apps/.config/systemd/user/docker.service ]]; then
-  runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" systemctl --user enable --now docker
-else
-  runuser -u olympra-apps -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" dockerd-rootless-setuptool.sh install --force
-fi
-runuser -u olympra-apps -- env DOCKER_HOST="unix:///run/user/$DEPLOY_UID/docker.sock" docker info >/dev/null
+  runuser -u olympra-apps -- env DOCKER_HOST="unix:///run/user/$DEPLOY_UID/docker.sock" docker info >/dev/null
+}
+prepare_rootless_docker || echo 'Rootless Docker is niet beschikbaar. De hub en systeem-Docker-inventaris worden wel bijgewerkt.' >&2
 install -m 755 -o root -g root "$SOURCE/ops/target.py" /usr/local/libexec/olympra-target
+install -m 755 -o root -g root "$SOURCE/ops/hub-docker-inventory.py" /usr/local/libexec/olympra-hub-docker-inventory
+cat >/etc/systemd/system/olympra-docker-inventory.service <<'UNIT'
+[Unit]
+Description=Olympra system Docker inventory
+After=docker.service
+
+[Service]
+Type=oneshot
+Group=olympra-apps
+RuntimeDirectory=olympra-docker-inventory
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/libexec/olympra-hub-docker-inventory
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+UNIT
+cat >/etc/systemd/system/olympra-docker-inventory.timer <<'UNIT'
+[Unit]
+Description=Sample Olympra system Docker inventory every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now olympra-docker-inventory.timer
+systemctl start olympra-docker-inventory.service || echo 'Systeem-Docker-inventaris nog niet beschikbaar; de timer probeert het opnieuw.' >&2
 runuser -u olympra-apps -- install -d -m 700 /home/olympra-apps/.ssh
 hub_public_key=$(runuser -u olympra -- cat /var/lib/olympra/.ssh/id_ed25519.pub)
 [[ $hub_public_key =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [^$'\r\n']*)?$ ]] || { echo 'Olympra-public key ongeldig.' >&2; exit 1; }
@@ -101,21 +137,58 @@ runuser -u olympra -- touch /var/lib/olympra/.ssh/known_hosts
 runuser -u olympra -- flock -x /var/lib/olympra/.ssh/known_hosts python3 /usr/local/libexec/olympra-update-local-hostkey /var/lib/olympra/.ssh/known_hosts /etc/ssh/ssh_host_ed25519_key.pub
 runuser -u olympra -- chmod 600 /var/lib/olympra/.ssh/known_hosts
 
-# Drop only retired managed package files left behind by unzip-over upgrades.
-for retired in app/Jobs/BuildTemplate.php app/Services/CloudTemplateImage.php app/Http/Controllers/TemplateController.php tests/Feature/TemplateBuildTest.php resources/provisioning/ssh-access.py; do
-  rm -f -- "$SOURCE/portal/$retired" "/opt/olympra/portal/$retired"
-done
-# Keep host data outside the replaceable source/build context.
-if [[ $(realpath "$SOURCE/portal") != $(realpath /opt/olympra/portal) ]]; then
-tar -C "$SOURCE/portal" --exclude='./vendor' --exclude='./node_modules' --exclude='./.env' --exclude='./.env.*' \
-  --exclude='./.git' --exclude='./database/*.sqlite*' --exclude='./storage/logs/*' \
-  --exclude='./storage/framework/views/*' --exclude='./bootstrap/cache/*.php' -cf - . | tar -C /opt/olympra/portal -xf -
-fi
-install -m 600 "$SOURCE/portal/compose.yaml" /opt/olympra/compose.yaml
-install -d -m 755 /opt/olympra/portal/resources/provisioning
-install -d -m 755 /opt/olympra/portal/resources/ansible
-cp -a "$SOURCE/ansible/." /opt/olympra/portal/resources/ansible/
-install -m 644 "$SOURCE/ops/target.py" /opt/olympra/portal/resources/provisioning/target.py
+# Stage only verified files; stale source or unchecked files cannot enter the image.
+stage=$(mktemp -d /opt/olympra/.build-stage.XXXXXX)
+previous_containers=()
+portal_cutover=idle
+ingress_cutover=idle
+ingress_configs=(sites-available/olympra.conf sites-available/olympra-kuma.conf sites-enabled/olympra.conf sites-enabled/olympra-kuma.conf conf-enabled/olympra.conf)
+recover_install() {
+  local result=$?
+  local entry
+  trap - EXIT
+  if (( result != 0 )); then
+    if [[ -f "$stage/previous-env" ]]; then
+      cp -a -- "$stage/previous-env" /opt/olympra/.env || echo 'Kon de vorige portalinstellingen niet herstellen.' >&2
+    fi
+    if [[ $ingress_cutover == changing ]]; then
+      for entry in "${ingress_configs[@]}"; do
+        rm -f -- "/etc/apache2/$entry" || true
+        if [[ -e "$stage/apache/$entry" || -L "$stage/apache/$entry" ]]; then
+          cp -a -- "$stage/apache/$entry" "/etc/apache2/$entry" || true
+        fi
+      done
+      if [[ $legacy_transition == yes ]]; then
+        bash "$SOURCE/ops/restrict-management.sh" "$FQDN" keep-legacy-portal >&2 || echo 'Kon toegang via de vorige portalpoort niet herstellen.' >&2
+      fi
+      systemctl restart apache2 >&2 || echo 'Kon de vorige Apache-configuratie niet starten.' >&2
+    fi
+    if [[ $portal_cutover == stopped ]] && (( ${#previous_containers[@]} > 0 )); then
+      docker start "${previous_containers[@]}" >&2 || echo 'Oude services konden niet worden gestart. Controleer de back-up en migratiestatus.' >&2
+    elif [[ $portal_cutover == replacing || ( $portal_cutover == ready && $legacy_transition == yes ) ]]; then
+      docker compose up -d --wait --wait-timeout 60 >&2 || echo 'Nieuwe services zijn niet gezond. Controleer de logs en back-up.' >&2
+    fi
+    if [[ -d "$stage/previous-portal" ]]; then
+      echo "Vorige bronnen bewaard in $stage/previous-portal." >&2
+      exit "$result"
+    fi
+  fi
+  rm -rf -- "$stage"
+  exit "$result"
+}
+trap recover_install EXIT
+mkdir "$stage/package"
+sed -nE 's/^[0-9a-f]{64}  ((portal|ansible)\/.*)$/\1/p' "$SOURCE/MANIFEST.sha256" \
+  | tar -C "$SOURCE" --verbatim-files-from -cf - -T - | tar -C "$stage/package" -xf -
+chmod -R a+rX "$stage/package/portal" "$stage/package/ansible"
+sha256sum "$SOURCE/MANIFEST.sha256" | cut -c1-16 > "$stage/package/portal/BUILD_ID"
+chmod 644 "$stage/package/portal/BUILD_ID"
+install -m 600 "$stage/package/portal/compose.yaml" /opt/olympra/compose.yaml
+install -d -m 755 "$stage/package/portal/resources/provisioning"
+mv "$stage/package/ansible" "$stage/package/portal/resources/ansible"
+install -m 644 "$SOURCE/ops/target.py" "$stage/package/portal/resources/provisioning/target.py"
+mv /opt/olympra/portal "$stage/previous-portal"
+mv "$stage/package/portal" /opt/olympra/portal
 cd /opt/olympra
 if [[ ! -f .env ]]; then
   APP_KEY="base64:$(openssl rand -base64 32)"
@@ -142,6 +215,9 @@ EOF
   runuser -u olympra -- touch /var/lib/olympra/olympra.sqlite
 fi
 chmod 600 .env
+if [[ $legacy_transition == yes ]]; then
+  cp -a -- .env "$stage/previous-env"
+fi
 if grep -q '^DB_QUEUE_RETRY_AFTER=' .env; then
   sed -i 's/^DB_QUEUE_RETRY_AFTER=.*/DB_QUEUE_RETRY_AFTER=5700/' .env
 else
@@ -179,6 +255,11 @@ if [[ -n $retired_workers ]]; then
     docker rm "$retired_worker"
   done <<< "$retired_workers"
 fi
+running_ids=$(docker compose ps --status running -q app worker provisioner scheduler)
+if [[ -n $running_ids ]]; then
+  mapfile -t previous_containers <<< "$running_ids"
+fi
+portal_cutover=stopped
 docker compose stop app worker provisioner scheduler
 docker compose run --rm --no-deps app php artisan migrate --force
 bash "$SOURCE/ops/install-coolify.sh"
@@ -194,7 +275,25 @@ else
   rm -f /var/lib/olympra/breakglass.pending
 fi
   docker compose run --rm --no-deps app php artisan olympra:ssh-reconcile
-  docker compose up -d --wait --wait-timeout 300
+portal_cutover=replacing
+docker compose up -d --wait --wait-timeout 300
+portal_cutover=ready
+systemctl start olympra-docker-inventory.service || echo 'Systeem-Docker-inventaris nog niet beschikbaar; de timer probeert het opnieuw.' >&2
+
+mkdir -p "$stage/apache"
+for entry in "${ingress_configs[@]}"; do
+  if [[ -e "/etc/apache2/$entry" || -L "/etc/apache2/$entry" ]]; then
+    (cd /etc/apache2 && cp -a --parents -- "$entry" "$stage/apache")
+  fi
+done
+ingress_cutover=changing
+if [[ $network_profile == restricted ]]; then
+  if [[ $legacy_transition == yes ]]; then
+    bash "$SOURCE/ops/restrict-management.sh" "$FQDN" keep-legacy-portal
+  else
+    bash "$SOURCE/ops/restrict-management.sh" "$FQDN"
+  fi
+fi
 
 # The restricted profile reuses Apache's global 443 listener.
 if [[ $network_profile == legacy ]]; then
@@ -258,4 +357,10 @@ if ! grep -Fq '/etc/apache2/sites-enabled/olympra.conf' <<< "$includes"; then
 fi
 systemctl restart apache2
 olympra_https_health "$FQDN" "$CA" "$OLYMPRA_HTTPS_PORT"
+if [[ $legacy_transition == yes ]]; then
+  bash "$SOURCE/ops/restrict-management.sh" "$FQDN"
+  olympra_https_health "$FQDN" "$CA" "$OLYMPRA_HTTPS_PORT"
+fi
+printf '%s\n' "$network_profile" > /etc/olympra/network-profile
+ingress_cutover=idle
 printf '\nOlympra: https://%s:%s\nNoodlogin: /root/olympra-secrets/olympra-breakglass.txt\n' "$FQDN" "$OLYMPRA_HTTPS_PORT"

@@ -9,7 +9,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PHASE=voorcontrole
 resume_hint() {
   printf 'Script: %s\nFase: %s\n' "$SCRIPT_DIR/install.sh" "$PHASE" >&2
-  printf 'Opnieuw uitvoeren: sudo bash %q' "$SCRIPT_DIR/install.sh" >&2
+  printf 'Opnieuw uitvoeren: sudo ' >&2
+  if [[ -e "$STATE/complete" && ${OLYMPRA_MEMORY_PROFILE:-} == compact ]]; then
+    printf 'env OLYMPRA_MEMORY_PROFILE=compact ' >&2
+  fi
+  printf 'bash %q' "$SCRIPT_DIR/install.sh" >&2
   if [[ -e "$STATE/complete" ]]; then
     printf ' --upgrade' >&2
   elif [[ -e "$STATE/started" ]]; then
@@ -23,12 +27,17 @@ trap 'printf "Installatie gestopt op regel %s.\n" "$LINENO" >&2; resume_hint' ER
 if [[ ${1:-} == --help ]]; then
   printf '%s\n' 'Gebruik: sudo bash install.sh [--check|--resume|--upgrade]' \
     '--check: alleen pakket-, OS-, hostname-, IP- en resourcecontroles; wijzigt niets.' \
+    'OLYMPRA_MEMORY_PROFILE=compact bij --upgrade: één Foreman-webworker en Puppet-diensten stoppen.' \
     'Stel eerst hostname en DNS in: een FQDN met een vast, lokaal IP-adres.' \
     'Doel: schone Debian 12, Ubuntu 22.04 of Ubuntu 24.04 amd64; minimaal 4 CPU / 8 GiB RAM / 80 GiB disk.' \
     'Geen bestaande software wordt gewist. Zie PLAN.md en README.md.'
   exit 0
 fi
 [[ $# -eq 0 || ( $# -eq 1 && ( $1 == --check || $1 == --resume || $1 == --upgrade ) ) ]] || die 'Onbekend argument; zie --help.'
+if [[ -n ${OLYMPRA_MEMORY_PROFILE:-} ]]; then
+  [[ $OLYMPRA_MEMORY_PROFILE == compact && ${1:-} == --upgrade ]] ||
+    die 'OLYMPRA_MEMORY_PROFILE=compact is alleen beschikbaar bij --upgrade.'
+fi
 [[ $EUID -eq 0 ]] || die 'Voer uit met sudo bash install.sh.'
 [[ -r /etc/os-release ]] || die 'Linux vereist.'
 . /etc/os-release
@@ -67,7 +76,12 @@ else
 fi
 if [[ -e "$STATE/complete" && ${1:-} != --check ]]; then
   if [[ ${1:-} == --upgrade ]]; then
+    PHASE=olympra-upgrade
     bash "$SCRIPT_DIR/ops/install-hub.sh"
+    if [[ ${OLYMPRA_MEMORY_PROFILE:-} == compact ]]; then
+      PHASE=geheugenprofiel
+      bash "$SCRIPT_DIR/ops/compact-memory.sh"
+    fi
     cp "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/PLAN.md" "$SCRIPT_DIR/AUTHENTIK.md" "$SCRIPT_DIR/VERIFICATION.md" "$BASE/"
     exit 0
   fi
@@ -159,6 +173,8 @@ OPTIONS=(
   --enable-foreman-plugin-remote-execution
   --enable-foreman-proxy-plugin-remote-execution-script
   --enable-foreman-plugin-proxmox
+  --puppet-server-jvm-min-heap-size=1G
+  --puppet-server-jvm-max-heap-size=2G
   --foreman-proxy-plugin-remote-execution-script-mode=ssh
   --foreman-proxy-plugin-remote-execution-script-install-key=false
   --foreman-proxy-dns=false

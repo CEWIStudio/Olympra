@@ -24,8 +24,10 @@ class AutoDeployController extends Controller
         $app = Application::findOrFail($id);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : ($app->user_id === $request->user()->id || $request->user()->isSuperUser()), 404);
         $server = ManagedServer::findOrFail($app->server_id);
-        abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->deployableBy($request->user()), 403);
+        abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->manageableBy($request->user()), 403);
         $data = $request->validate(['enabled' => 'required|boolean', 'branch' => ['required_if:enabled,true', 'nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.\/-]*$/D']]);
+
+        abort_if($data['enabled'] && $server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
 
         return Cache::lock('webhook-config:'.$app->id, 120)->block(5, function () use ($app, $request, $data): JsonResponse {
             $app->refresh();
@@ -59,6 +61,7 @@ class AutoDeployController extends Controller
     {
         abort_if(strlen($request->getContent()) > 1048576, 413);
         $app = Application::findOrFail($id);
+        abort_if(ManagedServer::findOrFail($app->server_id)->isHub(), 403);
         $token = (string) $request->header('X-Gitlab-Token', '');
         abort_unless($app->auto_deploy && $app->webhook_secret_hash && strlen($token) <= 256 && hash_equals($app->webhook_secret_hash, hash('sha256', $token)), 403);
         abort_unless($request->header('X-Gitlab-Event') === 'Push Hook' && $request->input('object_kind') === 'push', 422);
@@ -67,11 +70,17 @@ class AutoDeployController extends Controller
         if ($data['ref'] !== 'refs/heads/'.$app->auto_branch || $data['after'] === str_repeat('0', 40)) {
             return response()->json(['ignored' => true]);
         }
-        $key = hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$data['after']);
+        $delivery = $request->header('webhook-id') ?? $request->header('Idempotency-Key');
+        $event = $request->header('X-Gitlab-Event-UUID');
+        $deliveryKey = is_string($delivery) && preg_match('/^[a-zA-Z0-9_-]{1,128}$/D', $delivery)
+            ? hash('sha256', 'delivery|'.$delivery)
+            : hash('sha256', 'push|'.(is_string($event) ? $event : '').'|'.$request->getContent());
+        $key = hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$deliveryKey);
         try {
-            $job = DB::transaction(function () use ($app, $data, $key): Deployment {
+            $job = DB::transaction(function () use ($app, $data, $key, $deliveryKey): Deployment {
                 $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $app->user_id,
-                    'action' => 'deploy', 'state' => 'queued', 'sha' => $data['after'], 'automatic' => true, 'webhook_key' => $key]);
+                    'action' => 'deploy', 'state' => 'queued', 'sha' => $data['after'], 'automatic' => true, 'webhook_key' => $key,
+                    'webhook_delivery' => $deliveryKey]);
                 RunDeployment::dispatch($job->id)->afterCommit();
                 AuditEvent::record('gitlab:webhook', 'deployment.queued', $job->id);
 

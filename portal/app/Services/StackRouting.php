@@ -72,15 +72,15 @@ class StackRouting
             'updatedAt' => $route->updated_at->toIso8601String()] : null;
     }
 
-    public function apply(Application $app, ?ManagedServer $target = null, ?StackMove $cutover = null): void
+    public function apply(Application $app, ?ManagedServer $target = null, ?StackMove $cutover = null, bool $restoreSource = false): void
     {
         if (! StackRoute::find($app->id)) {
             abort_if(isset($cutover?->plan['routeCutover']), 409, 'De vastgelegde route ontbreekt. Controleer de route voordat je verdergaat.');
 
             return;
         }
-        Cache::lock('edge-routing-write', 60)->block(2, function () use ($app, $target, $cutover): void {
-            abort_if($cutover === null && StackMove::where('application_id', $app->id)->where('state', 'finalizing_route')->exists(),
+        Cache::lock('edge-routing-write', 60)->block(2, function () use ($app, $target, $cutover, $restoreSource): void {
+            abort_if($cutover === null && StackMove::where('application_id', $app->id)->whereIn('state', ['finalizing_route', 'recovering_source', 'verifying_source'])->exists(),
                 409, 'Rond eerst de onderbroken routewissel van deze verhuizing af.');
             $server = $target ?? ManagedServer::findOrFail(Application::findOrFail($app->id)->server_id);
             $route = StackRoute::findOrFail($app->id);
@@ -89,15 +89,19 @@ class StackRouting
             abort_unless(($server->coolify['state'] ?? '') === 'ready' && ($server->coolify['host'] ?? '') === $server->host, 409, 'Het routingdoel wijkt af van de bevestigde Coolify-host.');
             abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $app->port >= 20000 && $app->port <= 40000, 422, 'Ongeldig beheerd routingdoel.');
             $intent = $cutover?->plan['routeCutover'] ?? null;
+            if ($restoreSource && $intent !== null) {
+                abort_unless($intent['edge'] === $this->fingerprint($settings), 409, 'De bronstack is beschikbaar. Herstel de oorspronkelijke routing-edge om ook de route terug te zetten.');
+                $intent = null;
+            }
             $payload = ['action' => 'apply', 'stack' => $app->id, 'sequence' => $intent['payload']['sequence'] ?? $route->sequence + 1,
                 'exposure' => $route->exposure, 'domain' => $route->domain, 'host' => $server->host, 'port' => $app->port];
             if ($intent !== null) {
                 abort_unless($intent['payload'] === $payload && $route->sequence === $payload['sequence'] && $intent['edge'] === $this->fingerprint($settings),
                     409, 'De vastgelegde routewissel wijkt af van de huidige route of edge. Controleer de configuratie voordat je verdergaat.');
             } else {
-                DB::transaction(function () use ($route, $cutover, $payload, $settings): void {
+                DB::transaction(function () use ($route, $cutover, $payload, $settings, $restoreSource): void {
                     $route->update(['sequence' => $payload['sequence'], 'state' => 'applying']);
-                    if ($cutover !== null) {
+                    if ($cutover !== null && ! $restoreSource) {
                         $cutover->update(['state' => 'finalizing_route', 'plan' => [...$cutover->plan, 'routeCutover' => ['payload' => $payload, 'edge' => $this->fingerprint($settings)]]]);
                     }
                 });

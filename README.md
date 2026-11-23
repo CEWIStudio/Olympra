@@ -6,9 +6,77 @@ Olympra is een centrale infrastructuurhub voor het uitrollen van virtuele machin
 
 De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
 
-**Huidige pakketversie: 0.22.0 · Status: ontwikkel- en testversie.**
+**Huidige pakketversie: 0.22.17 · Status: ontwikkel- en testversie.**
 
 De code bevat de beschreven functies en geautomatiseerde controles. Dat betekent niet dat alle integraties al op een echte Linux-/Proxmox-/Coolify-omgeving zijn gevalideerd. Gebruik eerst een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests).
+
+## Nieuw in 0.22.17
+
+De ingebouwde hub volgt de ingestelde hubnaam in Beschikbaarheid, Mijn servers en Recente taken.
+
+## Nieuw in 0.22.16
+
+Het Proxmox-overzicht op het dashboard toont de tellers compacter.
+
+## Nieuw in 0.22.15
+
+Onder **Instellingen → Algemeen** bepaalt de hubnaam de naam op het aanmeldscherm en in de werkruimte. De pagina toont de actieve URL en kan vanaf die URL de aanmeldredirect en Livewire controleren.
+
+## Nieuw in 0.22.14
+
+De aanmeldtekst gebruikt de ingestelde hubnaam.
+
+## Nieuw in 0.22.13
+
+Het aanmeldformulier gebruikt de opgeslagen publieke URL ook voor Livewire, zodat de browser de aanmelding via het publieke domein kan versturen.
+
+## Nieuw in 0.22.12
+
+Het aanmeldscherm gebruikt dezelfde instelbare achtergrond als de werkruimte en geeft de afbeelding op brede schermen ruimte naast het aanmeldpaneel.
+
+## Nieuw in 0.22.11
+
+Olympra past de opgeslagen publieke URL toe voordat de authenticatiecontrole een bezoeker naar de aanmeldpagina stuurt.
+
+## Nieuw in 0.22.10
+
+Superusers kunnen onder **Instellingen → Algemeen** de publieke HTTPS-URL van Olympra instellen voor aanmeldredirects en links. Bij een leeg veld gebruikt Olympra de installatie-URL.
+
+## Nieuw in 0.22.9
+
+Het Proxmox-overzicht staat als balk over de volle breedte onder **Je infrastructuur in beeld**.
+
+## Nieuw in 0.22.8
+
+De knop **Server openen** staat rechts en verticaal gecentreerd in de beschikbaarheidslijst.
+
+## Nieuw in 0.22.7
+
+De takenteller op het overzicht toont hoeveel taken in de wachtrij staan of in uitvoering zijn.
+
+## Nieuw in 0.22.6
+
+Het serveroverzicht laat de Kuma-registratiestatus weg zodra de registratie is geslaagd.
+
+## Nieuw in 0.22.5
+
+Het beschikbaarheidspaneel ververst de Kuma-metingen automatisch. Handmatig ophalen kan via de centrale Uptime Kuma-instellingen.
+
+## Nieuw in 0.22.4
+
+Serveropties zijn gegroepeerd onder Status, Workloads, Systeem en Toegang. De groepen lopen op smalle schermen door op de volgende regel.
+
+## Nieuw in 0.22.3
+
+De hub toont bij Ansible de centrale playbookinstellingen en bij Zabbix de lokale agentstatus uit de inventaris. VM-specifieke beheeracties staan op de betrokken VM.
+
+## Nieuw in 0.22.2
+
+De installer gebruikt de officiële versietag `postgres:16.16-alpine` voor de interne Coolify-database. Dit corrigeert de imageverwijzing die het upgradepakket 0.22.1 blokkeerde.
+
+## Nieuw in 0.22.1
+
+De interne Coolify-database gaat van PostgreSQL 15 naar 16.16. De installer voert de migratie uit en bewaart de oude datamap. De portalversie staat op het overzicht naast de build-ID.
 
 ## Nieuw in 0.22.0 — centrale domeinroutering
 
@@ -179,7 +247,7 @@ GitHub kan de broncode en releases van **Olympra zelf** huisvesten. De huidige i
 | Accounts | Lokale gebruikers, groepen, rollen en noodbeheerder | Authentik is optioneel |
 | SSO | Authentik via OpenID Connect, met bevestigde accountkoppeling | Een gelijk e-mailadres alleen geeft geen toegang |
 | Proxmox | Resourceoverzicht, templates, dynamische opslag en bridges | Een ingelezen VM is nog geen beheerde Linux-server |
-| OpenTofu | Nieuwe VM’s en gecontroleerde wijzigingsplannen | Geen automatische import, verwijdering, vervanging of schijfverkleining |
+| OpenTofu | Nieuwe VM's en gecontroleerde wijzigingsplannen | Verwijderen verloopt via een afzonderlijke bevestigde actie in VM-beheer |
 | Ansible | SSH-policy, sudo, standaardpakketten, Zabbix-agent en pakketupdates | Eigen playbooks moeten het beheercontract blijven uitvoeren |
 | GitLab-playbooks | Vaste broncommit per taak en publiceren van meegeleverde playbooks | Een push start niet vanzelf updates op alle VM’s |
 | Inventarisatie | Containers binnen de beheerde deployomgeving, pakketten en services | Geen volledige Linux-activiteitenaudit |
@@ -219,6 +287,8 @@ flowchart TB
 De webapp, deploymentworker, provisioningworker en scheduler gebruiken dezelfde Olympra-code. OpenTofu draait binnen de provisioningomgeving; er is geen aparte OpenTofu-server of externe state-service nodig.
 
 Coolify draait met eigen database en Redis op hetzelfde systeem. De native interface en databases hebben geen gepubliceerde poorten. Olympra communiceert via een intern Docker-netwerk. De native localhostserver wordt uitgeschakeld; de engine krijgt geen root-SSH-toegang tot de Olympra-host.
+
+De interne Coolify-database gebruikt PostgreSQL 16.16. Bij een upgrade vanaf PostgreSQL 15 stopt de installer Coolify tijdelijk, maakt een logische back-up en herstelt die in een afzonderlijke PostgreSQL 16-datamap. De PostgreSQL 15-datamap en de back-up blijven bewaard onder `/var/lib/olympra-coolify`. Als het herstel mislukt voordat de nieuwe datamap is geplaatst, probeert de installer de eerder actieve Coolify-service te herstarten.
 
 Foreman is een afzonderlijke beheeromgeving naast Olympra. De huidige VM-uitrol en gastinrichting lopen rechtstreeks via OpenTofu, Proxmox en Ansible. Foreman is geen voorwaarde voor een gebruiker om een serverpagina te openen.
 
@@ -309,13 +379,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.17.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.17.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -340,6 +410,8 @@ sudo env OLYMPRA_ROOT=/srv/platformhub bash ./install.sh
 De keuze wordt vastgelegd in `/etc/olympra/paths.json`. Later aanpassen van de variabele verplaatst bestaande data niet.
 
 Het script configureert tijdsynchronisatie, Foreman, Docker, Olympra en achtergrondservices, Uptime Kuma en de interne Coolify-engine. Externe VM’s en applicaties worden pas na een bewuste actie in de hub aangemaakt.
+
+Bij een nieuwe installatie start de JVM van Puppet Server met een heap van 1 GiB en kan die bij belasting doorgroeien tot 2 GiB. De reguliere Olympra-upgrade past de heapinstellingen van een bestaande Puppet Server niet aan. Wil je dezelfde instelling toepassen op een bestaande VM, plan dan een onderhoudsmoment voor `sudo foreman-installer --puppet-server-jvm-min-heap-size=1G --puppet-server-jvm-max-heap-size=2G`. Controleer na afloop of Puppet Server actief is en een gebruikelijke catalogusaanvraag verwerkt.
 
 Bij een werkelijk gestarte maar afgebroken eerste installatie:
 
@@ -458,6 +530,14 @@ Voor nieuw door deze engine beheerde VM’s ondersteunt **VM-beheer** plannen vo
 
 State en plannen worden per VM versleuteld opgeslagen. Alleen gegenereerde configuratie met vastgelegde provider wordt gebruikt; willekeurige HCL uit GitLab wordt niet uitgevoerd. Delete/replace, schijfverkleining en onverwachte resourcewijzigingen worden geweigerd. Ontbrekende state leidt tot stoppen, niet tot opnieuw aanmaken.
 
+### VM verwijderen
+
+Een Super user opent **Servers → VM-beheer → VM verwijderen** voor een VM die Olympra met OpenTofu heeft uitgerold. Schakel de VM eerst uit. Controleer de naam, node en het VMID en typ daarna het VMID ter bevestiging. Gekoppelde applicaties, Coolify-koppelingen, uitgevoerde maar onvoltooide stackverhuizingen en actieve taken blokkeren de actie. Ontkoppel een lege VM vóór het uitschakelen via **Stacks → Lege VM ontkoppelen van Coolify**, zodat Coolify ook de SSH-sleutel op de VM kan intrekken.
+
+Open **Verwijdering afronden** nadat Proxmox de taak heeft verwerkt. Olympra controleert de Proxmox-taak en ruimt daarna de eigen Kuma-monitor en Zabbix-hostregistratie op. Die koppelingen moeten bereikbaar zijn en hun API-account moet de eigen registratie mogen verwijderen. Handmatig gekoppelde Kuma-monitors worden losgekoppeld. Olympra bewaart de audit- en VM-historie.
+
+Oudere VM’s zonder vastgelegde OpenTofu-identiteit verwijder je in Proxmox. Open daarna **VM verwijderen of registratie opruimen** in Olympra en kies **Registratie opruimen** nadat je het VMID in Proxmox hebt gecontroleerd. Olympra vraagt ook Proxmox te bevestigen dat het VMID vrij is. Is een eerder verwijderverzoek mislukt of onbevestigd gebleven en wil je de VM behouden, controleer de toestand in Proxmox en gebruik **VM-beheer hervatten**.
+
 CPU/RAM-wijzigingen kunnen een aparte stop/start vereisen. Een grotere virtuele schijf betekent niet dat de gastpartitie en het bestandssysteem al zijn vergroot. Pakketupdates horen bij Ansible.
 
 ## Ansible en standaardsoftware
@@ -510,6 +590,8 @@ Coolify gebruikt rootful Docker op de deploymenthost. De eerdere rootless deploy
 
 ### Een stack aanmaken en deployen
 
+Voor zelfbediening activeert een Super user op een gereedstaande deployment-VM onder **Stacks & Coolify** de optie waarmee gebruikers met VM-toegang eigen stacks mogen uitrollen. Wijs de VM toe aan de bedoelde gebruikers of groepen. Zij kunnen dan hun eigen GitLab-projecten deployen met een Viewer-account.
+
 1. Koppel het persoonlijke GitLab-account van de eigenaar.
 2. Kies onder **Stacks** een gekoppelde host en eigenaar.
 3. Kies project, branch, buildtype en bestandspad, eventueel via een standaardstackprofiel.
@@ -520,6 +602,10 @@ Coolify gebruikt rootful Docker op de deploymenthost. De eerdere rootless deploy
 Standaardprofielen staan bij **Instellingen → Coolify en stackprofielen** en leggen project, ref, buildtype en pad vast. Een profiel maakt niet vanzelf voor iedere gebruiker dezelfde repository toegankelijk; diens GitLab-rechten blijven nodig.
 
 Een deployment gebruikt een gecontroleerde GitLab-commit. API-aanvaarding is nog geen geslaagde build: de taak blijft ingediend totdat de engine het resultaat meldt. Start/stop/herstart en logs zijn beschikbaar voor wie de stack mag beheren. Er is geen ingebouwde browsershell.
+
+Na een geslaagde deployment toont de stack de Git-commit, de images uit de bronconfiguratie en de op de VM gemeten images met hun digest of lokale image-ID. De meting gebruikt de meegeleverde hosthelper. Werk die helper op bestaande deployment-VM’s bij om ook daar metingen te krijgen. Het stackoverzicht kan op image of digest zoeken.
+
+Een Super user kan onder **Stacks → Stackupdates** actieve stacks per omgeving vergelijken met hun GitLab-branch en geselecteerde commits tegelijk inplannen. Iedere stack krijgt een eigen deploymenttaak. Versiewijzigingen van images en pakketten worden via de GitLab-repository aangeleverd.
 
 Elke stack krijgt een eigen netwerk en ondersteunde named volumes. De Compose-policy weigert privileged mode, hostmounts, Docker-sockets, eigen container-namen, externe netwerken/volumes en andere hostpoorten. Niet ieder willekeurig Compose-project wordt dus ondersteund.
 
@@ -684,6 +770,18 @@ sudo docker compose --project-name olympra-coolify \
 
 Een upgrade bewaart `.env`, `APP_KEY` en persistente data. Hij voert geen automatische Foreman-majorupgrade uit. Bewerk releasebestanden niet ad hoc: het manifest zal wijzigingen afwijzen.
 
+#### Compact geheugenprofiel
+
+Gebruik dit profiel tijdens een onderhoudsmoment als Puppet geen systemen meer beheert:
+
+```bash
+sudo env OLYMPRA_MEMORY_PROFILE=compact bash ./install.sh --upgrade
+```
+
+Na de hubupgrade herstart het script Foreman met één Puma-worker en controleert het de HTTPS-login. Daarna stopt het de lokale Puppet-agent en Puppet Server en schakelt het automatisch starten van die diensten uit. De bestaande TLS-bestanden blijven beschikbaar voor Foreman en Olympra. Regel certificaatonderhoud voordat die certificaten verlopen. Dynflow behoudt zijn orchestrator en worker.
+
+Een upgrade zonder dit profiel voert deze stappen niet uit. Wil je ze terugdraaien op een VM waarop beide Puppet-diensten eerder actief waren, verwijder dan `/etc/systemd/system/foreman.service.d/zz-olympra-memory.conf`, voer `sudo systemctl daemon-reload` en `sudo systemctl restart foreman.service` uit, en zet Puppet terug aan met `sudo systemctl enable --now puppetserver.service puppet.service`.
+
 ### Back-up
 
 Een consistente volledige hub-VM-snapshot, inclusief alle onderliggende disks, is in deze testfase de eenvoudigste herstelbasis. Neem bij een losse back-up samen mee:
@@ -777,7 +875,9 @@ Vanuit PowerShell in de repositoryroot:
 ./package.ps1
 ```
 
-Dit maakt `Olympra-testinstallatie.zip`, een bijbehorende SHA256 en `MANIFEST.sha256` met een expliciete bestandsallowlist. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
+Dit maakt `Updates/Olympra-testinstallatie-<versie>.zip` en het bijbehorende `.sha256`-bestand. Het script leest de versie uit de image-tag in `portal/compose.yaml` en neemt `MANIFEST.sha256` op in de ZIP. Een expliciete lijst bepaalt welke bestanden in het pakket komen. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
+
+Verhoog de portalversie per uitgebracht pakket. Verhoog het laatste nummer voor fixes en onderhoud, het middelste nummer voor nieuwe functies vóór 1.0, en ga naar 1.0.0 bij de eerste stabiele release. Vermeld vereiste datamigraties in de release-opmerkingen.
 
 Een GitHub-bronarchief is niet hetzelfde als het installatiepakket. Bouw een compleet releasepakket met bijpassend manifest voordat je de installer gebruikt of als releaseasset aanbiedt.
 
@@ -818,7 +918,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.0.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.17.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

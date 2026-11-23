@@ -121,6 +121,7 @@ class StackMoveTest extends TestCase
         $move->update(['state' => 'awaiting_verification', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp', 'targetDestination' => 'destinationtarget', 'deployment' => 'deploymenttarget']]);
         $access = [(string) $this->admin->id => 'view'];
         $this->stackApplication->update(['provider_data' => [...$this->stackApplication->provider_data, 'access' => $access, 'migration' => $move->id]]);
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()->andReturn([]);
         Http::fake([
             '*/deployments/deploymenttarget' => Http::response(['status' => 'finished', 'deployment_uuid' => 'deploymenttarget']),
             '*/applications/targetapp' => Http::response(['description' => 'Olympra managed '.$this->stackApplication->id, 'status' => 'running:healthy', 'destination' => ['server' => ['uuid' => 'target']]]),
@@ -132,6 +133,8 @@ class StackMoveTest extends TestCase
         $this->assertSame($access, $this->stackApplication->fresh()->provider_data['access']);
         $this->assertTrue($move->fresh()->result['oldStackRetained']);
         $this->assertSame('sourceapp', $move->fresh()->plan['sourceUuid']);
+        $this->assertDatabaseHas('deployments', ['application_id' => $this->stackApplication->id, 'server_id' => $this->target->id,
+            'sha' => $move->plan['sha'], 'state' => 'succeeded']);
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
     }
 
@@ -194,7 +197,7 @@ class StackMoveTest extends TestCase
     public function test_recovery_waits_for_a_healthy_source_when_the_target_stop_response_is_lost(): void
     {
         $move = $this->plan();
-        $move->update(['state' => 'failed', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp', 'automatic' => true]]);
+        $move->update(['state' => 'finalizing_route', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp', 'automatic' => true]]);
         $app = $this->stackApplication;
         $app->update(['auto_deploy' => false, 'provider_data' => [...$app->provider_data, 'migration' => $move->id, 'verifiedSha' => $move->plan['sha']]]);
         $sourceStatus = 'exited';
@@ -217,8 +220,8 @@ class StackMoveTest extends TestCase
             ->times(3)->andReturn(['running' => 0]);
         $volumes->shouldReceive('inspect')->withArgs(fn (ManagedServer $server, string $uuid) => $server->id === $move->source_id && $uuid === 'sourceapp')
             ->times(3)->andReturn(['running' => 0], ['running' => 1], ['running' => 1]);
-        $this->mock(StackRouting::class)->shouldReceive('apply')->once()->withArgs(function (Application $application, ManagedServer $server) use (&$sourceStatus, $move): bool {
-            return $application->id === $move->application_id && $server->id === $move->source_id && $sourceStatus === 'running:healthy';
+        $this->mock(StackRouting::class)->shouldReceive('apply')->once()->withArgs(function (Application $application, ManagedServer $server, StackMove $cutover, bool $restoreSource) use (&$sourceStatus, $move): bool {
+            return $application->id === $move->application_id && $server->id === $move->source_id && $cutover->is($move) && $restoreSource && $sourceStatus === 'running:healthy';
         });
         $this->actingAs($this->admin);
         $url = '/api/stack-moves/'.$move->id.'/recover';
@@ -251,7 +254,7 @@ class StackMoveTest extends TestCase
 
         $this->actingAs($this->admin)->postJson('/api/stack-moves/'.$move->id.'/recover', ['confirm' => true, 'discardTargetChanges' => true])
             ->assertConflict();
-        $this->assertSame('awaiting_verification', $move->fresh()->state);
+        $this->assertSame('recovering_source', $move->fresh()->state);
     }
 
     public function test_revoked_super_user_never_starts_the_migration_job(): void

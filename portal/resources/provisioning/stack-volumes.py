@@ -68,15 +68,37 @@ def containers():
     return json.loads(docker('inspect', *ids)) if ids else []
 
 
+def belongs_to_stack(container, app):
+    labels = container.get('Config', {}).get('Labels') or {}
+    return labels.get('coolify.applicationUuid') == app or (
+        labels.get('com.docker.compose.project') == app and 'coolify.applicationId' in labels
+    )
+
+
+def images(app):
+    identifier(app)
+    images_by_id = {}
+    rows = []
+    for container in containers():
+        if not container.get('State', {}).get('Running') or not belongs_to_stack(container, app):
+            continue
+        config = container['Config']
+        image_id = container['Image']
+        if image_id not in images_by_id:
+            metadata = json.loads(docker('image', 'inspect', image_id))[0]
+            images_by_id[image_id] = metadata.get('RepoDigests') or []
+        rows.append({'service': (config.get('Labels') or {}).get('com.docker.compose.service', 'app'),
+                     'reference': config['Image'], 'imageId': image_id, 'repoDigests': images_by_id[image_id]})
+    return {'images': rows}
+
+
 def inspect(app):
     identifier(app)
     names = [name for name in docker('volume', 'ls', '--format', '{{.Name}}').splitlines() if name.startswith(app+'_')]
     require(len(names) <= 20, 'Too many volumes')
     running = 0
     for container in containers():
-        labels = container.get('Config', {}).get('Labels') or {}
-        owns = labels.get('coolify.applicationUuid') == app or labels.get('com.docker.compose.project') == app and 'coolify.applicationId' in labels
-        if owns:
+        if belongs_to_stack(container, app):
             running += 1 if container.get('State', {}).get('Running') else 0
             for mount in container.get('Mounts', []):
                 require(mount.get('Type') == 'volume' and mount.get('Name') in names, 'Bind or anonymous mounts require a separate migration plan')
@@ -199,6 +221,8 @@ def main():
         result = {'python': sys.version.split()[0], 'free': shutil.disk_usage(ROOT.parent).free, 'dockerFree': shutil.disk_usage(docker_root).free}
     elif action == 'inspect':
         result = inspect(sys.argv[2])
+    elif action == 'images':
+        result = images(sys.argv[2])
     elif action == 'export':
         result = export(sys.argv[2], sys.argv[3])
     elif action == 'read':

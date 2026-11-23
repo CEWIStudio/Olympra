@@ -10,8 +10,14 @@ use App\Models\ManagementRun;
 use App\Models\Setting;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Carbon\Exceptions\InvalidFormatException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * @phpstan-type ContainerRow array{Names?: string, Image?: string, Status?: string, Ports?: string}
+ * @phpstan-type DockerMeasurement array{observedAt: string, containers: array<array-key, mixed>, stale: bool}
+ */
 class InventoryCollection
 {
     public function settings(): array
@@ -21,12 +27,83 @@ class InventoryCollection
         return ['enabled' => (bool) ($stored['enabled'] ?? true), 'intervalMinutes' => max(1, min(1440, (int) ($stored['intervalMinutes'] ?? 5)))];
     }
 
+    /**
+     * @return array{observedAt?: string, containers: list<ContainerRow>|null, rootlessDockerStale?: bool, systemDocker?: array{observedAt: string, containers: list<ContainerRow>, stale: bool}, ...}|null
+     */
+    public function publicSnapshot(ManagedServer $server, int $intervalMinutes): ?array
+    {
+        $snapshot = $server->snapshot;
+        if ($snapshot === null) {
+            return null;
+        }
+        $columns = ['Names', 'Image', 'Status', 'Ports'];
+        $rows = static fn (array $containers): array => array_values(array_map(
+            static fn (array $row): array => array_filter(Arr::only($row, $columns), 'is_string'),
+            array_filter($containers, 'is_array'),
+        ));
+        $snapshot['containers'] = is_array($snapshot['containers'] ?? null) ? $rows($snapshot['containers']) : null;
+        $rootless = $this->dockerMeasurement($server, $intervalMinutes, false);
+        if ($snapshot['containers'] !== null) {
+            $snapshot['rootlessDockerStale'] = $rootless['stale'] ?? true;
+        }
+        $system = $server->isHub() ? $this->dockerMeasurement($server, $intervalMinutes, true) : null;
+        unset($snapshot['systemDocker']);
+        if ($system !== null) {
+            $snapshot['systemDocker'] = [...$system, 'containers' => $rows($system['containers'])];
+        }
+
+        return $snapshot;
+    }
+
+    public function containerCount(ManagedServer $server, int $intervalMinutes): ?int
+    {
+        $measurement = $this->dockerMeasurement($server, $intervalMinutes, $server->isHub());
+        if ($measurement === null || $measurement['stale']) {
+            return null;
+        }
+
+        $count = 0;
+        foreach ($measurement['containers'] as $row) {
+            $count += (int) is_array($row);
+        }
+
+        return $count;
+    }
+
+    /** @return DockerMeasurement|null */
+    private function dockerMeasurement(ManagedServer $server, int $intervalMinutes, bool $system): ?array
+    {
+        $snapshot = $server->snapshot;
+        $source = $system ? ($snapshot['systemDocker'] ?? null) : $snapshot;
+        if (! is_array($source) || ! is_array($source['containers'] ?? null)) {
+            return null;
+        }
+
+        $timestamp = $source['observedAt'] ?? null;
+        if (! is_string($timestamp) || ! preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/D', $timestamp)) {
+            return null;
+        }
+        try {
+            $sample = CarbonImmutable::parse($timestamp);
+            $collected = $system ? CarbonImmutable::parse($snapshot['observedAt'] ?? $timestamp) : $sample;
+        } catch (InvalidFormatException) {
+            return null;
+        }
+        $now = now();
+
+        return ['observedAt' => $sample->toIso8601String(), 'containers' => $source['containers'],
+            'stale' => ($system && $sample->lt($collected->subMinutes(3))) || $sample->lt($now->copy()->subMinutes($intervalMinutes + 2)) || $sample->gt($now->copy()->addMinute())];
+    }
+
     public function request(ManagedServer $server, ?User $actor, bool $automatic): array
     {
-        abort_unless($actor ? $server->deployableBy($actor) : $automatic, 403);
+        abort_unless($actor ? $server->manageableBy($actor) : $automatic, 403);
 
         return DB::transaction(function () use ($server, $actor, $automatic): array {
             $current = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            if ($current->retiring_at) {
+                return ['id' => null, 'state' => 'busy', 'nextRefreshSeconds' => 60];
+            }
             $config = $this->settings();
             $interval = $config['intervalMinutes'] * 60;
             if ($automatic && ! $config['enabled']) {

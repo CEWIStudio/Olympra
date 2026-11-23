@@ -31,6 +31,7 @@ def validate(document, host_port, policy=None):
     for name, options in volumes.items():
         require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name) and options in (None, {}), 'Alleen eigen named volumes zonder external, name of driver-opties zijn toegestaan.')
     port_used = False
+    dockerfiles = set()
     allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period'}
     for name, service in services.items():
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name), 'Ongeldige servicenaam.')
@@ -42,6 +43,7 @@ def validate(document, host_port, policy=None):
             require(build == '.' or isinstance(build, dict) and set(build) <= {'context', 'dockerfile', 'target', 'args'} and build.get('context', '.') == '.', 'Buildcontext moet de repository zijn, zonder externe contexts of hostnetwerk.')
             if isinstance(build, dict) and 'dockerfile' in build:
                 require(isinstance(build['dockerfile'], str) and re.fullmatch(r'[A-Za-z0-9_./-]{1,150}', build['dockerfile']) and '..' not in build['dockerfile'].split('/') and not build['dockerfile'].startswith('/'), 'Ongeldig Dockerfilepad.')
+            dockerfiles.add(build.get('dockerfile', 'Dockerfile') if isinstance(build, dict) else 'Dockerfile')
         if policy.get('budget'):
             memory = resolve(service.get('mem_limit', ''))
             match = re.fullmatch(r'([0-9]+)([mMgG])', memory)
@@ -67,7 +69,8 @@ def validate(document, host_port, policy=None):
     if policy.get('budget'):
         for key, value in totals.items():
             require(value <= policy['budget'][key] + 0.000001, 'De som van containergrenzen overschrijdt het stackbudget.')
-    return {'ok': True, 'services': len(services), 'volumes': list(volumes)}
+    return {'ok': True, 'services': len(services), 'volumes': list(volumes), 'dockerfiles': sorted(dockerfiles),
+            'images': [{'service': name, 'reference': service.get('image')} for name, service in services.items()]}
 
 
 try:

@@ -138,7 +138,8 @@ class StackMover
             && ($remote['destination']['server']['uuid'] ?? '') === $target->coolify['uuid']
             && str_starts_with($remote['status'] ?? '', 'running') && ! str_contains($remote['status'], 'unhealthy'), 409, 'Controleer eerst de doelstack; status of identiteit is niet bevestigd.');
         app(StackRouting::class)->apply($app, $target, $move);
-        DB::transaction(function () use ($move, $plan): void {
+        $images = $this->volumes->observedImages($target, $plan['targetUuid']);
+        DB::transaction(function () use ($move, $plan, $actor, $remote, $images): void {
             $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
             abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De oorspronkelijke stackkoppeling is gewijzigd.');
             if ($payload = $move->plan['routeCutover']['payload'] ?? null) {
@@ -152,14 +153,20 @@ class StackMover
             $data['destination'] = $plan['targetDestination'];
             $data['verifiedSha'] = $plan['sha'];
             $data['migration'] = null;
+            $data['status'] = substr($remote['status'], 0, 80);
+            $data['statusObservedAt'] = now()->toIso8601String();
             $app->update(['server_id' => $move->target_id, 'provider_uuid' => $plan['targetUuid'], 'provider_data' => $data, 'auto_deploy' => $plan['automatic']]);
+            Deployment::create(['application_id' => $app->id, 'server_id' => $move->target_id, 'user_id' => $actor->id,
+                'action' => 'deploy', 'sha' => $plan['sha'], 'state' => 'succeeded',
+                'result' => ['provider' => 'coolify', 'deployment' => $plan['deployment'], 'moveId' => $move->id,
+                    'declaredImages' => $plan['safety']['images'] ?? [], 'observedImages' => $images, 'observedAt' => $data['statusObservedAt']]]);
             $move->update(['state' => 'completed', 'result' => [...($move->result ?? []), 'completedAt' => now()->toIso8601String(), 'oldStackRetained' => true]]);
         });
     }
 
     public function recover(StackMove $move, User $actor): void
     {
-        abort_unless($actor->isSuperUser() && in_array($move->state, ['failed', 'awaiting_verification', 'verifying_source'], true), 403);
+        abort_unless($actor->isSuperUser() && in_array($move->state, ['failed', 'awaiting_verification', 'finalizing_route', 'recovering_source', 'verifying_source'], true), 403);
         $plan = $move->plan;
         $this->client->assertOrigin($plan);
         $source = ManagedServer::findOrFail($move->source_id);
@@ -167,6 +174,9 @@ class StackMover
         abort_unless($source->host === ($plan['sourceHost'] ?? '') && $target->host === ($plan['targetHost'] ?? ''), 409, 'Een verhuisadres is gewijzigd; bevestig eerst de oorspronkelijke hostidentiteiten.');
         $app = Application::findOrFail($move->application_id);
         abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De bronkoppeling is gewijzigd.');
+        if ($move->state !== 'verifying_source') {
+            $move->update(['state' => 'recovering_source']);
+        }
         if (! empty($plan['targetUuid'])) {
             $targetUuid = $this->client->id($plan['targetUuid']);
             if ($move->state !== 'verifying_source') {
@@ -197,7 +207,8 @@ class StackMover
 
             return;
         }
-        app(StackRouting::class)->apply($app, $source);
+        $move->update(['state' => 'verifying_source']);
+        app(StackRouting::class)->apply($app, $source, $move, restoreSource: true);
         DB::transaction(function () use ($move, $plan): void {
             $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
             $app->update(['provider_data' => [...$app->provider_data, 'migration' => null], 'auto_deploy' => $plan['automatic']]);

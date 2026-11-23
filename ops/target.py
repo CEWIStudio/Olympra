@@ -40,13 +40,36 @@ def command(args, timeout=60):
     return result.stdout
 
 
+def system_docker_inventory(path=Path('/run/olympra-docker-inventory/inventory.json')):
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        info = path.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 500_000:
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and isinstance(data.get('observedAt'), str) and isinstance(data.get('containers'), list):
+            return data
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def inventory():
-    containers = [json.loads(line) for line in command(['docker', 'ps', '-a', '--no-trunc', '--format', '{{json .}}']).splitlines()]
+    container_format = '{"Names":{{json .Names}},"Image":{{json .Image}},"Status":{{json .Status}},"Ports":{{json .Ports}}}'
+    try:
+        containers = [json.loads(line) for line in command(['docker', 'ps', '-a', '--no-trunc', '--format', container_format]).splitlines()]
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        containers = None
     packages = []
     if Path('/usr/bin/dpkg-query').exists():
         packages = [line.split('\t', 1) for line in command(['dpkg-query', '-W', '-f=${binary:Package}\t${Version}\n']).splitlines()]
     services = json.loads(command(['systemctl', 'list-units', '--type=service', '--all', '--output=json', '--no-pager']))
-    return {'observedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'containers': containers, 'packages': packages, 'services': services}
+    result = {'observedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'containers': containers, 'packages': packages, 'services': services}
+    docker = system_docker_inventory()
+    if docker is not None:
+        result['systemDocker'] = docker
+    return result
 
 
 def extract_archive(encoded, destination):

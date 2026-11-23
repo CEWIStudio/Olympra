@@ -19,11 +19,6 @@ class Login extends \Filament\Auth\Pages\Login
         return 'Welkom bij '.Setting::current()['name'];
     }
 
-    public function getSubheading(): string|Htmlable|null
-    {
-        return 'One place to oversee it all.';
-    }
-
     protected function getEmailFormComponent(): Component
     {
         return TextInput::make('email')->label('E-mailadres')->email()->required()->autocomplete('username')->autofocus();
@@ -32,6 +27,6 @@ class Login extends \Filament\Auth\Pages\Login
     protected function getCredentialsFromFormData(array $data): array
     {
         return ['email' => strtolower(trim($data['email'])), 'password' => $data['password'], 'is_active' => true,
-            fn ($query) => $query->where('local_login_enabled', true)->orWhere('subject', 'local:breakglass')];
+            fn ($query) => $query->where(fn ($allowed) => $allowed->where('local_login_enabled', true)->orWhere('subject', 'local:breakglass'))];
     }
 }

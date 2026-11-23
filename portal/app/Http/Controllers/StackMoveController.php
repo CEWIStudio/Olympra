@@ -87,6 +87,10 @@ class StackMoveController extends Controller
                 $move = StackMove::query()->lockForUpdate()->findOrFail($id);
                 $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
                 abort_unless($move->state === 'planned' && Carbon::parse($move->plan['expiresAt'])->isFuture() && $mover->fingerprint($app) === $move->plan['fingerprint'], 409, 'Het verhuisplan is verlopen of gewijzigd. Maak een nieuw plan.');
+                foreach ([$move->source_id, $move->target_id] as $serverId) {
+                    $server = ManagedServer::findOrFail($serverId);
+                    abort_unless(! $server->retiring_at && ($server->coolify['state'] ?? '') === 'ready', 409, 'Een server is gewijzigd. Maak een nieuw verhuisplan.');
+                }
                 app(StackReservations::class)->assertFree($move->target_id, $move->target_port, $move->id);
                 abort_if(! empty($app->provider_data['migration']), 409, 'Er loopt al een verhuizing.');
                 $app->update(['provider_data' => [...$app->provider_data, 'migration' => $move->id], 'auto_deploy' => false]);
