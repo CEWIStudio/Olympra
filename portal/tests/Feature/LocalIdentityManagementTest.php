@@ -75,6 +75,19 @@ class LocalIdentityManagementTest extends TestCase
         $this->actingAs($user)->getJson('/api/me')->assertForbidden();
     }
 
+    public function test_emergency_login_requires_its_own_email_address(): void
+    {
+        $admin = $this->admin();
+        $user = $this->local();
+        Livewire::test(Login::class)->fillForm(['email' => 'other@example.test', 'password' => self::PASSWORD])
+            ->call('authenticate')->assertHasFormErrors(['email']);
+        $this->assertGuest();
+        Livewire::test(Login::class)->fillForm(['email' => $user->email, 'password' => self::PASSWORD])
+            ->call('authenticate')->assertHasNoFormErrors();
+        $this->assertAuthenticatedAs($user);
+        $this->assertNotSame($admin->id, auth()->id());
+    }
+
     public function test_only_administrators_can_manage_users_and_groups(): void
     {
         $this->getJson('/api/users')->assertUnauthorized();

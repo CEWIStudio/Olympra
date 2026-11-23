@@ -1,6 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath($PSScriptRoot)
-$outputPath = Join-Path $taskRoot 'Olympra-testinstallatie.zip'
+$outputDirectory = Join-Path $taskRoot 'Updates'
+$compose = [IO.File]::ReadAllText((Join-Path $taskRoot 'portal/compose.yaml'))
+if ($compose -notmatch '(?m)^\s*image: &portal-image olympra-portal:(\d+\.\d+\.\d+)\s*$') { throw 'Geen geldige portalversie in portal/compose.yaml.' }
+$packageName = "Olympra-testinstallatie-$($Matches[1]).zip"
+$outputPath = Join-Path $outputDirectory $packageName
 Add-Type -AssemblyName System.IO.Compression
 
 # Explicit source allowlist: no vendor runtimes, .env, databases, prototype or logs.
@@ -34,6 +38,7 @@ $manifestLines = foreach ($file in ($included | Sort-Object)) {
 $manifestPath = Join-Path $taskRoot 'MANIFEST.sha256'
 [IO.File]::WriteAllText($manifestPath, (($manifestLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 [void]$included.Add($manifestPath)
+[void][IO.Directory]::CreateDirectory($outputDirectory)
 $stream = [IO.File]::Open($outputPath, [IO.FileMode]::Create)
 try {
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
@@ -49,7 +54,7 @@ try {
     } finally { $zip.Dispose() }
 } finally { $stream.Dispose() }
 $hash = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText($outputPath + '.sha256', "$hash  Olympra-testinstallatie.zip`n", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($outputPath + '.sha256', "$hash  $packageName`n", [Text.UTF8Encoding]::new($false))
 Write-Output "Pakket: $outputPath"
 Write-Output "Bestanden: $($included.Count)"
 Write-Output "SHA256: $hash"

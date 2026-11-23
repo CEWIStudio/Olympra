@@ -10,6 +10,7 @@ use App\Models\ManagementRun;
 use App\Models\VmProvision;
 use App\Services\OpenTofuConfiguration;
 use App\Services\OpenTofuRunner;
+use App\Services\VmRetirement;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,16 +26,45 @@ class InfrastructureController extends Controller
 
     public function show(Request $request, string $id): JsonResponse
     {
-        $provision = $this->provision($request, $id);
+        $server = ManagedServer::findOrFail($id);
+        abort_unless($server->manageableBy($request->user()) || ($server->retiring_at && $request->user()->isSuperUser()), 403);
+        $provision = VmProvision::where('server_id', $id)->where('state', 'succeeded')->first();
         $managed = ($provision?->plan['engine'] ?? '') === 'opentofu';
         $desired = $managed ? $provision->plan['infrastructure'] : null;
 
         return response()->json(['managed' => $managed, 'version' => OpenTofuConfiguration::VERSION,
+            'canRetire' => $request->user()->isSuperUser() && app(VmRetirement::class)->eligible($server, $provision),
+            'retiring' => (bool) $server->retiring_at,
             'desired' => $desired ? array_intersect_key($desired, array_flip(['cores', 'memory', 'diskGiB', 'started', 'node', 'vmid'])) : null,
             'runs' => $provision ? InfrastructureRun::where('provision_id', $provision->id)->latest()->limit(15)->get()->map(fn ($run) => [
                 'id' => $run->id, 'state' => $run->state, 'summary' => $run->summary, 'error' => $run->error,
                 'expires' => $run->expires_at?->toIso8601String(), 'created' => $run->created_at->toIso8601String(),
             ]) : []]);
+    }
+
+    private function retirementTarget(Request $request, string $id, VmRetirement $retirement): array
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $server = ManagedServer::findOrFail($id);
+        $provision = VmProvision::where('server_id', $id)->where('state', 'succeeded')->first();
+        abort_unless($retirement->eligible($server, $provision), 409, 'Voor deze server ontbreekt een oorspronkelijke Olympra-uitrolregistratie.');
+
+        return [$server, $provision];
+    }
+
+    public function retirement(Request $request, string $id, VmRetirement $retirement): JsonResponse
+    {
+        [$server, $provision] = $this->retirementTarget($request, $id, $retirement);
+
+        return response()->json($retirement->preview($server, $provision))->header('Cache-Control', 'no-store');
+    }
+
+    public function retire(Request $request, string $id, VmRetirement $retirement): JsonResponse
+    {
+        [$server, $provision] = $this->retirementTarget($request, $id, $retirement);
+        $data = $request->validate(['mode' => 'required|in:delete,cleanup,cancel', 'confirmation' => 'required|string|max:12']);
+
+        return response()->json($retirement->retire($server, $provision, $request->user(), $data['mode'], $data['confirmation']));
     }
 
     public function plan(Request $request, string $id, OpenTofuRunner $runner): JsonResponse

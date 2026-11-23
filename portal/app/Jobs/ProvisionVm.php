@@ -19,6 +19,7 @@ use App\Services\PlaybookSource;
 use App\Services\ProvisionRecovery;
 use App\Services\Proxmox;
 use App\Services\Target;
+use App\Services\VmLayout;
 use App\Services\ZabbixRegistration;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -111,7 +112,8 @@ class ProvisionVm implements ShouldQueue
             $row->update(['stage' => 'waiting_agent']);
             $api->waitAgent($base);
             $row->update(['stage' => 'bootstrapping']);
-            $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s'], 'input-data' => $bootstrap->script($plan['sshUsers'])]);
+            $guestScript = isset($plan['vmRoot']) ? $bootstrap->script($plan['sshUsers'], $plan['vmRoot']) : $bootstrap->script($plan['sshUsers']);
+            $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s'], 'input-data' => $guestScript]);
             $api->waitExec($base, (int) $process['pid']);
             $row->update(['stage' => 'registering']);
             $interfaces = $api->request('GET', $base.'/agent/network-get-interfaces');
@@ -132,10 +134,11 @@ class ProvisionVm implements ShouldQueue
             $server->ssh_access = app(AutomaticSshAccess::class)->grants($server);
             $row->update(['stage' => 'ansible']);
             $accessSource = $plan['sourceAccess'] ?? app(PlaybookSource::class)->snapshot('access');
-            $accessResult = app(AnsibleRunner::class)->run($server, 'access', $accessSource);
+            $pathProfile = isset($plan['vmRoot']) ? ['paths' => app(VmLayout::class)->describe($plan['vmRoot'])] : [];
+            $accessResult = app(AnsibleRunner::class)->run($server, 'access', $accessSource, $pathProfile);
             $softwareResult = null;
             if (! empty($plan['applySoftware'])) {
-                $softwareResult = app(AnsibleRunner::class)->run($server, 'software', $plan['sourceSoftware'], $plan['softwareProfile']);
+                $softwareResult = app(AnsibleRunner::class)->run($server, 'software', $plan['sourceSoftware'], [...$plan['softwareProfile'], ...$pathProfile]);
             }
             $snapshot = $target->run($server, ['action' => 'inventory']);
             $server->snapshot = $snapshot;

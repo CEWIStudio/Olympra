@@ -2,11 +2,36 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AuditEvent;
+use App\Models\Setting;
+use App\Services\VmLayout;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class SystemSettingsController extends Controller
 {
+    public function vmPaths(Request $request, VmLayout $layout): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+
+        return response()->json($layout->settings());
+    }
+
+    public function saveVmPaths(Request $request, VmLayout $layout): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $data = $request->validate(['root' => 'required|string|max:64']);
+        $root = $layout->validate($data['root']);
+        DB::transaction(function () use ($root): void {
+            $current = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
+            Setting::saveCurrent([...$current, 'vmLayout' => ['root' => $root]]);
+        });
+        AuditEvent::record($request->user()->subject, 'vm.paths.updated');
+
+        return response()->json($layout->settings());
+    }
+
     public function paths(Request $request): JsonResponse
     {
         abort_unless($request->user()->isSuperUser(), 403);

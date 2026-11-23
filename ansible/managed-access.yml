@@ -20,11 +20,6 @@
       loop:
         - {path: /var/lib/olympra-ssh, mode: '0700'}
         - {path: /etc/ssh/olympra-keys, mode: '0755'}
-    - name: Apply selected personal accounts
-      ansible.builtin.include_tasks: tasks/personal-user.yml
-      loop: '{{ olympra_users }}'
-      loop_control:
-        loop_var: olympra_person
     - name: Find only Olympra account markers
       ansible.builtin.find:
         paths: /var/lib/olympra-ssh
@@ -38,6 +33,18 @@
       loop_control:
         loop_var: olympra_marker
       when: (olympra_marker.path | basename) not in (olympra_users | map(attribute='name') | list)
+    - name: Apply selected personal accounts
+      ansible.builtin.include_tasks: tasks/personal-user.yml
+      loop: '{{ olympra_users }}'
+      loop_control:
+        loop_var: olympra_person
+    - name: Read markers after access changes
+      ansible.builtin.find:
+        paths: /var/lib/olympra-ssh
+        patterns: '*'
+        file_type: file
+        follow: false
+      register: olympra_markers
     - name: Configure root-managed personal keys
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/01-olympra-personal.conf

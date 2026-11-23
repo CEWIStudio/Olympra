@@ -27,13 +27,13 @@ services:
       start_period: 90s
     logging: {driver: json-file, options: {max-size: 10m, max-file: '3'}}
   coolify-postgres:
-    image: postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    image: docker.io/library/postgres:16.16-alpine
     restart: unless-stopped
     env_file: /var/lib/olympra-coolify/source/.env
     environment:
       POSTGRES_USER: coolify
       POSTGRES_DB: coolify
-    volumes: ['/var/lib/olympra-coolify/postgres:/var/lib/postgresql/data']
+    volumes: ['/var/lib/olympra-coolify/postgres16:/var/lib/postgresql/data']
     networks: [private]
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U coolify -d coolify']

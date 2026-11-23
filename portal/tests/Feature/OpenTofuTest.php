@@ -4,15 +4,19 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\RefreshIdentity;
 use App\Jobs\RunInfrastructure;
+use App\Models\Application;
 use App\Models\InfrastructureRun;
+use App\Models\KumaMonitor;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\Identity;
+use App\Services\KumaSocket;
 use App\Services\OpenTofuConfiguration;
 use App\Services\OpenTofuRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Process\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -53,7 +57,7 @@ class OpenTofuTest extends TestCase
         $desired = app(OpenTofuConfiguration::class)->initial(['name' => 'web-01', 'node' => 'pve1', 'sourceNode' => 'pve1', 'template' => 9000, 'vmid' => 101,
             'storage' => 'local-lvm', 'cores' => 2, 'memory' => 2048, 'diskGiB' => 20, 'bridge' => 'vmbr0'], ['scsi0' => 'local-lvm:vm-9000-disk-0,size=10G'], $id, 'ssh-ed25519 AAAATEST public-only');
         $row = VmProvision::create(['id' => $id, 'server_id' => $server->id, 'user_id' => $user->id, 'vmid' => 101, 'cluster_key' => hash('sha256', 'https://pve.example.test:8006'),
-            'state' => 'succeeded', 'stage' => 'ready', 'plan' => ['engine' => 'opentofu', 'infrastructure' => $desired, 'name' => 'web-01']]);
+            'state' => 'succeeded', 'stage' => 'ready', 'plan' => ['engine' => 'opentofu', 'infrastructure' => $desired, 'name' => 'web-01', 'node' => 'pve1']]);
         Http::fake(['*/cluster/resources' => Http::response(['data' => [['type' => 'qemu', 'vmid' => 101, 'node' => 'pve1', 'name' => 'web-01']]]),
             '*/qemu/101/config' => Http::response(['data' => ['smbios1' => 'uuid='.$id]])]);
 
@@ -63,6 +67,108 @@ class OpenTofuTest extends TestCase
     private function change(array $before, array $after, array $actions = ['update']): array
     {
         return ['format_version' => '1.2', 'resource_changes' => [['address' => 'proxmox_virtual_environment_vm.managed', 'mode' => 'managed', 'change' => ['before' => $before, 'after' => $after, 'actions' => $actions]]]];
+    }
+
+    public function test_retirement_checks_identity_and_waits_for_proxmox_then_removes_the_owned_monitor(): void
+    {
+        [$admin, $server, $row, $desired] = $this->environment();
+        Setting::saveCurrent([...Setting::current(), 'kuma' => ['enabled' => true, 'controlToken' => 'kuma-test-token']]);
+        $server->update(['kuma_monitor_id' => 25]);
+        KumaMonitor::create(['id' => 25, 'server_id' => $server->id, 'name' => 'web-01', 'type' => 'port']);
+        $socket = $this->mock(KumaSocket::class);
+        $socket->monitors = [25 => ['name' => 'web-01 [olympra:'.$server->id.']', 'type' => 'port', 'hostname' => $server->host, 'port' => 22]];
+        $socket->shouldReceive('authenticate')->once()->with('kuma-test-token');
+        $socket->shouldReceive('awaitMonitorList')->once();
+        $socket->shouldReceive('call')->once()->with('deleteMonitor', [25])->andReturn(['ok' => true]);
+        $socket->shouldReceive('close')->once();
+
+        $removed = false;
+        $stopped = false;
+        $rejected = true;
+        $taskFailed = false;
+        $uuid = (string) Str::uuid();
+        Http::swap(new HttpFactory);
+        Http::preventStrayRequests();
+        Http::fake(function ($request) use (&$removed, &$stopped, &$rejected, &$taskFailed, &$uuid) {
+            if (str_ends_with($request->url(), '/cluster/resources')) {
+                return Http::response(['data' => $removed ? [] : [['type' => 'qemu', 'vmid' => 101, 'node' => 'pve1', 'name' => 'web-01', 'status' => $stopped ? 'stopped' : 'running']]]);
+            }
+            if (str_ends_with($request->url(), '/qemu/101/config')) {
+                return Http::response(['data' => ['smbios1' => 'uuid='.$uuid]]);
+            }
+            if ($request->method() === 'DELETE' && str_ends_with($request->url(), '/qemu/101')) {
+                return $rejected ? Http::response([], 403) : Http::response(['data' => 'UPID:pve1:test']);
+            }
+            if (str_contains($request->url(), '/tasks/') && str_ends_with($request->url(), '/status')) {
+                return Http::response(['data' => $taskFailed ? ['status' => 'stopped', 'exitstatus' => 'ERROR'] : ($removed ? ['status' => 'stopped', 'exitstatus' => 'OK'] : ['status' => 'running'])]);
+            }
+        });
+
+        $path = '/api/servers/'.$server->id.'/retirement';
+        $input = ['mode' => 'delete', 'confirmation' => '101'];
+        $this->actingAs(User::factory()->create(['role' => 'viewer']))->postJson($path, $input)->assertForbidden();
+        $this->actingAs($admin)->getJson($path)->assertOk()->assertJsonPath('state', 'running');
+        $this->postJson($path, [...$input, 'confirmation' => '102'])->assertUnprocessable();
+        $this->postJson($path, $input)->assertConflict();
+        $stopped = true;
+        $this->postJson($path, $input)->assertConflict();
+        $uuid = $desired['uuid'];
+
+        $app = Application::create(['server_id' => $server->id, 'user_id' => $admin->id, 'slug' => 'blocked', 'project' => 1, 'port' => 20000, 'container_port' => 80]);
+        $this->postJson($path, $input)->assertConflict();
+        $app->delete();
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
+
+        $this->postJson($path, $input)->assertUnprocessable();
+        $this->assertNull($server->fresh()->retiring_at);
+        $rejected = false;
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
+        $taskFailed = true;
+        $this->postJson($path, ['mode' => 'cancel', 'confirmation' => '101'])->assertOk()->assertJsonPath('state', 'cancelled');
+        $this->assertNull($server->fresh()->retiring_at);
+        $taskFailed = false;
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
+        $this->postJson('/api/monitoring/servers/'.$server->id.'/register')->assertConflict();
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
+        $this->assertNotNull($server->fresh()->retiring_at);
+        $this->assertDatabaseHas('kuma_monitors', ['id' => 25]);
+        $removed = true;
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'complete');
+        $this->assertSoftDeleted($server);
+        $this->assertSame('retired', $row->fresh()->state);
+        $this->assertDatabaseMissing('kuma_monitors', ['id' => 25]);
+        $this->assertDatabaseHas('audit_events', ['object' => $server->id, 'action' => 'vm.retirement.completed']);
+        $this->assertCount(3, Http::recorded(fn ($request) => $request->method() === 'DELETE'));
+    }
+
+    public function test_missing_vm_requires_explicit_cleanup_and_never_submits_delete(): void
+    {
+        [$admin, $server, $row] = $this->environment();
+        $row->update(['plan' => ['node' => 'pve1', 'name' => 'web-01']]);
+        $missing = false;
+        Http::swap(new HttpFactory);
+        $free = false;
+        Http::fake(function ($request) use (&$missing, &$free) {
+            if (str_contains($request->url(), '/cluster/nextid')) {
+                return Http::response(['data' => $free ? 101 : 102]);
+            }
+            return Http::response(['data' => $missing ? [] : [['type' => 'qemu', 'vmid' => 101, 'node' => 'pve1', 'name' => 'web-01', 'status' => 'stopped']]]);
+        });
+        $path = '/api/servers/'.$server->id.'/retirement';
+        $this->actingAs($admin)->getJson('/api/servers/'.$server->id.'/infrastructure')->assertOk()
+            ->assertJsonPath('managed', false)->assertJsonPath('canRetire', true);
+        $this->getJson($path)->assertOk()->assertJsonPath('state', 'stopped')->assertJsonPath('canDeleteGuest', false);
+        $this->postJson($path, ['mode' => 'delete', 'confirmation' => '101'])->assertConflict();
+        $this->postJson($path, ['mode' => 'cleanup', 'confirmation' => '101'])->assertConflict();
+        $missing = true;
+        $this->getJson($path)->assertOk()->assertJsonPath('state', 'missing');
+        $this->postJson($path, ['mode' => 'delete', 'confirmation' => '101'])->assertConflict();
+        $this->postJson($path, ['mode' => 'cleanup', 'confirmation' => '101'])->assertConflict();
+        $free = true;
+        $this->postJson($path, ['mode' => 'cleanup', 'confirmation' => '101'])->assertOk()->assertJsonPath('state', 'complete');
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        $this->assertSoftDeleted($server);
+        $this->assertSame('retired', $row->fresh()->state);
     }
 
     public function test_plan_requires_admin_and_explicit_apply_and_preserves_existing_vm_ownership(): void

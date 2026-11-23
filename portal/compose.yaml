@@ -6,7 +6,9 @@ x-common: &common
     args:
       APP_UID: ${APP_UID}
       APP_GID: ${APP_GID}
-  image: olympra-portal:0.19.0
+  image: &portal-image olympra-portal:0.22.17
+  environment:
+    OLYMPRA_PORTAL_IMAGE: *portal-image
   user: '${APP_UID}:${APP_GID}'
   env_file: .env
   networks: [default, coolify]

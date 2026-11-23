@@ -1,9 +1,73 @@
-.fi-simple-layout{background:linear-gradient(90deg,#07111bed,#0b1b2d88),var(--brand-background,url('../images/observatory.png')) center/cover fixed no-repeat}
-.fi-simple-main{border:1px solid #375360!important;background:#0c1925ed!important;border-radius:18px!important;box-shadow:0 30px 100px #0008;backdrop-filter:blur(22px)}
-.fi-simple-header-subheading{color:#9db8c9!important;font-size:13px;line-height:1.7}
-.fi-simple-header-heading{letter-spacing:-.7px}
-.fi-simple-layout .fi-input-wrp{background:#091620!important;border-color:#354f60!important}
-.fi-simple-layout .fi-btn{border-radius:8px}
+.fi-simple-layout {
+    min-height: 100svh;
+    background:
+        linear-gradient(105deg, #07111b18 15%, #07111b68 58%, #07111bde 100%),
+        var(--brand-background, url('../images/observatory.png')) center / cover no-repeat,
+        #10212f;
+}
 
-.fi-simple-layout .fi-btn.fi-color-primary{background:var(--brand-primary,#85dfc4)!important;color:var(--brand-primary-text,#10261f)!important}
-.fi-simple-layout .fi-input-wrp:focus-within{outline-color:var(--brand-accent,#93decf)!important;--tw-ring-color:var(--brand-accent,#93decf)}
+.fi-simple-layout .fi-simple-main-ctn {
+    align-items: center;
+    padding: 2rem 1rem;
+}
+
+.fi-simple-layout .fi-simple-main {
+    margin-block: 0;
+    border: 1px solid #547084;
+    border-radius: 1.25rem;
+    background: #0c1925f5 !important;
+    color: #edf6fa;
+    box-shadow: 0 1.5rem 5rem #0009;
+}
+
+.fi-simple-layout .fi-simple-header-heading {
+    color: #edf6fa;
+    letter-spacing: -.035em;
+}
+
+.fi-simple-layout .olympra-login-description {
+    color: #b4c9d6;
+    line-height: 1.65;
+}
+
+.fi-simple-layout .fi-fo-field-label {
+    color: #edf6fa;
+}
+
+.fi-simple-layout .fi-input-wrp {
+    background: #091620 !important;
+    border-color: #547084 !important;
+    color: #edf6fa;
+}
+
+.fi-simple-layout .fi-input-wrp:focus-within {
+    outline-color: var(--brand-accent, #93decf) !important;
+    --tw-ring-color: var(--brand-accent, #93decf);
+}
+
+.fi-simple-layout .fi-btn {
+    border-radius: .65rem;
+}
+
+.fi-simple-layout .fi-btn.fi-color-primary {
+    background: var(--brand-primary, #85dfc4) !important;
+    color: var(--brand-primary-text, #10261f) !important;
+}
+
+@media (min-width: 64rem) {
+    .fi-simple-layout .fi-simple-main-ctn {
+        justify-content: flex-end;
+        padding-inline: clamp(2rem, 7vw, 8rem);
+    }
+
+    .fi-simple-layout .fi-simple-main {
+        max-width: 29rem;
+        padding: 2.5rem;
+    }
+}
+
+@media (max-width: 40rem) {
+    .fi-simple-layout {
+        background-position: center, 35% center, center;
+    }
+}

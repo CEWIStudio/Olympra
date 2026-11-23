@@ -1,0 +1,383 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Application;
+use App\Models\Deployment;
+use App\Models\ManagedServer;
+use App\Models\Setting;
+use App\Models\StackMove;
+use App\Models\StackRoute;
+use App\Models\User;
+use App\Services\CoolifyClient;
+use App\Services\CoolifyIntegration;
+use App\Services\RoutingTransport;
+use App\Services\StackMover;
+use App\Services\StackRouting;
+use App\Services\StackVolumes;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Tests\TestCase;
+
+class StackRoutingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Setting::saveCurrent([...Setting::current(), 'coolify' => ['enabled' => true, 'token' => 'provider-fixture', 'installation' => str_repeat('a', 64)]]);
+        $this->configure();
+    }
+
+    private function actor(string $role = 'viewer'): User
+    {
+        return User::factory()->create(['subject' => 'local:'.Str::uuid(), 'role' => $role, 'groups' => [], 'managed_locally' => true, 'local_login_enabled' => true, 'is_active' => true]);
+    }
+
+    private function configure(): array
+    {
+        $settings = ['enabled' => true, 'host' => '192.168.40.10', 'port' => 22, 'hostKey' => 'ssh-ed25519 '.str_repeat('A', 64),
+            'baseDomain' => 'apps.example.test', 'entryPoint' => 'web', 'internalEntryPoint' => 'internal', 'internalPort' => 8089, 'internalScheme' => 'http', 'allowExternal' => true, 'cloudflareReady' => true];
+        $settings['verified'] = app(StackRouting::class)->fingerprint($settings);
+        Setting::saveCurrent([...Setting::current(), 'routing' => $settings]);
+
+        return $settings;
+    }
+
+    private function stack(User $owner, string $host = '192.168.40.23'): Application
+    {
+        $server = ManagedServer::create(['name' => 'host', 'host' => $host, 'port' => 22, 'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => [],
+            'coolify' => ['state' => 'ready', 'host' => $host, 'uuid' => 'host-'.str_replace('.', '-', $host)]]);
+
+        return Application::create(['server_id' => $server->id, 'user_id' => $owner->id, 'slug' => 'portal', 'project' => 42,
+            'engine' => 'coolify', 'provider_uuid' => 'app-'.Str::uuid(), 'port' => 20080, 'container_port' => 8080,
+            'provider_data' => ['origin' => app(CoolifyClient::class)->origin(), 'branch' => 'main', 'buildPack' => 'dockercompose', 'path' => '/docker-compose.yml']]);
+    }
+
+    private function ack(array $payload): array
+    {
+        return ['ok' => true, ...$payload, 'checksum' => str_repeat('c', 64)];
+    }
+
+    public function test_domain_rights_are_scoped_to_the_stack_and_do_not_grant_host_access(): void
+    {
+        $owner = $this->actor();
+        $foreign = $this->actor();
+        $app = $this->stack($owner);
+        $other = $this->stack($foreign);
+        $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'portal.apps.example.test', 'exposure' => 'external', 'publish' => false])->assertUnprocessable();
+        $this->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'portal.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertOk()->assertJsonPath('state', 'pending');
+        $this->putJson('/api/stacks/'.$other->id.'/domain', ['domain' => 'other.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertNotFound();
+        $this->postJson('/api/stacks/'.$other->id.'/domain/apply')->assertNotFound();
+        $this->getJson('/api/routing/settings')->assertForbidden();
+        $this->postJson('/api/routing/cloudflare', [])->assertForbidden();
+        $this->assertFalse(ManagedServer::find($app->server_id)->visibleTo($owner));
+        $this->actingAs($foreign)->putJson('/api/stacks/'.$other->id.'/domain', ['domain' => 'portal.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertConflict();
+        $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'changed.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertConflict();
+        Http::assertNothingSent();
+    }
+
+    public function test_foreign_names_and_disabled_routing_cannot_be_reserved(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $this->actingAs($owner);
+        foreach (['evil.test', 'a.b.apps.example.test', 'portal.apps.example.test`) || Host(`admin.test', '*.apps.example.test', 'https://portal.apps.example.test'] as $domain) {
+            $this->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => $domain, 'exposure' => 'external', 'publish' => true])->assertUnprocessable();
+        }
+        $settings = app(StackRouting::class)->settings();
+        Setting::saveCurrent([...Setting::current(), 'routing' => [...$settings, 'enabled' => false]]);
+        $this->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'portal.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertUnprocessable();
+        $this->assertSame(0, StackRoute::count());
+    }
+
+    public function test_edge_settings_require_confirmation_and_cannot_change_when_domains_exist(): void
+    {
+        $values = $this->configure();
+        $admin = $this->actor('admin');
+        $this->actingAs($admin)->postJson('/api/routing/settings', [...$values, 'host' => '192.168.40.11'])->assertUnprocessable();
+        $app = $this->stack($admin);
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        $this->postJson('/api/routing/settings', [...$values, 'enabled' => false])->assertOk();
+        $this->postJson('/api/routing/settings', [...$values, 'enabled' => false, 'host' => '192.168.40.11'])->assertConflict();
+        $this->assertArrayNotHasKey('routing', $this->getJson('/api/settings')->assertOk()->json());
+    }
+
+    public function test_successful_deployment_applies_the_route_and_never_marks_a_failed_route_as_configured(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        $transport = $this->mock(RoutingTransport::class);
+        $transport->shouldReceive('send')->once()->andReturnUsing(fn ($settings, $payload) => $this->ack($payload));
+        Http::fake(['*/deployments/deploy-fixture' => Http::response(['application_id' => 1, 'deployment_uuid' => 'deploy-fixture', 'status' => 'finished'])]);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id, 'action' => 'deploy', 'state' => 'submitted',
+            'result' => ['origin' => app(CoolifyClient::class)->origin(), 'deployment' => 'deploy-fixture']]);
+        $this->assertSame(1, app(CoolifyIntegration::class)->poll());
+        $this->assertSame('succeeded', $job->fresh()->state);
+        $route = StackRoute::findOrFail($app->id);
+        $this->assertSame('configured', $route->state);
+        $this->assertSame('192.168.40.23', $route->applied_host);
+        $transport->shouldReceive('send')->once()->andThrow(new \RuntimeException('fixture unreachable'));
+        try {
+            app(StackRouting::class)->apply($app);
+            $this->fail('Expected connection failure');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('fixture unreachable', $error->getMessage());
+        }
+        $this->assertSame('failed', $route->fresh()->state);
+        $this->assertSame(2, $route->fresh()->sequence);
+    }
+
+    public function test_interrupted_route_cutover_can_be_resumed_without_allocating_a_new_sequence(): void
+    {
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $targetApp = $this->stack($admin, '192.168.40.24');
+        $targetApp->delete();
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $targetApp->server_id, 'target_port' => $app->port,
+            'user_id' => $admin->id, 'state' => 'awaiting_verification', 'plan' => ['origin' => app(CoolifyClient::class)->origin(), 'deployment' => 'move-deploy',
+                'sourceHost' => '192.168.40.23', 'targetHost' => '192.168.40.24', 'sourceUuid' => $app->provider_uuid, 'targetUuid' => 'new-app', 'targetDestination' => 'new-destination', 'sha' => str_repeat('d', 40), 'automatic' => false]]);
+        $targetStatus = 'running:healthy';
+        Http::fake(['*/deployments/move-deploy' => Http::response(['deployment_uuid' => 'move-deploy', 'status' => 'finished']),
+            '*/applications/new-app' => function () use ($app, &$targetStatus) {
+                return Http::response(['description' => 'Olympra managed '.$app->id, 'status' => $targetStatus, 'destination' => ['server' => ['uuid' => 'host-192-168-40-24']]]);
+            }]);
+        $commands = [];
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->times(3)->andReturnUsing(function ($settings, $payload) use ($app, $move, &$commands): array {
+            $commands[] = $payload;
+            $this->assertSame('finalizing_route', $move->fresh()->state);
+            $this->assertSame($payload, $move->fresh()->plan['routeCutover']['payload']);
+            if (count($commands) === 1) {
+                throw new \RuntimeException('Edge unavailable');
+            }
+            $this->assertSame($app->server_id, $app->fresh()->server_id);
+            $this->assertSame('192.168.40.24', $payload['host']);
+
+            return $this->ack($payload);
+        });
+        try {
+            app(StackMover::class)->finish($move, $admin);
+            $this->fail('Unconfirmed route must block cutover');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Edge unavailable', $error->getMessage());
+        }
+        $this->assertSame('finalizing_route', $move->fresh()->state);
+        $this->assertNotSame($targetApp->server_id, $app->fresh()->server_id);
+        $interrupt = true;
+        StackMove::updating(function (StackMove $candidate) use (&$interrupt, $move): void {
+            if ($interrupt && $candidate->id === $move->id && $candidate->state === 'completed') {
+                throw new \RuntimeException('Interrupted after route switch');
+            }
+        });
+        try {
+            app(StackMover::class)->finish($move->fresh(), $admin);
+            $this->fail('Expected an interruption after the edge acknowledged the route');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Interrupted after route switch', $error->getMessage());
+        }
+        $this->assertSame('finalizing_route', $move->fresh()->state);
+        $this->assertSame('192.168.40.24', StackRoute::findOrFail($app->id)->applied_host);
+        $this->assertSame($app->server_id, $app->fresh()->server_id);
+
+        $interrupt = false;
+        $targetStatus = 'running:unhealthy';
+        try {
+            app(StackMover::class)->finish($move->fresh(), $admin);
+            $this->fail('An unhealthy target must block resuming the cutover');
+        } catch (HttpException $error) {
+            $this->assertSame(409, $error->getStatusCode());
+        }
+        $this->assertCount(2, $commands);
+        $this->assertSame('finalizing_route', $move->fresh()->state);
+        $targetStatus = 'running:healthy';
+        app(StackMover::class)->finish($move->fresh(), $admin);
+        $this->assertSame([$commands[0], $commands[0], $commands[0]], $commands);
+        $this->assertSame(1, StackRoute::findOrFail($app->id)->sequence);
+        $this->assertSame($targetApp->server_id, $app->fresh()->server_id);
+        $this->assertSame('portal.apps.example.test', StackRoute::find($app->id)->domain);
+        $this->assertSame('192.168.40.24', StackRoute::find($app->id)->applied_host);
+        $this->assertSame('completed', $move->fresh()->state);
+    }
+
+    public function test_recovery_repoints_the_domain_to_the_original_host(): void
+    {
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $target = $this->stack($admin, '192.168.40.24');
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        StackRoute::find($app->id)->update(['sequence' => 1, 'state' => 'configured', 'applied_host' => '192.168.40.24']);
+        $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $target->server_id, 'target_port' => $app->port,
+            'user_id' => $admin->id, 'state' => 'finalizing_route', 'plan' => ['origin' => app(CoolifyClient::class)->origin(), 'sourceHost' => '192.168.40.23', 'targetHost' => '192.168.40.24', 'sourceUuid' => $app->provider_uuid, 'targetUuid' => 'target-app', 'automatic' => true,
+                'routeCutover' => ['edge' => app(StackRouting::class)->fingerprint(app(StackRouting::class)->active()), 'payload' => ['sequence' => 1, 'host' => '192.168.40.24']]]]);
+        Http::fake(['*/applications/target-app/stop' => Http::response([])]);
+        $volumes = $this->mock(StackVolumes::class);
+        $volumes->shouldReceive('inspect')->withArgs(fn ($server, $uuid) => $server->id === $target->server_id && $uuid === 'target-app')
+            ->twice()->andReturn(['running' => 0]);
+        $volumes->shouldReceive('inspect')->withArgs(fn ($server, $uuid) => $server->id === $app->server_id && $uuid === $app->provider_uuid)
+            ->twice()->andReturn(['running' => 0], ['running' => 1]);
+        $integration = $this->mock(CoolifyIntegration::class);
+        $integration->shouldReceive('action')->once()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')->andReturn([]);
+        $integration->shouldReceive('remote')->once()->withArgs(fn ($candidate) => $candidate->id === $app->id)->andReturn(['status' => 'running:healthy']);
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
+            $this->assertSame('192.168.40.23', $payload['host']);
+            $this->assertSame(2, $payload['sequence']);
+
+            return $this->ack($payload);
+        });
+        app(StackMover::class)->recover($move, $admin);
+        $this->assertSame('verifying_source', $move->fresh()->state);
+        $this->assertSame('192.168.40.24', StackRoute::find($app->id)->applied_host);
+        app(StackMover::class)->recover($move->fresh(), $admin);
+        $this->assertSame('192.168.40.23', StackRoute::find($app->id)->applied_host);
+        $this->assertSame('cancelled', $move->fresh()->state);
+    }
+
+    public function test_concurrent_cloudflare_change_is_rejected_without_writing(): void
+    {
+        $input = $this->cloudflareInput();
+        $reads = 0;
+        Http::fake(function ($request) use ($input, &$reads) {
+            $this->assertSame('GET', $request->method());
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_ends_with($path, '/dns_records')) {
+                $result = [];
+            } elseif (str_ends_with($path, '/configurations')) {
+                $result = ['source' => 'cloudflare', 'version' => ++$reads, 'config' => ['ingress' => [['service' => 'http_status:404']]]];
+            } else {
+                $result = ['name' => 'example.test', 'status' => 'active', 'account' => ['id' => $input['accountId']]];
+            }
+
+            return Http::response(['success' => true, 'result' => $result]);
+        });
+        $this->actingAs($this->actor('admin'))->postJson('/api/routing/cloudflare', $input)->assertConflict();
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
+    public function test_internal_route_works_without_cloudflare_and_cannot_be_published_without_permission(): void
+    {
+        $settings = app(StackRouting::class)->settings();
+        Setting::saveCurrent([...Setting::current(), 'routing' => [...$settings, 'cloudflareReady' => false, 'allowExternal' => false]]);
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'internal.apps.example.test', 'exposure' => 'internal'])->assertOk()->assertJsonPath('exposure', 'internal');
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(fn ($settings, $payload) => $this->ack($payload));
+        app(StackRouting::class)->apply($app);
+        $this->assertSame('internal', StackRoute::find($app->id)->applied_exposure);
+        $this->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => 'internal.apps.example.test', 'exposure' => 'external', 'publish' => true])->assertUnprocessable();
+        $this->assertSame('internal', StackRoute::find($app->id)->exposure);
+    }
+
+    public function test_external_to_internal_switch_is_immediate_and_reports_an_unconfirmed_old_public_route(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $route = app(StackRouting::class)->reserve($app, 'portal.apps.example.test', 'external');
+        $transport = $this->mock(RoutingTransport::class);
+        $transport->shouldReceive('send')->once()->andReturnUsing(fn ($settings, $payload) => $this->ack($payload));
+        app(StackRouting::class)->apply($app);
+        $transport->shouldReceive('send')->once()->andThrow(new HttpException(502, 'Route not confirmed'));
+        $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => $route->domain, 'exposure' => 'internal'])->assertStatus(502);
+        $this->assertSame('internal', $route->fresh()->exposure);
+        $this->assertSame('external', $route->fresh()->applied_exposure);
+        $this->assertSame('failed', $route->fresh()->state);
+        $transport->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
+            $this->assertSame('internal', $payload['exposure']);
+
+            return $this->ack($payload);
+        });
+        $this->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => $route->domain, 'exposure' => 'internal'])->assertOk()->assertJsonPath('appliedExposure', 'internal')->assertJsonPath('state', 'configured');
+    }
+
+    public function test_tunnel_cannot_be_configured_to_use_the_internal_entrypoint_port(): void
+    {
+        $this->actingAs($this->actor('admin'))->postJson('/api/routing/cloudflare', [...$this->cloudflareInput(), 'service' => 'http://traefik:8089'])->assertUnprocessable();
+        Http::assertNothingSent();
+    }
+
+    public function test_changed_backend_identity_is_rejected_before_route_write(): void
+    {
+        $app = $this->stack($this->actor());
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        ManagedServer::find($app->server_id)->update(['host' => '192.168.40.99']);
+        $this->mock(RoutingTransport::class)->shouldNotReceive('send');
+        try {
+            app(StackRouting::class)->apply($app);
+            $this->fail('Changed backend identity must be rejected');
+        } catch (HttpException $error) {
+            $this->assertSame(409, $error->getStatusCode());
+        }
+        $this->assertSame(0, StackRoute::find($app->id)->sequence);
+    }
+
+    private function cloudflareInput(): array
+    {
+        return ['confirm' => true, 'token' => 'transient-cloudflare-fixture', 'accountId' => str_repeat('a', 32), 'zoneId' => str_repeat('b', 32),
+            'tunnelId' => '11111111-1111-4111-8111-111111111111', 'service' => 'http://traefik:8088'];
+    }
+
+    public function test_cloudflare_adds_a_scoped_wildcard_preserves_other_routes_and_never_stores_the_token(): void
+    {
+        $input = $this->cloudflareInput();
+        $original = ['ingress' => [['hostname' => 'old.example.test', 'service' => 'http://old-app:80', 'originRequest' => ['connectTimeout' => 10]], ['service' => 'http_status:404']], 'originRequest' => ['connectTimeout' => 30]];
+        $config = $original;
+        $dns = [];
+        $writes = 0;
+        Http::fake(function ($request) use (&$config, &$dns, &$writes, $input) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            $method = $request->method();
+            $this->assertSame('Bearer '.$input['token'], $request->header('Authorization')[0]);
+            if ($method !== 'GET') {
+                $writes++;
+            }
+            if (str_ends_with($path, '/zones/'.$input['zoneId'])) {
+                $result = ['name' => 'example.test', 'status' => 'active', 'account' => ['id' => $input['accountId']]];
+            } elseif (str_ends_with($path, '/configurations')) {
+                if ($method === 'PUT') {
+                    $config = $request['config'];
+                } $result = ['source' => 'cloudflare', 'version' => 1, 'config' => $config];
+            } elseif (str_ends_with($path, '/dns_records')) {
+                if ($method === 'POST') {
+                    $dns = [$request->data()];
+                } $result = $dns;
+            } else {
+                throw new \RuntimeException('Unexpected Cloudflare endpoint');
+            }
+
+            return Http::response(['success' => true, 'result' => $result]);
+        });
+        $this->actingAs($this->actor('admin'))->postJson('/api/routing/cloudflare', $input)->assertOk()->assertJsonPath('wildcard', '*.apps.example.test');
+        $this->assertSame($original['ingress'], array_slice($config['ingress'], 1));
+        $this->assertSame($original['originRequest'], $config['originRequest']);
+        $this->assertSame('http://traefik:8088', $config['ingress'][0]['service']);
+        $this->assertSame(2, $writes);
+        $this->assertStringNotContainsString($input['token'], json_encode(Setting::current()));
+        $this->postJson('/api/routing/cloudflare', $input)->assertOk();
+        $this->assertSame(2, $writes);
+    }
+
+    public function test_cloudflare_rejects_conflicting_dns_before_any_write(): void
+    {
+        $input = $this->cloudflareInput();
+        Http::fake(function ($request) use ($input) {
+            $this->assertSame('GET', $request->method());
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_ends_with($path, '/dns_records')) {
+                $result = [['type' => 'A', 'content' => '192.0.2.1', 'proxied' => true]];
+            } elseif (str_ends_with($path, '/configurations')) {
+                $result = ['source' => 'cloudflare', 'config' => ['ingress' => [['service' => 'http_status:404']]]];
+            } else {
+                $result = ['name' => 'example.test', 'status' => 'active', 'account' => ['id' => $input['accountId']]];
+            }
+
+            return Http::response(['success' => true, 'result' => $result]);
+        });
+        $this->actingAs($this->actor('admin'))->postJson('/api/routing/cloudflare', $input)->assertConflict();
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+}

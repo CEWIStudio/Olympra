@@ -74,7 +74,8 @@ class ZabbixRegistration
         $plan = $this->plan($server, $config);
 
         return DB::transaction(function () use ($server, $plan, $retry): ZabbixHostRegistration {
-            ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            $current = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            abort_if($current->retiring_at, 409, 'Deze VM wordt verwijderd.');
             $row = ZabbixHostRegistration::where('server_id', $server->id)->first();
             if ($row && (! $retry || in_array($row->state, ['queued', 'running', 'registered'], true))) {
                 return $row;
@@ -112,6 +113,7 @@ class ZabbixRegistration
         $plan = $row->plan;
         abort_unless($this->isCurrent($plan), 409, 'Hostregistratie uitgeschakeld of instellingen gewijzigd.');
         $server = ManagedServer::findOrFail($row->server_id);
+        abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
         abort_unless($server->host === $plan['ip'], 409, 'VM-adres gewijzigd. Start registratie opnieuw.');
         $currentPlan = $this->plan($server, $this->settings());
         abort_unless($currentPlan === $plan, 409, 'Agentprofiel of VM-gegevens gewijzigd. Controleer Ansible en start registratie opnieuw.');
@@ -151,5 +153,32 @@ class ZabbixRegistration
         abort_unless(is_string($id) && preg_match('/^[1-9][0-9]{0,19}$/D', $id), 502, 'Zabbix-hostaanmaak niet bevestigd. Controleer Zabbix voordat je opnieuw probeert.');
 
         return ['hostId' => $id, 'created' => true];
+    }
+
+    public function removeOwnedHost(ZabbixHostRegistration $row): void
+    {
+        $plan = $row->plan;
+        if (empty($plan['name'])) {
+            return;
+        }
+        $settings = $this->settings();
+        abort_unless(hash_equals((string) ($plan['endpointKey'] ?? ''), $this->fingerprint($settings)), 409, 'De Zabbix-koppeling is gewijzigd. Controleer de hostregistratie.');
+        $api = new ZabbixApi($settings);
+        $hostId = $row->host_id;
+        $selector = $hostId ? ['hostids' => [$hostId]] : ['filter' => ['host' => [$plan['name']]]];
+        $hosts = $api->call('host.get', ['output' => ['hostid', 'host'], 'selectTags' => ['tag', 'value'], ...$selector]);
+        abort_unless(is_array($hosts) && count($hosts) <= 1, 409, 'De Zabbix-host is niet eenduidig.');
+        if (! $hosts) {
+            return;
+        }
+        $host = $hosts[0];
+        $id = (string) ($host['hostid'] ?? '');
+        $tags = collect($host['tags'] ?? [])->pluck('value', 'tag');
+        abort_unless(preg_match('/^[1-9][0-9]{0,19}$/D', $id) && ($hostId !== null || ($host['host'] ?? '') === $plan['name'])
+            && ($hostId ?? $id) === $id
+            && $tags->get('olympra.instance') === $plan['instanceId'] && $tags->get('olympra.server') === $row->server_id
+            && $tags->get('olympra.profile') === $this->profileKey($plan), 409, 'De Zabbix-host komt niet overeen met de Olympra-registratie.');
+        $result = $api->call('host.delete', [$id]);
+        abort_unless(in_array($id, $result['hostids'] ?? [], true), 502, 'Zabbix heeft het verwijderen van de host niet bevestigd.');
     }
 }

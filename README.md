@@ -6,9 +6,202 @@ Olympra is een centrale infrastructuurhub voor het uitrollen van virtuele machin
 
 De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
 
-**Huidige pakketversie: 0.19.0 · Status: ontwikkel- en testversie.**
+**Huidige pakketversie: 0.22.17 · Status: ontwikkel- en testversie.**
 
 De code bevat de beschreven functies en geautomatiseerde controles. Dat betekent niet dat alle integraties al op een echte Linux-/Proxmox-/Coolify-omgeving zijn gevalideerd. Gebruik eerst een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests).
+
+## Nieuw in 0.22.17
+
+De ingebouwde hub volgt de ingestelde hubnaam in Beschikbaarheid, Mijn servers en Recente taken.
+
+## Nieuw in 0.22.16
+
+Het Proxmox-overzicht op het dashboard toont de tellers compacter.
+
+## Nieuw in 0.22.15
+
+Onder **Instellingen → Algemeen** bepaalt de hubnaam de naam op het aanmeldscherm en in de werkruimte. De pagina toont de actieve URL en kan vanaf die URL de aanmeldredirect en Livewire controleren.
+
+## Nieuw in 0.22.14
+
+De aanmeldtekst gebruikt de ingestelde hubnaam.
+
+## Nieuw in 0.22.13
+
+Het aanmeldformulier gebruikt de opgeslagen publieke URL ook voor Livewire, zodat de browser de aanmelding via het publieke domein kan versturen.
+
+## Nieuw in 0.22.12
+
+Het aanmeldscherm gebruikt dezelfde instelbare achtergrond als de werkruimte en geeft de afbeelding op brede schermen ruimte naast het aanmeldpaneel.
+
+## Nieuw in 0.22.11
+
+Olympra past de opgeslagen publieke URL toe voordat de authenticatiecontrole een bezoeker naar de aanmeldpagina stuurt.
+
+## Nieuw in 0.22.10
+
+Superusers kunnen onder **Instellingen → Algemeen** de publieke HTTPS-URL van Olympra instellen voor aanmeldredirects en links. Bij een leeg veld gebruikt Olympra de installatie-URL.
+
+## Nieuw in 0.22.9
+
+Het Proxmox-overzicht staat als balk over de volle breedte onder **Je infrastructuur in beeld**.
+
+## Nieuw in 0.22.8
+
+De knop **Server openen** staat rechts en verticaal gecentreerd in de beschikbaarheidslijst.
+
+## Nieuw in 0.22.7
+
+De takenteller op het overzicht toont hoeveel taken in de wachtrij staan of in uitvoering zijn.
+
+## Nieuw in 0.22.6
+
+Het serveroverzicht laat de Kuma-registratiestatus weg zodra de registratie is geslaagd.
+
+## Nieuw in 0.22.5
+
+Het beschikbaarheidspaneel ververst de Kuma-metingen automatisch. Handmatig ophalen kan via de centrale Uptime Kuma-instellingen.
+
+## Nieuw in 0.22.4
+
+Serveropties zijn gegroepeerd onder Status, Workloads, Systeem en Toegang. De groepen lopen op smalle schermen door op de volgende regel.
+
+## Nieuw in 0.22.3
+
+De hub toont bij Ansible de centrale playbookinstellingen en bij Zabbix de lokale agentstatus uit de inventaris. VM-specifieke beheeracties staan op de betrokken VM.
+
+## Nieuw in 0.22.2
+
+De installer gebruikt de officiële versietag `postgres:16.16-alpine` voor de interne Coolify-database. Dit corrigeert de imageverwijzing die het upgradepakket 0.22.1 blokkeerde.
+
+## Nieuw in 0.22.1
+
+De interne Coolify-database gaat van PostgreSQL 15 naar 16.16. De installer voert de migratie uit en bewaart de oude datamap. De portalversie staat op het overzicht naast de build-ID.
+
+## Nieuw in 0.22.0 — centrale domeinroutering
+
+**Instellingen → Domeinroutering** koppelt jullie bestaande aparte Docker-VM met Traefik en cloudflared. Olympra blijft op de hub draaien. Per stack kies je **Alleen intern** (standaard) of **Extern via Cloudflare**, met een eigen domein binnen de ingestelde namespace. Een geslaagde Coolify-deployment laat de scheduler de route schrijven. Een gecontroleerde stackverhuizing wijzigt het doeladres vóór afronding; herstel zet de route terug naar de bron.
+
+Dit is beheer van routeconfiguratie, geen algemene DNS-/firewall- of Cloudflare Access-beheerder. Er wordt geen tweede Traefik geïnstalleerd. Jullie bestaande Docker Compose-project wordt niet automatisch herschreven, omdat de bestaande mount-, netwerk- en command-instellingen onbekend zijn. Eenmalig voeg je de onderstaande mount en twee interne entrypoints toe; daarna beheert Olympra alleen zijn eigen routebestanden.
+
+### Eenmalig de Traefik-VM koppelen
+
+1. Upgrade de hub vanuit het nieuwe pakket met `sudo bash ./install.sh --upgrade`. De installer bouwt de applicatie en voert de meegeleverde databasemigraties uit. Maak vooraf een volledige snapshot/back-up.
+2. Maak onder **Instellingen → Domeinroutering** een aparte routingsleutel aan. De private sleutel blijft in de bestaande beschermde hubopslag; alleen de publieke sleutel wordt getoond.
+3. Kies een **vrije domeinbasis** die uitsluitend door Olympra wordt gebruikt, bijvoorbeeld `apps.example.nl`. Bestaande losse tunneldomeinen daaronder worden niet overgenomen. Gebruik geen reeds gebruikte bedrijfsnamespace zonder afzonderlijk migratieplan.
+4. Kopieer uit het uitgepakte pakket `ops/install-routing-edge.sh` en `ops/traefik-routing.py` naar dezelfde map op de Traefik-VM. Voer daar uit, met jullie eigen adressen, namespace en publieke sleutel:
+
+```bash
+sudo env OLYMPRA_HUB_IP=192.168.40.202 \
+  BASE_DOMAIN=apps.example.nl \
+  ALLOWED_BACKENDS=192.168.40.0/24 \
+  bash ./install-routing-edge.sh 'ssh-ed25519 PUBLIEKE_ROUTINGSLEUTEL olympra-routing'
+```
+
+De hulp maakt het technische account `olympra-routing`, een forced SSH-command en `/srv/olympra-routing/{dynamic,state}`. Geen sudo-, shell-, forwarding- of Dockerrechten via deze sleutel. Het account mag uitsluitend gevalideerde Olympra-routebestanden schrijven voor het gekozen domein en de toegestane VM-netwerken. De SSH-sleutel wordt bovendien tot het opgegeven bronadres beperkt. Geef bij NAT het bronadres op zoals de Traefik-VM dat ziet. Python 3 en OpenSSH-server moeten op de edge-VM aanwezig zijn.
+
+5. Voeg aan jullie bestaande Traefik-container deze **extra** opties toe. Behoud de bestaande opties en volumes:
+
+```yaml
+# Voeg toe aan de bestaande Traefik-service, niet als vervanging van het project.
+command:
+  # ... bestaande opties behouden ...
+  - --entrypoints.olympra.address=:8088
+  - --entrypoints.olympra-internal.address=:8089
+  - --providers.file.directory=/etc/traefik/olympra
+  - --providers.file.watch=true
+volumes:
+  # ... bestaande volumes behouden ...
+  - /srv/olympra-routing/dynamic:/etc/traefik/olympra:ro
+ports:
+  # Alleen het echte private LAN-adres van jullie Traefik-VM gebruiken.
+  - "192.168.40.10:8089:8089"
+```
+
+Traefik heeft één file-provider-directory. Bestaat die al, behoud die instelling en mount de Olympra-directory daarin als afzonderlijke subdirectory; gebruik geen tweede `providers.file.directory`-optie. Mount de directory, niet losse bestanden, zodat atomaire vervanging zichtbaar blijft. Hermaak alleen de bestaande Traefik-service met jullie eigen Compose-project. Traefik en cloudflared moeten een gedeeld Docker-netwerk hebben. **Publiceer 8088 niet als hostpoort**: cloudflared bereikt die via bijvoorbeeld `http://traefik:8088` op het Docker-netwerk. Publiceer 8089 uitsluitend op het private LAN-adres en laat geen WAN/NAT-portforward naar deze ingang toe. Gebruik voor de nieuwe interne entrypoints geen algemene redirect naar HTTPS. Configureer waar nodig `forwardedHeaders.trustedIPs` op de externe entrypoint uitsluitend voor het cloudflared-containeradres of het afgeschermde connectornetwerk, en stel de publieke URL en vertrouwde proxies in jullie applicatie in. Zo blijven HTTPS-links en callbacks correct zonder forwarded headers van willekeurige clients te vertrouwen.
+
+6. Vul in Olympra in: SSH-adres/poort van de Traefik-VM, domeinbasis, externe entrypoint `olympra`, interne entrypoint `olympra-internal`, interne webpoort `8089` en protocol `http`. Neem de publieke hostkey vanuit een vertrouwde console over via `cat /etc/ssh/ssh_host_ed25519_key.pub`; gebruik alleen het sleuteltype en de base64-sleutel, zonder commentaar. Sla eerst uitgeschakeld op en test de beperkte SSH-helper. De test bevestigt niet of Traefik de directory daadwerkelijk leest.
+7. Voor uitsluitend intern gebruik kun je nu routering inschakelen met **Externe publicatie toestaan uit**. Interne DNS moet het domein naar het LAN-adres van Traefik laten wijzen. Zonder interne DNS kun je voor een test een hosts-vermelding gebruiken, bijvoorbeeld `192.168.40.10 portaal.apps.example.nl`; gebruik dan `http://portaal.apps.example.nl:8089`. HTTPS intern kan via een zelf ingerichte TLS-entrypoint/certificaat in jullie Traefik; de hub vraagt daarbij geen certificaat aan.
+
+### Eenmalig Cloudflare voor externe stacks voorbereiden
+
+De bestaande losse tunneldomeinen worden via het Cloudflare-dashboard beheerd. De wizard voegt één wildcard voor de vrije Olympra-namespace toe aan die **remotely managed tunnel**; daarna zijn geen Cloudflare-writes per stack of verhuizing nodig.
+
+1. Geef in de wizard account-ID, zone-ID, tunnel-ID en de Docker-service-URL `http://traefik:8088` op; pas de servicenaam aan jullie project aan. Poort 8089 is hier bewust niet toegestaan: dat is de interne ingang.
+2. Gebruik een tijdelijk API-token beperkt tot het betreffende account en de betreffende DNS-zone, met tunnelconfiguratie-lees/schrijfrechten, DNS-lees/schrijfrechten en Zone Read. Zie de officiële [Tunnel configuration API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/configurations/methods/update/) en [DNS Record API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/). De wizard slaat het token niet op en wist de invoer na de poging. Het tunnelconnector-token uit jullie Docker-command is iets anders en wordt niet gevraagd.
+3. Bevestig publicatie van de namespace. Olympra controleert account/zone en de bestaande configuratie, weigert conflicten, plaatst `*.apps.example.nl` vóór de bestaande tunnelregels en maakt een proxied wildcard-CNAME naar `<tunnel-id>.cfargotunnel.com`. Andere bestaande regels en globale opties worden behouden. Een afwijkende bestaande wildcard of een expliciet tunneldomein onder de namespace wordt niet overschreven. Host-headeroverschrijving en uitgeschakelde TLS-controle worden geweigerd.
+4. Wijzig de tunnel tijdens deze eenmalige voorbereiding niet tegelijk in het Cloudflare-dashboard. De API vervangt het configuratiedocument; Olympra herleest de versie vóór schrijven en controleert het resultaat, maar de API biedt hier geen door Olympra gebruikte atomaire compare-and-swap. Dit is geen transactie over DNS en tunnelconfiguratie. Bij een onzekere of gedeeltelijke write blijven wijzigingen behouden: controleer eerst het dashboard. Opnieuw uitvoeren herkent een volledig passende bestaande wildcard zonder opnieuw te schrijven.
+5. Controleer vooraf dat het Cloudflare-edgecertificaat de nieuwe hostnamen dekt. Bij een gewone full-setupzone dekt Universal SSL doorgaans alleen het hoofddomein en één subdomeinniveau; `portaal.apps.example.nl` vraagt passende aanvullende certificaatdekking. Zie [Cloudflare hostname coverage](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/). Olympra koopt of bestelt geen certificaatproduct.
+6. Schakel daarna in de centrale instellingen **Externe publicatie van stacks toestaan** in. Er wordt geen Cloudflare Access-policy aangemaakt: gebruik applicatie-authenticatie of richt Access apart in vóór publicatie.
+
+### Per stack intern of extern kiezen
+
+- **Alleen intern is standaard.** Met een domein krijgt de stack alleen de interne Traefik-entrypoint. Cloudflared bereikt uitsluitend de andere entrypoint, zodat de interne stack niet via deze tunnelroute wordt gepubliceerd. Een wildcard kan de naam publiek laten resolven, maar die externe ingang heeft geen route naar deze interne stack. Voor interne naamresolutie is split DNS of een hosts-vermelding nodig. Zonder domein blijft een stack via zijn bestaande private VM-/applicatiepoort benaderbaar.
+- **Extern via Cloudflare** vereist een domein, centraal toegestane externe publicatie, een bevestigde wildcard en een expliciete publicatiebevestiging. Het domein is één subdomein onder de ingestelde basis. Hubrollen beschermen beheeracties; zij zijn geen bezoekerslogin voor de website.
+- De firewall en netwerkinrichting blijven bepalend voor directe toegang tot de VM-poorten. Houd deployment-VM’s privé, laat geen WAN/NAT-portforwards naar applicatiepoorten toe en beperk waar nodig toegang tot LAN/VPN en de Traefik-VM. Olympra wijzigt deze firewallregels in deze release niet. Interne modus is geen algemene netwerkisolatie, VPN of bescherming tegen andere vertrouwde hostbeheerders.
+- Bij een bestaande toegepaste route gaat wijzigen van extern naar intern direct via de helper, zonder app-herdeployment. Bij een fout toont Olympra de gewenste keuze én dat de laatst bevestigde route nog extern kan zijn. Pas na bevestiging mag je aannemen dat deze routewijziging is geschreven; controleer daarna de werkelijke netwerktoegang.
+- Domeinen zijn uniek en blijven gereserveerd. De naam wijzigen/verwijderen en de centrale edge-VM verplaatsen vragen een afzonderlijke migratie; een gewone stackverhuizing behoudt domein en beschikbaarheidskeuze.
+- Een geslaagde Coolify-deployment schrijft via de bestaande minuut-scheduler de route. De status **Routebestand bevestigd** is geen controle van Docker-mount, Traefik-reload, TLS, DNS of daadwerkelijke beschikbaarheid. Bij een fout blijft de deployment zelf geslaagd en wordt de routingfout apart vastgelegd; de stackpagina biedt opnieuw toepassen.
+- Bij verhuizen wordt na de gezonde doeldeployment en jouw applicatiecontrole eerst de route naar de doel-VM bevestigd en daarna de hubkoppeling omgezet. Falen blokkeert afronding; herstel zet het doel weer naar de oorspronkelijke bron. Brondata blijven behouden volgens de bestaande cold-moveprocedure.
+- Het uitschakelen van automatisering of het verbieden van nieuwe externe publicaties verwijdert bestaande routes niet. Zet een bestaande stack expliciet op intern om zijn publicatie te stoppen.
+- Neem ook de edge-bestanden op in back-ups: `/etc/olympra-routing.json`, de beperkte authorized key, jullie bestaande Docker Compose-configuratie en `/srv/olympra-routing/{dynamic,state}`. De hubback-up bevat de domeinregistraties, tellers en private routingsleutel. Herstel coherent: de helper weigert oudere of afwijkende opdrachten en overschrijft geen buiten Olympra aangepaste routebestanden. Alleen de hub terugzetten verwijdert geen reeds gepubliceerde routes op de edge-VM; trek publicaties vóór een rollback gecontroleerd in of herstel de passende edge-configuratie mee.
+
+## Nieuw in 0.21.0
+
+- Stackcatalogus met Web, Laravel/MariaDB/Redis, Node.js/PostgreSQL/Redis en Python/PostgreSQL. Eigen applicatiecode blijft in jullie GitLab; Coolify is de deploymentmotor.
+- Eindige RAM-, CPU- en PID-budgetten per stack, plus centraal ingestelde bovengrenzen. Compose-containers tellen samen; een Dockerfile-app krijgt de native Coolify/Docker-grenzen.
+- Databasekeuze: geen database, een eigen databasecontainer zonder publieke databasepoort, of automatisch een database en account op een centraal beheerde koppeling.
+- Centrale databasekoppeling achter Super-user-instellingen, verbindingstest met verplichte TLS-certificaatcontrole en expliciete activering. Stackgebruikers krijgen het centrale beheeraccount niet.
+
+### Catalogus gebruiken
+
+1. Koppel een beheerde VM bewust aan Coolify en koppel het GitLab-account van de stackeigenaar.
+2. Ga naar **Stacks → Nieuwe stack**, geef een eigen naam en kies host, eigenaar en GitLab-project.
+3. Kies een catalogusprofiel, databasekeuze en totaalbudget. Standaard: 1536 MiB RAM, 2 CPU en 384 processen; binnen het centrale maximum.
+4. Download het Compose-sjabloon en commit het als `docker-compose.yml` naast een eigen **HTTP-Dockerfile in de repository-root**. JSON-syntax in dit bestand is geldige YAML. De Dockerfile moet de applicatie op de gekozen containerpoort aanbieden; applicatiemigraties, appkeys, workers en eigen dependencies horen bij jullie code.
+5. Maak de stack aan en deploy. Olympra leest exact de vastgelegde GitLab-commit, controleert het sjabloon en de som van alle containergrenzen en geeft alleen runtime-secrets door. De gereserveerde poort en resource-interpolatie zijn niet-geheime platformvariabelen en mogen ook tijdens buildconfiguratie beschikbaar zijn.
+
+Een catalogussjabloon bevat uitsluitend verwijzingen zoals `${DB_PASSWORD}`, nooit wachtwoorden. Database- en Redis-wachtwoorden worden per stack willekeurig gegenereerd en versleuteld opgeslagen. MariaDB krijgt een afzonderlijk rootwachtwoord. De applicatie gebruikt de interne host `database`; Redis gebruikt `redis`. PostgreSQL in de eigen stack wordt met het initiële instance-account gestart; de centrale PostgreSQL-variant gebruikt een rol zonder clusterbeheerrechten. Redeployment en verhuizen behouden credentials. Automatische wachtwoordrotatie is niet opgenomen, omdat een nieuw wachtwoord bij een bestaande databasevolume de bestaande accountconfiguratie niet verandert.
+
+Een eigen Compose-configuratie moet per service positieve `mem_limit` (m of g), gelijke `memswap_limit`, `cpus` en `pids_limit` bevatten. De som moet binnen het stackbudget vallen. Catalogussjablonen gebruiken hiervoor `${OLYMPRA_APP_MEMORY_MIB}` enzovoort. De eigen database krijgt 512 MiB / 0,5 CPU / 128 PID, Redis 128 MiB / 0,25 CPU / 64 PID; de applicatie krijgt het resterende budget. Het budget moet daarvoor groot genoeg zijn. Bestaande stacks zonder budget blijven bruikbaar; stel een budget in en deploy opnieuw om ze onder dit beleid te brengen. Budgetten beperken runtimecontainers, geen builds, totaal aantal stacks of schijfruimte. Een nieuwe deployment past wijzigingen toe; de interface claimt geen Docker-inspect-verificatie.
+
+### Centrale database instellen
+
+Onder **Instellingen → Coolify → Centrale databasekoppeling** configureert een Super user één MySQL/MariaDB- of PostgreSQL-server. Deze server wordt niet op de hub geïnstalleerd; het is een bestaande centrale databaseservice.
+
+1. Zorg dat netwerk en firewall alleen de benodigde hub-/deploymenthosts toelaten. Gebruik een passende, vertrouwde server-CA. Voeg een eigen publieke CA vóór de imagebuild toe aan `portal/certificates`; private keys horen daar niet. Applicatie-images moeten dezelfde CA vertrouwen. PostgreSQL moet `hostssl`/passende toegangsregels gebruiken; configureer geen plaintext fallback.
+2. Maak op de centrale server een afzonderlijk provisioningaccount. MySQL/MariaDB vereist database- en accountaanmaak plus het verlenen van rechten op de nieuwe databases; PostgreSQL vereist `CREATEDB` en `CREATEROLE` en voldoende rechten om de nieuwe rol als database-eigenaar te gebruiken. Bepaal de precieze grants volgens jullie serverversie; dit zijn krachtige beheerrechten, uitsluitend voor de hub. TLS en een geslaagde SELECT-test bewijzen niet dat deze aanmaakrechten aanwezig zijn.
+3. Sla host, poort, engine, beheeraccount en wachtwoord **uitgeschakeld** op. Voor PostgreSQL geef je ook de bestaande beheerdatabase op, bijvoorbeeld `postgres`.
+4. Test de opgeslagen TLS-verbinding en activeer daarna de koppeling. Bij gewijzigde gegevens moet opnieuw worden getest. De test maakt geen database of account aan.
+5. Kies bij een passende catalogusstack **Account op centrale database**. Bij de eerste gecontroleerde deployment worden een unieke database en account aangemaakt. MySQL geeft uitsluitend rechten op die database en vereist SSL voor het account; PostgreSQL maakt een eigen databaserol zonder superuser/CREATEDB/CREATEROLE/replicatierechten. Bestaande algemene PostgreSQL-PUBLIC-grants op andere databases blijven een verantwoordelijkheid van de databasebeheerder.
+
+De applicatie ontvangt `DB_*`, `DATABASE_URL`, TLS-modus en CA-pad, nooit het provisioningaccount. Jullie applicatie moet die variabelen ondersteunen en TLS met certificaatcontrole daadwerkelijk gebruiken; Olympra kan willekeurige applicatiecode niet aanpassen. PostgreSQL krijgt ook `PGSSLMODE`/`PGSSLROOTCERT`; Laravel/MySQL krijgt `MYSQL_ATTR_SSL_CA`.
+
+Bij een onzekere of gedeeltelijke aanmaak blokkeert Olympra automatische herhaling. Reeds aangemaakte databases/accounts worden niet verwijderd. Laat de databasebeheerder dat onderzoeken; een herstel-/adoptieknop is nog niet opgenomen. Een bestaande klaarstaande centrale database blijft bij herdeployment en stackverhuizing dezelfde; externe databasegegevens worden niet als volume verhuisd. Uitschakelen van de koppeling blokkeert nieuwe aanmaak, geen bestaande applicatieverbindingen. Het verwijderen van een gebruiker of stack ruimt geen centrale databases automatisch op.
+
+### Namen, rechten en domeinen
+
+VM-namen zijn vrij binnen de hostnamevalidatie: `monitoring-01`, `gitlab-runner-01` of `klantportaal-01`. Test, acceptatie en productie zijn labels voor deploymenthosts; meerdere hosts per label zijn mogelijk. De labels dwingen geen VM-naam of vast aantal hosts af.
+
+VM-toewijzingen en stacktoewijzingen zijn afzonderlijk. Een gebruiker kan alleen stack A op een gedeelde VM beheren zonder daarmee VM-, SSH-, sudo- of stack-B-rechten te krijgen. De eigenaar, Super users en beheerders van de betreffende host behouden wel toegang. SSH/sudo op een gedeelde host biedt geen isolatie tussen stacks; geef dat alleen aan vertrouwde hostbeheerders. Containers delen bovendien een kernel; gebruik aparte VM’s voor een harde vertrouwensgrens.
+
+Vanaf 0.22.0 beheert Olympra domeinen via jullie afzonderlijke centrale Traefik/cloudflared-VM. De native Coolify-proxy op deployment-VM’s blijft uit. Zie de bovenstaande inrichting voor gescheiden interne en externe beschikbaarheid.
+
+## Nieuw in 0.20.0
+
+- PHP **8.6.0**, officiële Docker-image op digest; Composer-dependencies bijgewerkt binnen de compatibele projectversies, waaronder Laravel 13.43.0, OpenSpout 4.33.0 en PHPUnit 13.4.8.
+- **Instellingen → Systeem en paden → Mappen op nieuwe doel-VM’s**: een eigen applicatiebasis, bijvoorbeeld `/srv/dse`, los van de hubmap `/srv/olympra`.
+- Beperkt netwerkprofiel: Olympra op **443**; Foreman/Kuma-beheer via een SSH-tunnel. Nieuwe installaties gebruiken dit standaard; bestaande installaties schakelen alleen expliciet om.
+
+Een bestaande installatie omschakelen, na snapshot en met werkende SSH-/consoletoegang:
+
+```bash
+sudo env OLYMPRA_NETWORK_PROFILE=restricted bash ./install.sh --upgrade
+```
+
+Daarna gebruik je `https://<hub-hostnaam>/workspace`. Oude bookmarks op 8444 werken in dit profiel niet meer. Pas bij Authentik de redirect-URI en eventueel bestaande externe webhook-URL’s aan naar de nieuwe publieke URL. Download een klaarstaande private key vóór de app-herstart.
+
+Bestaande installaties zonder profielregistratie behouden bij een gewone upgrade hun eerdere poorten. Het gekozen profiel wordt bewaard in `/etc/olympra/network-profile`. De installer biedt geen automatische terugkeer van restricted naar externe beheerpoorten.
 
 ## Inhoud
 
@@ -54,7 +247,7 @@ GitHub kan de broncode en releases van **Olympra zelf** huisvesten. De huidige i
 | Accounts | Lokale gebruikers, groepen, rollen en noodbeheerder | Authentik is optioneel |
 | SSO | Authentik via OpenID Connect, met bevestigde accountkoppeling | Een gelijk e-mailadres alleen geeft geen toegang |
 | Proxmox | Resourceoverzicht, templates, dynamische opslag en bridges | Een ingelezen VM is nog geen beheerde Linux-server |
-| OpenTofu | Nieuwe VM’s en gecontroleerde wijzigingsplannen | Geen automatische import, verwijdering, vervanging of schijfverkleining |
+| OpenTofu | Nieuwe VM's en gecontroleerde wijzigingsplannen | Verwijderen verloopt via een afzonderlijke bevestigde actie in VM-beheer |
 | Ansible | SSH-policy, sudo, standaardpakketten, Zabbix-agent en pakketupdates | Eigen playbooks moeten het beheercontract blijven uitvoeren |
 | GitLab-playbooks | Vaste broncommit per taak en publiceren van meegeleverde playbooks | Een push start niet vanzelf updates op alle VM’s |
 | Inventarisatie | Containers binnen de beheerde deployomgeving, pakketten en services | Geen volledige Linux-activiteitenaudit |
@@ -94,6 +287,8 @@ flowchart TB
 De webapp, deploymentworker, provisioningworker en scheduler gebruiken dezelfde Olympra-code. OpenTofu draait binnen de provisioningomgeving; er is geen aparte OpenTofu-server of externe state-service nodig.
 
 Coolify draait met eigen database en Redis op hetzelfde systeem. De native interface en databases hebben geen gepubliceerde poorten. Olympra communiceert via een intern Docker-netwerk. De native localhostserver wordt uitgeschakeld; de engine krijgt geen root-SSH-toegang tot de Olympra-host.
+
+De interne Coolify-database gebruikt PostgreSQL 16.16. Bij een upgrade vanaf PostgreSQL 15 stopt de installer Coolify tijdelijk, maakt een logische back-up en herstelt die in een afzonderlijke PostgreSQL 16-datamap. De PostgreSQL 15-datamap en de back-up blijven bewaard onder `/var/lib/olympra-coolify`. Als het herstel mislukt voordat de nieuwe datamap is geplaatst, probeert de installer de eerder actieve Coolify-service te herstarten.
 
 Foreman is een afzonderlijke beheeromgeving naast Olympra. De huidige VM-uitrol en gastinrichting lopen rechtstreeks via OpenTofu, Proxmox en Ansible. Foreman is geen voorwaarde voor een gebruiker om een serverpagina te openen.
 
@@ -184,13 +379,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.17.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.17.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -216,6 +411,8 @@ De keuze wordt vastgelegd in `/etc/olympra/paths.json`. Later aanpassen van de v
 
 Het script configureert tijdsynchronisatie, Foreman, Docker, Olympra en achtergrondservices, Uptime Kuma en de interne Coolify-engine. Externe VM’s en applicaties worden pas na een bewuste actie in de hub aangemaakt.
 
+Bij een nieuwe installatie start de JVM van Puppet Server met een heap van 1 GiB en kan die bij belasting doorgroeien tot 2 GiB. De reguliere Olympra-upgrade past de heapinstellingen van een bestaande Puppet Server niet aan. Wil je dezelfde instelling toepassen op een bestaande VM, plan dan een onderhoudsmoment voor `sudo foreman-installer --puppet-server-jvm-min-heap-size=1G --puppet-server-jvm-max-heap-size=2G`. Controleer na afloop of Puppet Server actief is en een gebruikelijke catalogusaanvraag verwerkt.
+
 Bij een werkelijk gestarte maar afgebroken eerste installatie:
 
 ```bash
@@ -226,7 +423,7 @@ Volg de foutmelding en het genoemde logbestand. `--resume` is niet voor een eers
 
 ### 4. Eerste login
 
-Open `https://<hub-hostnaam>:8444/workspace`. De lokale noodbeheerder is `breakglass@olympra.local`. Het wachtwoord wordt per installatie gegenereerd:
+Open `https://<hub-hostnaam>/workspace` bij het beperkte standaardprofiel. Bestaande legacy-installaties gebruiken `https://<hub-hostnaam>:8444/workspace`. De lokale noodbeheerder is `breakglass@olympra.local`. Het wachtwoord wordt per installatie gegenereerd:
 
 ```bash
 sudo less /root/olympra-secrets/olympra-breakglass.txt
@@ -240,17 +437,27 @@ Verifieer en vertrouw de gebruikte CA of plaats een passend intern vertrouwd cer
 
 | Interface | Adres / poort | Bereik |
 | --- | --- | --- |
-| Olympra | HTTPS `8444` | Gebruikers en beheerders via het bedoelde netwerk |
-| Foreman | HTTPS `443` | Beheerders |
-| Uptime Kuma | HTTPS `8445` | Bevoegde monitoringbeheerders |
+| Olympra | HTTPS `443` | Extern bereikbaar; legacy-profiel gebruikt 8444 |
+| Foreman | HTTPS `9443`, HTTP `9080` | In restricted door firewall tot lokale verbindingen beperkt; via SSH-tunnel |
+| Uptime Kuma | `127.0.0.1:8445` | Alleen lokaal; beheer via SSH-tunnel |
 | SSH op de hub | TCP `22` | Systeembeheerders |
-| Foreman Smart Proxy | HTTPS `8443` | Alleen waar infrastructuurintegratie dit nodig heeft |
+| Foreman Smart Proxy | HTTPS `8443` | In restricted alleen lokale verbindingen; externe agents vallen buiten dit profiel |
 | Olympra-backend | `127.0.0.1:3100` | Alleen lokaal, achter Apache |
 | Kuma-backend | `127.0.0.1:3301` | Alleen lokaal, achter Apache |
 | Native Coolify / PostgreSQL / Redis | Geen gepubliceerde hostpoorten | Interne containernetwerken |
 | Applicaties | Gekozen hostpoort, doorgaans `20000–40000` | Op de betreffende deployment-VM |
 
-Open alleen noodzakelijke poorten tussen de juiste netwerken. De installer maakt geen brede firewall-openingen voor applicaties.
+Het beperkte profiel installeert een eigen nftables-tabel voor IPv4 én IPv6 met alleen nieuwe TCP-verbindingen naar **22 en 443**, loopback, noodzakelijke ICMP en antwoordverkeer. De oude beheerpoorten worden expliciet afgewezen; bestaande andere firewalltabellen worden niet gewist. Een bestaande firewall kan de toegestane poorten nog steeds blokkeren. Regels worden via een eigen systemd-service hersteld na reboot. Beheer daarom ook consoletoegang en test opnieuw na een reboot; een beheerder die de regels handmatig verwijdert kan de bescherming ongedaan maken.
+
+Deze hostregels beschermen de hub-input. Ze veranderen niet automatisch de netwerkpolicy of applicatiepoorten op doel-VM’s. Container-forwarding moet je afzonderlijk beoordelen als je later zelf publieke Docker-poorten op de hub toevoegt.
+
+Kuma-beheer via de interne HTTP-backend in een versleutelde SSH-tunnel:
+
+```bash
+ssh -N -L 3301:127.0.0.1:3301 beheerder@<hub-hostnaam>
+```
+
+Open daarna `http://127.0.0.1:3301` op die werkplek. Kuma-dashboardgegevens blijven intern werken zonder deze tunnel. Foreman gebruikt bijvoorbeeld `-L 9443:127.0.0.1:9443`; laat de certificaathostnaam op de werkplek naar het tunneladres verwijzen. Gebruik de naam die bij het certificaat hoort, niet een TLS-controle-omzeiling. Houd rekening met Foreman-redirects en forward zo nodig ook Olympra 443 als dezelfde hostnaam lokaal wordt omgezet.
 
 ## Eerste configuratie
 
@@ -273,10 +480,10 @@ Maak eerst lokale groepen en accounts aan. Olympra blijft bruikbaar zonder Authe
 Maak voor SSO in Authentik een confidential OAuth2/OpenID-provider met authorization code en PKCE/S256. Gebruik scopes `openid`, `profile`, `email` en de exacte callback:
 
 ```text
-https://<hub-hostnaam>:8444/auth/authentik/callback
+https://<hub-hostnaam>/auth/authentik/callback
 ```
 
-Vul issuer, client-ID en clientsecret in bij **Instellingen → Authentik**. Test voordat je activeert. Bij een gelijk e-mailadres bevestigt een bestaande gebruiker één keer met zijn lokale wachtwoord; daarna geldt de vaste issuer/subject-koppeling. Onbekende adressen worden niet automatisch geregistreerd. De noodbeheerder blijft lokaal beschikbaar.
+Voeg bij een legacy-installatie `:8444` toe aan de callback. Vul issuer, client-ID en clientsecret in bij **Instellingen → Authentik**. Test voordat je activeert. Bij een gelijk e-mailadres bevestigt een bestaande gebruiker één keer met zijn lokale wachtwoord; daarna geldt de vaste issuer/subject-koppeling. Onbekende adressen worden niet automatisch geregistreerd. De noodbeheerder blijft lokaal beschikbaar.
 
 ### GitLab
 
@@ -322,6 +529,14 @@ Er is geen automatische OpenTofu-import van bestaande VM’s. Alleen aanwezighei
 Voor nieuw door deze engine beheerde VM’s ondersteunt **VM-beheer** plannen voor vCPU, RAM, schijfvergroting en aan/uit-status. Controleer het plan en bevestig toepassing binnen de geldigheidsduur van 15 minuten.
 
 State en plannen worden per VM versleuteld opgeslagen. Alleen gegenereerde configuratie met vastgelegde provider wordt gebruikt; willekeurige HCL uit GitLab wordt niet uitgevoerd. Delete/replace, schijfverkleining en onverwachte resourcewijzigingen worden geweigerd. Ontbrekende state leidt tot stoppen, niet tot opnieuw aanmaken.
+
+### VM verwijderen
+
+Een Super user opent **Servers → VM-beheer → VM verwijderen** voor een VM die Olympra met OpenTofu heeft uitgerold. Schakel de VM eerst uit. Controleer de naam, node en het VMID en typ daarna het VMID ter bevestiging. Gekoppelde applicaties, Coolify-koppelingen, uitgevoerde maar onvoltooide stackverhuizingen en actieve taken blokkeren de actie. Ontkoppel een lege VM vóór het uitschakelen via **Stacks → Lege VM ontkoppelen van Coolify**, zodat Coolify ook de SSH-sleutel op de VM kan intrekken.
+
+Open **Verwijdering afronden** nadat Proxmox de taak heeft verwerkt. Olympra controleert de Proxmox-taak en ruimt daarna de eigen Kuma-monitor en Zabbix-hostregistratie op. Die koppelingen moeten bereikbaar zijn en hun API-account moet de eigen registratie mogen verwijderen. Handmatig gekoppelde Kuma-monitors worden losgekoppeld. Olympra bewaart de audit- en VM-historie.
+
+Oudere VM’s zonder vastgelegde OpenTofu-identiteit verwijder je in Proxmox. Open daarna **VM verwijderen of registratie opruimen** in Olympra en kies **Registratie opruimen** nadat je het VMID in Proxmox hebt gecontroleerd. Olympra vraagt ook Proxmox te bevestigen dat het VMID vrij is. Is een eerder verwijderverzoek mislukt of onbevestigd gebleven en wil je de VM behouden, controleer de toestand in Proxmox en gebruik **VM-beheer hervatten**.
 
 CPU/RAM-wijzigingen kunnen een aparte stop/start vereisen. Een grotere virtuele schijf betekent niet dat de gastpartitie en het bestandssysteem al zijn vergroot. Pakketupdates horen bij Ansible.
 
@@ -375,6 +590,8 @@ Coolify gebruikt rootful Docker op de deploymenthost. De eerdere rootless deploy
 
 ### Een stack aanmaken en deployen
 
+Voor zelfbediening activeert een Super user op een gereedstaande deployment-VM onder **Stacks & Coolify** de optie waarmee gebruikers met VM-toegang eigen stacks mogen uitrollen. Wijs de VM toe aan de bedoelde gebruikers of groepen. Zij kunnen dan hun eigen GitLab-projecten deployen met een Viewer-account.
+
 1. Koppel het persoonlijke GitLab-account van de eigenaar.
 2. Kies onder **Stacks** een gekoppelde host en eigenaar.
 3. Kies project, branch, buildtype en bestandspad, eventueel via een standaardstackprofiel.
@@ -385,6 +602,10 @@ Coolify gebruikt rootful Docker op de deploymenthost. De eerdere rootless deploy
 Standaardprofielen staan bij **Instellingen → Coolify en stackprofielen** en leggen project, ref, buildtype en pad vast. Een profiel maakt niet vanzelf voor iedere gebruiker dezelfde repository toegankelijk; diens GitLab-rechten blijven nodig.
 
 Een deployment gebruikt een gecontroleerde GitLab-commit. API-aanvaarding is nog geen geslaagde build: de taak blijft ingediend totdat de engine het resultaat meldt. Start/stop/herstart en logs zijn beschikbaar voor wie de stack mag beheren. Er is geen ingebouwde browsershell.
+
+Na een geslaagde deployment toont de stack de Git-commit, de images uit de bronconfiguratie en de op de VM gemeten images met hun digest of lokale image-ID. De meting gebruikt de meegeleverde hosthelper. Werk die helper op bestaande deployment-VM’s bij om ook daar metingen te krijgen. Het stackoverzicht kan op image of digest zoeken.
+
+Een Super user kan onder **Stacks → Stackupdates** actieve stacks per omgeving vergelijken met hun GitLab-branch en geselecteerde commits tegelijk inplannen. Iedere stack krijgt een eigen deploymenttaak. Versiewijzigingen van images en pakketten worden via de GitLab-repository aangeleverd.
 
 Elke stack krijgt een eigen netwerk en ondersteunde named volumes. De Compose-policy weigert privileged mode, hostmounts, Docker-sockets, eigen container-namen, externe netwerken/volumes en andere hostpoorten. Niet ieder willekeurig Compose-project wordt dus ondersteund.
 
@@ -429,6 +650,8 @@ Alleen een Super user kan een stack naar een andere gekoppelde host verhuizen. H
 
 De stabiele applicatie-identiteit en stack-ACL blijven behouden. Bronstack, bronvolumes en archieven worden niet automatisch verwijderd.
 
+Blijft de verhuizing staan op **Routewissel wacht op afronding**, kies dan **Routewissel hervatten**. Olympra controleert de doelstack opnieuw en bevestigt dezelfde Traefik-opdracht voordat het de stackkoppeling omzet.
+
 | Onderdeel | Huidige grens |
 | --- | --- |
 | Data | Lokale benoemde Docker-volumes, samen maximaal **2 GiB** |
@@ -440,7 +663,7 @@ De stabiele applicatie-identiteit en stack-ACL blijven behouden. Bronstack, bron
 
 Pin images/dependencies voor reproduceerbaarheid en verplaats externe data via een passende procedure. Een onbekend resultaat wordt niet automatisch opnieuw uitgevoerd.
 
-Herstel stopt eerst het doel en vraagt zo nodig herstart van de bron. Gewijzigde doeldata worden niet teruggekopieerd. Archieven zijn met bestandsrechten beschermd, maar niet afzonderlijk versleuteld. Beoordeel data en retentie voordat je handmatig opruimt.
+Herstel controleert op de doelhost of de doelstack gestopt is en vraagt zo nodig een herstart van de bron aan. Kies **Bronstatus opnieuw controleren** om het herstel af te ronden zodra Coolify de bron als gezond meldt. Gewijzigde doeldata worden niet teruggekopieerd. Archieven zijn met bestandsrechten beschermd, maar niet afzonderlijk versleuteld. Beoordeel data en retentie voordat je handmatig opruimt.
 
 ## Monitoring en inventarisatie
 
@@ -454,7 +677,7 @@ Dit is een momentopname, geen volledige activiteitenaudit, sessieopname of conti
 
 ### Uptime Kuma
 
-Kuma draait centraal op de hub. Maak op poort 8445 een eigen beheeraccount en koppel het via de Olympra-instellingen. Olympra bewaart het verkregen beheer-token versleuteld, niet het ingevulde wachtwoord of de eenmalige 2FA-code.
+Kuma draait centraal op de hub. Maak via de beheertunnel een eigen beheeraccount en koppel het via de Olympra-instellingen. Olympra bewaart het verkregen beheer-token versleuteld, niet het ingevulde wachtwoord of de eenmalige 2FA-code.
 
 De werkruimte toont een beschikbaarheidslijst; via een monitor open je de grafiek. Koppelstatus en actuele bereikbaarheid zijn verschillende signalen. Als automatische registratie is ingeschakeld, kan een geslaagde VM-uitrol een monitor krijgen. Controleer het registratieresultaat: de koppeling alleen garandeert geen monitor voor iedere VM.
 
@@ -492,7 +715,20 @@ Voor nieuwe installaties is `/srv/olympra` de standaardbasis. De installer gebru
 | `/run/olympra-ansible` | Tijdelijke Ansible-bestanden in provisioner-tmpfs |
 | `/data/coolify` op deployment-VM’s | Native Coolify-hoststructuur |
 
-De basis bevat ook gereserveerde SSH-/stackmappen en omgevingen; niet alle native data worden daarheen verplaatst. De instellingen tonen de feitelijke locaties. Het basispad wijzigen vereist een gecontroleerde migratie; het is geen live verplaatsknop.
+### Applicatiebasis op doel-VM’s
+
+De instelling **Mappen op nieuwe doel-VM’s** accepteert één map direct onder `/srv`, bijvoorbeeld `/srv/dse` (kleine letters, cijfers, `_` en `-`). De standaard is `/srv/olympra`, onafhankelijk van een eventueel andere installatiebasis van de hub. Nieuwe aanvragen leggen deze keuze vast: later wijzigen verplaatst geen bestaande of al ingeplande VM’s.
+
+```text
+/srv/dse/
+├── apps/     # Rootless applicatiereleases; alleen de deployuser
+├── stacks/   # Afgeschermde reservemap; root
+└── storage/  # Afgeschermde reservemap; root
+```
+
+Dit verplaatst niet de Docker-daemondata of named volumes, Coolify’s native `/data/coolify`, account-homemappen of SSH-keys. `apps` wordt daadwerkelijk door de rootless deployhelper gebruikt; de andere twee mappen reserveren structuur voor later gebruik. Ansible krijgt `olympra_paths` met de vastgelegde paden. Onbekende bestaande inhoud of symlinks wordt niet overgenomen. Oude aanvragen zonder deze instelling behouden het eerdere rootless homepad; de hub migreert die niet automatisch.
+
+De basis op de hub bevat ook gereserveerde SSH-/stackmappen en omgevingen; niet alle native data worden daarheen verplaatst. De instellingen tonen de feitelijke locaties. Het basispad wijzigen vereist een gecontroleerde migratie; het is geen live verplaatsknop.
 
 ## Beveiliging
 
@@ -533,6 +769,18 @@ sudo docker compose --project-name olympra-coolify \
 ```
 
 Een upgrade bewaart `.env`, `APP_KEY` en persistente data. Hij voert geen automatische Foreman-majorupgrade uit. Bewerk releasebestanden niet ad hoc: het manifest zal wijzigingen afwijzen.
+
+#### Compact geheugenprofiel
+
+Gebruik dit profiel tijdens een onderhoudsmoment als Puppet geen systemen meer beheert:
+
+```bash
+sudo env OLYMPRA_MEMORY_PROFILE=compact bash ./install.sh --upgrade
+```
+
+Na de hubupgrade herstart het script Foreman met één Puma-worker en controleert het de HTTPS-login. Daarna stopt het de lokale Puppet-agent en Puppet Server en schakelt het automatisch starten van die diensten uit. De bestaande TLS-bestanden blijven beschikbaar voor Foreman en Olympra. Regel certificaatonderhoud voordat die certificaten verlopen. Dynflow behoudt zijn orchestrator en worker.
+
+Een upgrade zonder dit profiel voert deze stappen niet uit. Wil je ze terugdraaien op een VM waarop beide Puppet-diensten eerder actief waren, verwijder dan `/etc/systemd/system/foreman.service.d/zz-olympra-memory.conf`, voer `sudo systemctl daemon-reload` en `sudo systemctl restart foreman.service` uit, en zet Puppet terug aan met `sudo systemctl enable --now puppetserver.service puppet.service`.
 
 ### Back-up
 
@@ -579,7 +827,7 @@ Sommige schemamigraties blokkeren rollback zodra relevante historie bestaat. Her
 
 ### Lokale controles
 
-De backend gebruikt PHP 8.4+, Composer, Laravel 13 en Filament 5. Gebruik de PHP-extensies uit `portal/Dockerfile`, waaronder intl, zip, pdo_sqlite en bcmath. Aanvullende tests gebruiken Python/PyYAML, SSH-tools en waar aangegeven OpenTofu of een lokale Kuma-protocolfixture. Werkruimte-assets staan rechtstreeks in `portal/public`; de installer bouwt de runtime met de Dockerfile.
+De backend gebruikt PHP 8.6+, Composer, Laravel 13 en Filament 5. Gebruik de PHP-extensies uit `portal/Dockerfile`, waaronder intl, zip, pdo_sqlite en bcmath. Aanvullende tests gebruiken Python/PyYAML, SSH-tools en waar aangegeven OpenTofu of een lokale Kuma-protocolfixture. Werkruimte-assets staan rechtstreeks in `portal/public`; de installer bouwt de runtime met de Dockerfile.
 
 Voor een nieuwe ontwikkelcheckout met geïnstalleerde vereisten (kopieer `.env.example` alleen als er nog geen lokale `.env` is):
 
@@ -627,7 +875,9 @@ Vanuit PowerShell in de repositoryroot:
 ./package.ps1
 ```
 
-Dit maakt `Olympra-testinstallatie.zip`, een bijbehorende SHA256 en `MANIFEST.sha256` met een expliciete bestandsallowlist. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
+Dit maakt `Updates/Olympra-testinstallatie-<versie>.zip` en het bijbehorende `.sha256`-bestand. Het script leest de versie uit de image-tag in `portal/compose.yaml` en neemt `MANIFEST.sha256` op in de ZIP. Een expliciete lijst bepaalt welke bestanden in het pakket komen. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
+
+Verhoog de portalversie per uitgebracht pakket. Verhoog het laatste nummer voor fixes en onderhoud, het middelste nummer voor nieuwe functies vóór 1.0, en ga naar 1.0.0 bij de eerste stabiele release. Vermeld vereiste datamigraties in de release-opmerkingen.
 
 Een GitHub-bronarchief is niet hetzelfde als het installatiepakket. Bouw een compleet releasepakket met bijpassend manifest voordat je de installer gebruikt of als releaseasset aanbiedt.
 
@@ -668,7 +918,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.19.0.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.17.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

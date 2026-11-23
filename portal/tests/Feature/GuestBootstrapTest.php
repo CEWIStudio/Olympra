@@ -39,6 +39,20 @@ class GuestBootstrapTest extends TestCase
         $this->assertStringNotContainsString('PRIVATE KEY', $script);
     }
 
+    public function test_guest_layout_is_explicit_and_legacy_payloads_do_not_move_existing_paths(): void
+    {
+        $this->sshDirectory();
+        $script = app(GuestBootstrap::class)->script([], '/srv/dse');
+        preg_match("/OLYMPRA_CONFIG='([^']+)'/", $script, $match);
+        $data = json_decode(base64_decode($match[1]), true);
+        $this->assertSame('/srv/dse', $data['vmRoot']);
+        $this->assertStringContainsString('def configure', base64_decode($data['layoutHelper']));
+        $this->assertLessThanOrEqual(65536, strlen($script));
+        $legacy = app(GuestBootstrap::class)->script([]);
+        preg_match("/OLYMPRA_CONFIG='([^']+)'/", $legacy, $match);
+        $this->assertArrayNotHasKey('vmRoot', json_decode(base64_decode($match[1]), true));
+    }
+
     public function test_agent_trusted_hostkey_updates_only_the_matching_host(): void
     {
         $path = $this->sshDirectory();

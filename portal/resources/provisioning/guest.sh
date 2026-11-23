@@ -32,6 +32,12 @@ export OLYMPRA_CONFIG OLYMPRA_TARGET
 python3 - <<'PY'
 import base64, json, os, pathlib, re, subprocess, pwd
 config = json.loads(base64.b64decode(os.environ['OLYMPRA_CONFIG']))
+if config.get('vmRoot'):
+    layout = pathlib.Path('/usr/local/libexec/olympra-guest-layout')
+    assert not layout.is_symlink()
+    layout.write_bytes(base64.b64decode(config['layoutHelper'], validate=True))
+    layout.chmod(0o755)
+    subprocess.run(['/usr/bin/python3', str(layout), config['vmRoot']], check=True)
 target = pathlib.Path('/usr/local/libexec/olympra-target')
 target.write_bytes(base64.b64decode(os.environ['OLYMPRA_TARGET']))
 target.chmod(0o755)

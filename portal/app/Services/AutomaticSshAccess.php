@@ -70,6 +70,9 @@ class AutomaticSshAccess
 
         return DB::transaction(function () use ($server, $grants, $hash, $source, $error, $force): bool {
             $current = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            if ($current->retiring_at) {
+                return false;
+            }
             $latest = ManagementRun::where('server_id', $server->id)->where('action', 'access')->latest()->orderByDesc('id')->first();
             if ($latest && $latest->system_access && ($latest->plan['policyHash'] ?? '') === $hash &&
                 (in_array($latest->state, ['queued', 'running'], true) || (! $force && ($latest->state === 'succeeded' || $latest->created_at->gt(now()->subMinutes(5)))))) {

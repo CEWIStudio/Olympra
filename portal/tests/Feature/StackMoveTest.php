@@ -13,11 +13,13 @@ use App\Models\User;
 use App\Services\CoolifyClient;
 use App\Services\CoolifyIntegration;
 use App\Services\StackMover;
+use App\Services\StackRouting;
 use App\Services\StackVolumes;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class StackMoveTest extends TestCase
@@ -42,6 +44,20 @@ class StackMoveTest extends TestCase
         $this->stackApplication = Application::create(['server_id' => $source->id, 'user_id' => $this->admin->id, 'slug' => 'web', 'project' => 42, 'port' => 20080, 'container_port' => 8080,
             'engine' => 'coolify', 'provider_uuid' => 'sourceapp', 'provider_data' => ['origin' => app(CoolifyClient::class)->origin(), 'branch' => 'main', 'buildPack' => 'dockerfile', 'path' => '/Dockerfile', 'key' => 'repositorykey', 'environment' => ['DB_PASSWORD' => 'do-not-expose']]]);
         Deployment::create(['server_id' => $source->id, 'application_id' => $this->stackApplication->id, 'user_id' => $this->admin->id, 'state' => 'succeeded', 'action' => 'deploy', 'sha' => str_repeat('d', 40)]);
+    }
+
+    public function test_pending_resource_changes_block_move_planning_before_provider_requests(): void
+    {
+        $app = $this->stackApplication;
+        $app->update(['provider_data' => [...$app->provider_data, 'resources' => ['memoryMiB' => 512, 'cpus' => 1, 'pids' => 128]]]);
+        Http::preventStrayRequests();
+        try {
+            app(StackMover::class)->plan($app, $this->target, $this->admin);
+            $this->fail('Unapplied limits must block the move.');
+        } catch (HttpException $error) {
+            $this->assertSame(409, $error->getStatusCode());
+        }
+        Http::assertNothingSent();
     }
 
     private function server(string $name): ManagedServer
@@ -105,6 +121,7 @@ class StackMoveTest extends TestCase
         $move->update(['state' => 'awaiting_verification', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp', 'targetDestination' => 'destinationtarget', 'deployment' => 'deploymenttarget']]);
         $access = [(string) $this->admin->id => 'view'];
         $this->stackApplication->update(['provider_data' => [...$this->stackApplication->provider_data, 'access' => $access, 'migration' => $move->id]]);
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()->andReturn([]);
         Http::fake([
             '*/deployments/deploymenttarget' => Http::response(['status' => 'finished', 'deployment_uuid' => 'deploymenttarget']),
             '*/applications/targetapp' => Http::response(['description' => 'Olympra managed '.$this->stackApplication->id, 'status' => 'running:healthy', 'destination' => ['server' => ['uuid' => 'target']]]),
@@ -116,6 +133,8 @@ class StackMoveTest extends TestCase
         $this->assertSame($access, $this->stackApplication->fresh()->provider_data['access']);
         $this->assertTrue($move->fresh()->result['oldStackRetained']);
         $this->assertSame('sourceapp', $move->fresh()->plan['sourceUuid']);
+        $this->assertDatabaseHas('deployments', ['application_id' => $this->stackApplication->id, 'server_id' => $this->target->id,
+            'sha' => $move->plan['sha'], 'state' => 'succeeded']);
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
     }
 
@@ -173,6 +192,69 @@ class StackMoveTest extends TestCase
         $this->assertSame('sourceapp', $this->stackApplication->fresh()->provider_uuid);
         $this->assertSame('targetapp', $move->fresh()->plan['targetUuid']);
         $this->assertFalse($this->stackApplication->fresh()->auto_deploy);
+    }
+
+    public function test_recovery_waits_for_a_healthy_source_when_the_target_stop_response_is_lost(): void
+    {
+        $move = $this->plan();
+        $move->update(['state' => 'finalizing_route', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp', 'automatic' => true]]);
+        $app = $this->stackApplication;
+        $app->update(['auto_deploy' => false, 'provider_data' => [...$app->provider_data, 'migration' => $move->id, 'verifiedSha' => $move->plan['sha']]]);
+        $sourceStatus = 'exited';
+        $stopRequests = 0;
+        Http::fake([
+            '*/applications/targetapp/stop' => function () use (&$stopRequests) {
+                $stopRequests++;
+
+                return Http::failedConnection();
+            },
+            '*/servers/source' => Http::response(['ip' => '192.0.2.10', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true]]),
+            '*/applications/sourceapp/start' => Http::response(),
+            '*/applications/sourceapp' => function () use (&$sourceStatus, $app, $move) {
+                return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'source']],
+                    'git_commit_sha' => $move->plan['sha'], 'status' => $sourceStatus]);
+            },
+        ]);
+        $volumes = $this->mock(StackVolumes::class);
+        $volumes->shouldReceive('inspect')->withArgs(fn (ManagedServer $server, string $uuid) => $server->id === $move->target_id && $uuid === 'targetapp')
+            ->times(3)->andReturn(['running' => 0]);
+        $volumes->shouldReceive('inspect')->withArgs(fn (ManagedServer $server, string $uuid) => $server->id === $move->source_id && $uuid === 'sourceapp')
+            ->times(3)->andReturn(['running' => 0], ['running' => 1], ['running' => 1]);
+        $this->mock(StackRouting::class)->shouldReceive('apply')->once()->withArgs(function (Application $application, ManagedServer $server, StackMove $cutover, bool $restoreSource) use (&$sourceStatus, $move): bool {
+            return $application->id === $move->application_id && $server->id === $move->source_id && $cutover->is($move) && $restoreSource && $sourceStatus === 'running:healthy';
+        });
+        $this->actingAs($this->admin);
+        $url = '/api/stack-moves/'.$move->id.'/recover';
+        $confirmation = ['confirm' => true, 'discardTargetChanges' => true];
+
+        $this->postJson($url, $confirmation)->assertAccepted()->assertJsonPath('state', 'verifying_source');
+        $sourceStatus = 'running:unhealthy';
+        $this->postJson($url, $confirmation)->assertAccepted()->assertJsonPath('state', 'verifying_source');
+        $this->assertSame($move->id, $app->fresh()->provider_data['migration']);
+        $this->assertFalse($app->fresh()->auto_deploy);
+
+        $sourceStatus = 'running:healthy';
+        $this->postJson($url, $confirmation)->assertOk()->assertJsonPath('state', 'cancelled');
+        $this->assertNotEmpty($move->fresh()->result['sourceVerifiedAt']);
+        $this->assertNull($app->fresh()->provider_data['migration']);
+        $this->assertTrue($app->fresh()->auto_deploy);
+        $this->assertSame(1, $stopRequests);
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/sourceapp/start')));
+    }
+
+    public function test_lost_target_stop_response_does_not_restart_the_source_while_the_target_runs(): void
+    {
+        $move = $this->plan();
+        $move->update(['state' => 'awaiting_verification', 'plan' => [...$move->plan, 'targetUuid' => 'targetapp']]);
+        Http::fake(['*/applications/targetapp/stop' => Http::failedConnection()]);
+        $this->mock(StackVolumes::class)->shouldReceive('inspect')
+            ->withArgs(fn (ManagedServer $server, string $uuid) => $server->id === $move->target_id && $uuid === 'targetapp')
+            ->once()->andReturn(['running' => 1]);
+        $this->mock(CoolifyIntegration::class)->shouldNotReceive('action');
+
+        $this->actingAs($this->admin)->postJson('/api/stack-moves/'.$move->id.'/recover', ['confirm' => true, 'discardTargetChanges' => true])
+            ->assertConflict();
+        $this->assertSame('recovering_source', $move->fresh()->state);
     }
 
     public function test_revoked_super_user_never_starts_the_migration_job(): void

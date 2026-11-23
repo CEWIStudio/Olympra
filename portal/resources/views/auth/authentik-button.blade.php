@@ -1,8 +1,9 @@
+@php($settings = \App\Models\Setting::current())
 <div class="mb-6 space-y-4">
-    @if (\App\Models\Setting::current()['authMode'] === 'authentik')
+    @if ($settings['authMode'] === 'authentik')
         <x-filament::button :href="route('authentik.redirect')" tag="a" size="lg" class="w-full" icon="heroicon-o-shield-check">Aanmelden met Authentik</x-filament::button>
-        <p class="text-center text-xs text-gray-500">Je kunt ook met je lokale Olympra-account aanmelden.</p>
+        <p class="olympra-login-description text-center text-sm">Je kunt ook aanmelden met je lokale {{ $settings['name'] }}-account.</p>
     @else
-        <p class="text-center text-sm text-gray-500">Meld je aan met je Olympra-account. De lokale noodbeheerder blijft beschikbaar.</p>
+        <p class="olympra-login-description text-center text-sm">Meld je aan met je {{ $settings['name'] }}-account.</p>
     @endif
 </div>

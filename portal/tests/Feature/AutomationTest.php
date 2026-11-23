@@ -68,6 +68,28 @@ class AutomationTest extends TestCase
             [...['object_kind' => 'push', 'project_id' => 123, 'ref' => 'refs/heads/main', 'after' => self::SHA], ...$changes]);
     }
 
+    public function test_new_webhook_delivery_can_deploy_an_old_commit_again(): void
+    {
+        [, , $app] = $this->environment();
+        Queue::fake([RunDeployment::class]);
+        $this->withHeader('Idempotency-Key', 'push-first')->push($app)->assertAccepted();
+        $this->push($app)->assertOk()->assertJsonPath('duplicate', true);
+        $this->withHeader('Idempotency-Key', 'push-second')->push($app, ['after' => str_repeat('e', 40)])->assertAccepted();
+        $this->withHeader('Idempotency-Key', 'push-return')->push($app)->assertAccepted();
+        $this->push($app)->assertOk()->assertJsonPath('duplicate', true);
+        $this->assertDatabaseCount('deployments', 3);
+    }
+
+    public function test_distinct_legacy_pushes_can_share_a_recursive_event_id(): void
+    {
+        [, , $app] = $this->environment();
+        Queue::fake([RunDeployment::class]);
+        $this->withHeader('X-Gitlab-Event-UUID', 'recursive-event')->push($app)->assertAccepted();
+        $this->push($app, ['after' => str_repeat('d', 40)])->assertAccepted();
+        $this->push($app, ['after' => str_repeat('d', 40)])->assertOk()->assertJsonPath('duplicate', true);
+        $this->assertDatabaseCount('deployments', 2);
+    }
+
     private function plan(): array
     {
         return ['name' => 'new-test', 'vmid' => 101, 'template' => 9000, 'node' => 'pve1', 'storage' => 'local-lvm', 'pool' => 'test-pool', 'bridge' => 'vmbr0',
@@ -270,6 +292,9 @@ class AutomationTest extends TestCase
         $this->postJson('/api/zabbix/settings', ['enabled' => true, 'server' => 'zabbix.example.test', 'activeServer' => 'proxy.example.test', 'psk' => str_repeat('b', 64), 'pskIdentity' => 'new-vms'])->assertOk();
         $id = $this->postJson('/api/proxmox/provisions', $this->plan())->assertAccepted()->json('id');
         $row = VmProvision::findOrFail($id);
+        $this->assertSame('/srv/olympra', $row->plan['vmRoot']);
+        $this->putJson('/api/system/vm-paths', ['root' => '/srv/dse'])->assertOk();
+        $this->assertSame('/srv/olympra', $row->fresh()->plan['vmRoot']);
         $this->assertTrue($row->plan['applySoftware']);
         $this->assertTrue($row->plan['softwareProfile']['zabbix']['enabled']);
         $this->assertSame('zabbix.example.test', $row->plan['softwareProfile']['zabbix']['server']);

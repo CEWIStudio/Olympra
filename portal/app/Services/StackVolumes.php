@@ -38,6 +38,17 @@ class StackVolumes
         return $this->json($this->process($server, ['inspect', $application]));
     }
 
+    public function observedImages(ManagedServer $server, string $application): ?array
+    {
+        try {
+            $process = $this->process($server, ['images', $application])->setTimeout(5);
+
+            return $this->json($process)['images'] ?? null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     public function capabilities(ManagedServer $server): array
     {
         return $this->json($this->process($server, ['capabilities']));

@@ -30,7 +30,7 @@ class ZabbixApi
 
     public function call(string $method, array $params): mixed
     {
-        abort_unless(in_array($method, ['apiinfo.version', 'hostgroup.get', 'template.get', 'proxy.get', 'host.get', 'host.create'], true), 403);
+        abort_unless(in_array($method, ['apiinfo.version', 'hostgroup.get', 'template.get', 'proxy.get', 'host.get', 'host.create', 'host.delete'], true), 403);
         self::validateUrl($this->config['url'] ?? '');
         $payload = ['jsonrpc' => '2.0', 'method' => $method, 'params' => $params ?: (object) [], 'id' => 1];
         $client = Http::acceptJson()->connectTimeout(5)->timeout(15)->withoutRedirecting();

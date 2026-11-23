@@ -16,6 +16,8 @@ class KumaSocket
 
     private array $answers = [];
 
+    private bool $monitorListReceived = false;
+
     public array $monitors = [];
 
     public array $heartbeats = [];
@@ -25,6 +27,7 @@ class KumaSocket
     public function open(): void
     {
         $this->ack = 0;
+        $this->monitorListReceived = false;
         $this->answers = $this->monitors = $this->heartbeats = $this->uptime = [];
         $this->deadline = microtime(true) + 25;
         $body = $this->request('GET');
@@ -38,7 +41,7 @@ class KumaSocket
 
     public function call(string $event, array $arguments): array
     {
-        abort_unless(in_array($event, ['login', 'loginByToken', 'getMonitorList', 'add'], true), 422);
+        abort_unless(in_array($event, ['login', 'loginByToken', 'getMonitorList', 'add', 'deleteMonitor'], true), 422);
         $id = ++$this->ack;
         $this->request('POST', '42'.$id.json_encode([$event, ...$arguments], JSON_THROW_ON_ERROR));
         while (! isset($this->answers[$id])) {
@@ -57,6 +60,14 @@ class KumaSocket
         $this->open();
         $result = $this->call('loginByToken', [$token]);
         abort_unless(($result['ok'] ?? false) === true, 502, 'De Kuma-beheerkoppeling is verlopen of ongeldig. Koppel opnieuw.');
+    }
+
+    public function awaitMonitorList(): void
+    {
+        abort_if($this->sid === null, 502, 'Kuma heeft geen actieve sessie.');
+        while (! $this->monitorListReceived) {
+            $this->receive($this->request('GET'));
+        }
     }
 
     public function close(): void
@@ -105,17 +116,20 @@ class KumaSocket
                 }
                 if ($event[0] === 'monitorList' && is_array($event[1] ?? null)) {
                     abort_if(count($event[1]) > 1000, 502, 'Meer dan 1000 Kuma-monitors worden nog niet ondersteund.');
+                    $this->monitors = [];
                     foreach ($event[1] as $id => $monitor) {
-                        if (is_array($monitor) && ctype_digit((string) $id)) {
-                            if (! is_array($monitor) || ! ctype_digit((string) $id) || (int) $id < 1) {
-                                continue;
-                            }
-                            $this->monitors[(int) $id] = array_intersect_key($monitor, array_flip(['id', 'name', 'type', 'active', 'interval', 'isUnderMaintenance', 'hostname', 'port']));
-                            $this->monitors[(int) $id]['id'] = (int) $id;
-                        }
+                        abort_unless(is_array($monitor) && ctype_digit((string) $id) && (int) $id > 0, 502, 'Kuma gaf een ongeldige monitorlijst.');
+                        $this->monitors[(int) $id] = array_intersect_key($monitor, array_flip(['id', 'name', 'type', 'active', 'interval', 'isUnderMaintenance', 'hostname', 'port', 'url']));
+                        $this->monitors[(int) $id]['id'] = (int) $id;
                     }
+                    $this->monitorListReceived = true;
                 } elseif ($event[0] === 'heartbeatList' && is_numeric($event[1] ?? null) && is_array($event[2] ?? null)) {
-                    $this->heartbeats[(int) $event[1]] = array_map(fn ($beat) => is_array($beat) ? array_intersect_key($beat, array_flip(['time', 'status', 'ping'])) : [], array_slice($event[2], -100));
+                    $id = (int) $event[1];
+                    $history = array_map(fn ($beat) => is_array($beat) ? $this->heartbeatFields($beat) : [], array_slice($event[2], -100));
+                    $this->heartbeats[$id] = array_slice(array_merge($history, $this->heartbeats[$id] ?? []), -100);
+                } elseif ($event[0] === 'heartbeat' && is_numeric($event[1] ?? null) && is_array($event[2] ?? null)) {
+                    $id = (int) $event[1];
+                    $this->heartbeats[$id] = array_slice([...($this->heartbeats[$id] ?? []), $this->heartbeatFields($event[2])], -100);
                 } elseif ($event[0] === 'uptime' && ($event[2] ?? null) == 24 && is_numeric($event[1] ?? null) && is_numeric($event[3] ?? null)) {
                     $ratio = (float) $event[3];
                     if (is_finite($ratio) && $ratio >= 0 && $ratio <= 1) {
@@ -124,5 +138,10 @@ class KumaSocket
                 }
             }
         }
+    }
+
+    private function heartbeatFields(array $beat): array
+    {
+        return array_intersect_key($beat, array_flip(['time', 'status', 'ping']));
     }
 }

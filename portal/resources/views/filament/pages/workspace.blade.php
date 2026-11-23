@@ -1,5 +1,5 @@
 <div id="olympra-workspace" wire:ignore>
-    <link rel="stylesheet" href="{{ asset('css/olympra.css') }}?v={{ filemtime(public_path('css/olympra.css')) }}">
+    <link rel="stylesheet" href="{{ asset('css/olympra.css') }}?v={{ hash_file('sha256', public_path('css/olympra.css')) }}">
     <a class="skip-link" href="#app">Naar de inhoud</a>
     <button id="sidebar-shade" aria-label="Menu sluiten" type="button" hidden></button>
     <aside class="hub-sidebar" id="hub-sidebar" aria-label="Hoofdnavigatie">
@@ -22,5 +22,5 @@
         <footer class="hub-footer"><span id="hub-footer-name">Olympra · Infrastructure workspace</span><span>One place to oversee it all.</span></footer>
     </div>
         <aside id="notice" role="status" aria-live="polite"></aside>
-    <script type="module" src="{{ asset('js/olympra.js') }}?v={{ filemtime(public_path('js/olympra.js')) }}"></script>
+    <script type="module" src="{{ asset('js/olympra.js') }}?v={{ hash_file('sha256', public_path('js/olympra.js')) }}"></script>
 </div>

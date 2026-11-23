@@ -32,8 +32,8 @@ class MonitoringController extends Controller
 
         return response()->json(['enabled' => (bool) $config['enabled'], 'autoRegister' => (bool) $config['autoRegister'], 'connected' => (bool) $config['controlToken'],
             'vmServerIds' => VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id')->unique()->values(),
-            'monitors' => KumaMonitor::orderBy('name')->get()->map(fn ($monitor) => ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $monitor->server_id, 'groups' => $monitor->groups ?? [], 'present' => $monitor->present]),
-            'servers' => ManagedServer::orderBy('name')->get()->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'registrationState' => $server->kuma_registration_state, 'monitorId' => $server->kuma_monitor_id]),
+            'monitors' => KumaMonitor::with('server')->orderBy('name')->get()->map(fn ($monitor) => ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $monitor->server_id, 'groups' => $monitor->groups ?? [], 'present' => $monitor->present]),
+            'servers' => ManagedServer::orderBy('name')->get()->map(fn ($server) => ['id' => $server->id, 'name' => $server->displayName(), 'isHub' => $server->isHub(), 'registrationState' => $server->kuma_registration_state, 'monitorId' => $server->kuma_monitor_id]),
             'dashboard' => $kuma->dashboard($request->user())]);
     }
 
@@ -60,6 +60,7 @@ class MonitoringController extends Controller
             $result = $socket->call('login', [['username' => $data['username'], 'password' => $data['password'], 'token' => $data['token'] ?? '']]);
             abort_if(! empty($result['tokenRequired']), 422, 'Vul ook de eenmalige Kuma-2FA-code in.');
             abort_unless(($result['ok'] ?? false) === true && is_string($result['token'] ?? null) && strlen($result['token']) <= 16384, 422, 'Kuma-login is niet geslaagd. Controleer de Kuma-inloggegevens.');
+            $socket->awaitMonitorList();
             DB::transaction(function () use ($result): void {
                 $settings = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
                 Setting::saveCurrent([...$settings, 'kuma' => [...($settings['kuma'] ?? []), 'controlToken' => $result['token'], 'enabled' => true]]);
@@ -95,10 +96,14 @@ class MonitoringController extends Controller
     {
         $this->admin($request);
         $server = ManagedServer::findOrFail($id);
-        abort_unless(VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze VM is niet succesvol in Olympra geregistreerd.');
+        abort_unless($server->isHub() || VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze VM is niet succesvol in Olympra geregistreerd.');
         $config = $kuma->settings();
         abort_unless($config['enabled'] && $config['controlToken'], 422, 'Koppel eerst Kuma.');
-        $server->update(['kuma_registration_state' => 'queued']);
+        DB::transaction(function () use ($server): void {
+            $current = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            abort_if($current->retiring_at, 409, 'Deze VM wordt verwijderd.');
+            $current->update(['kuma_registration_state' => 'queued']);
+        });
         AuditEvent::record($request->user()->subject, 'kuma.monitor.queued', $id);
 
         return response()->json(['state' => 'queued'], 202);

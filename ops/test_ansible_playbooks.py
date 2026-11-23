@@ -7,8 +7,11 @@ import sys
 import types
 import unittest
 from unittest.mock import patch
-import yaml
-from jinja2 import Environment
+try:
+    import yaml
+    from jinja2 import Environment
+except ModuleNotFoundError as error:
+    raise unittest.SkipTest(f'Ansible playbook checks need PyYAML and Jinja2: {error.name}') from error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +32,13 @@ class AnsiblePlaybooksTests(unittest.TestCase):
         self.assertIn('olympra_reboot_allowed', reboot['when'])
         apt = next(task for task in play['tasks'] if 'ansible.builtin.apt' in task)
         self.assertEqual('safe', apt['ansible.builtin.apt']['upgrade'])
+
+    def test_ssh_revocations_precede_grants_and_markers_are_read_again(self):
+        play = yaml.safe_load((ROOT / 'ansible/managed-access.yml').read_text(encoding='utf-8-sig'))[0]
+        tasks = play['tasks']
+        included = [task['ansible.builtin.include_tasks'] for task in tasks if 'ansible.builtin.include_tasks' in task]
+        self.assertEqual(['tasks/revoke-user.yml', 'tasks/personal-user.yml'], included)
+        self.assertEqual('olympra_markers', tasks[-3]['register'])
 
     def test_callback_outputs_only_summary_not_module_secrets(self):
         callback = types.ModuleType('ansible.plugins.callback')

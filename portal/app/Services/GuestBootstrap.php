@@ -24,9 +24,14 @@ class GuestBootstrap
         return "OLYMPRA_AUTOMATION_KEY='".base64_encode($key)."'\n".file_get_contents(resource_path('provisioning/automation.sh'));
     }
 
-    public function script(array $users): string
+    public function script(array $users, ?string $root = null): string
     {
-        $config = json_encode(['publicKey' => $this->publicKey(), 'users' => $users], JSON_THROW_ON_ERROR);
+        $values = ['publicKey' => $this->publicKey(), 'users' => $users];
+        if ($root !== null) {
+            $values['vmRoot'] = app(VmLayout::class)->validate($root);
+            $values['layoutHelper'] = base64_encode(file_get_contents(resource_path('provisioning/guest-layout.py')));
+        }
+        $config = json_encode($values, JSON_THROW_ON_ERROR);
         abort_if(strlen($config) > 24576, 422, 'Te veel SSH-keygegevens.');
         $path = resource_path('provisioning/target.py');
         if (! is_file($path)) {

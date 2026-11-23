@@ -2,6 +2,24 @@
 
 **One place to oversee it all.**
 
+## Aanvulling 0.22.0
+
+Centrale Traefik/cloudflared-VM in Docker, instellingen met afzonderlijke SSH-sleutel/hostkey en domeinnamespace. Eenmalige beperkte edge-helper; bestaande Docker Compose-configuratie wordt bewust niet herschreven. Cloudflare-dashboardtunnel krijgt na bevestiging een wildcard en proxied CNAME, met tijdelijk API-token zonder opslag. Bestaande andere regels blijven behouden; conflicten en gewijzigde versies worden geweigerd.
+
+Per stack is intern standaard; extern vraagt centrale toestemming, wildcard en bevestiging. De helper schrijft interne en externe routes naar afzonderlijke entrypoints, met atomaire bestanden en versies. Bij een wijziging blijft de laatst bevestigde exposure zichtbaar. Verhuizen schrijft het nieuwe doel vóór cutover; herstel schrijft de bron. Acceptatie: echte beperkte SSH-login, Docker-directorywatch, beide entrypoints, Cloudflare TLS/DNS, externe 404 voor een interne stack, LAN-hostnaam en netwerkfirewall, uitschakel-/foutproef en cold move met domein. Geen productieclaim op basis van API-fakes.
+
+## Aanvulling 0.21.0
+
+Catalogusrecepten worden als secretvrije Compose-sjablonen naar de eigen GitLab-repository gebracht en per vaste commit gevalideerd. Runtimegrenzen worden voor alle services samen gecontroleerd; native Dockerfile-apps krijgen Coolify-limieten. Centrale SQL-provisioning is expliciet aan/uit, TLS-getest, per-stack gescheiden en blokkeert herhaling bij onzekere writes. Alle configuratie en credentials blijven versleuteld op de bestaande hub; geen extra beheerserver.
+
+Acceptatie: echte imagebuild met PDO MySQL/PostgreSQL → TLS-test op testdatabase → beperkte testdatabase/account aanmaken → appverbinding met eigen image/CA → resourcegrenzen via Docker inspect en een begrensde belastingproef → twee stackgebruikers zonder hostrechten → herdeploy en cold move zonder credentialwijziging. Geen centrale productieprovisioning vóór deze proeven. Centrale Traefik-routering is vanaf 0.22.0 toegevoegd; zie de afzonderlijke acceptatiestappen.
+
+## Aanvulling 0.20.0
+
+PHP 8.6.0 en compatibele dependencies, een afzonderlijke doel-VM-applicatiebasis en een beperkt netwerkprofiel zijn toegevoegd. Nieuwe hosts gebruiken Olympra op 443; Foreman-beheerpoorten worden lokaal afgeschermd via een eigen nftables-tabel en Kuma bindt op loopback. SSH 22 blijft beschikbaar voor beheer/tunnels. Bestaande installaties schakelen alleen via OLYMPRA_NETWORK_PROFILE=restricted expliciet om. De README beschrijft gewijzigde URL’s, OIDC/webhooks en tunnels. Native Foreman/Apache/nftables-installatie en een reboot op echte Linux blijven acceptatietests.
+
+De doel-VM-standaard staat onder Systeem en paden, geldt alleen voor nieuwe aanvragen en verplaatst geen bestaande data. Rootless apps gebruiken de gekozen apps-submap; native Docker/Coolify-paden blijven volgens hun eigen contract werken.
+
 ## Aanvulling 0.19.0
 
 Dezelfde hubhost krijgt de interne Coolify 4.7.5-engine met private PostgreSQL/Redis. Olympra bewaakt gebruikers- en groepsrechten per stack en blijft het enige gebruikersportaal. VM-koppeling vereist expliciete Super-user-bevestiging voor een afzonderlijk technisch sudo-account. Test/Acceptatie/Productie zijn hostomgevingen; meerdere hosts per omgeving blijven mogelijk. OpenTofu beheert VM’s, Ansible de inrichting, Coolify de nieuwe applicatiestacks. Bestaande lokale deploys blijven bestaan.
@@ -71,8 +89,10 @@ bewijst geen succesvolle VM-provisioning of werkende externe infrastructuur.
 3. Maak Authentik-provider/groepen. Test de login voordat je activeert. Test
    daarna twee gebruikers met ieder een eigen repository en server-ACL.
 4. Controleer dat gebruiker A server B niet via lijst, directe API, detail,
-   jobs of deployments kan openen. Viewer mag niet deployen. Trek een hostgrant
-   of groepslidmaatschap in en controleer reads, writes en queued jobs.
+   jobs of deployments kan openen. Controleer dat een Viewer een eigen Coolify-stack
+   kan aanmaken op een toegewezen VM met zelfbediening, en dat dit geen serverbeheer
+   verleent. Trek een hostgrant of groepslidmaatschap in en controleer reads, writes
+   en queued jobs.
 5. Test tokens intrekken/ontkoppelen, verander de GitLab-URL en laat de Authentik-
    token verlopen. Geen automatische fallback naar een gedeelde GitLab-token.
 6. Koppel Proxmox met minimale tokenrechten. Test TLS en de resourceweergave.

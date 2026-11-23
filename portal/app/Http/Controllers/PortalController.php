@@ -18,8 +18,10 @@ use App\Services\GitLab;
 use App\Services\InventoryCollection;
 use App\Services\Proxmox;
 use App\Services\StackReservations;
+use App\Services\VmLayout;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -42,7 +44,7 @@ class PortalController extends Controller
 
     private function shape(ManagedServer $server): array
     {
-        return ['id' => $server->id, 'name' => $server->name, 'host' => $server->host, 'port' => $server->port,
+        return ['id' => $server->id, 'name' => $server->displayName(), 'isHub' => $server->isHub(), 'host' => $server->host, 'port' => $server->port,
             'kumaRegistration' => $server->kuma_registration_state, 'sshUser' => $server->ssh_user, 'groups' => $server->groups, 'subjects' => $server->subjects, 'mode' => 'ssh'];
     }
 
@@ -64,7 +66,7 @@ class PortalController extends Controller
         $user = $request->user();
         $settings = Setting::current();
 
-        return response()->json(['kumaUrl' => $user->role === 'admin' ? 'https://'.$request->getHost().':8445/' : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
+        return response()->json(['restrictedManagement' => config('olympra.network_profile') === 'restricted', 'kumaUrl' => $user->role === 'admin' ? (config('olympra.network_profile') === 'restricted' ? 'http://127.0.0.1:3301/' : 'https://'.$request->getHost().':8445/') : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
             'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
     }
 
@@ -72,11 +74,13 @@ class PortalController extends Controller
     {
         $this->admin($request);
         $settings = Setting::current();
+        $settings['canSetPublicUrl'] = $request->user()->isSuperUser();
+        $settings['activePublicUrl'] = ($settings['publicUrl'] ?? '') ?: config('app.url');
         $settings['oidc']['hasSecret'] = (bool) $settings['oidc']['clientSecret'];
         $settings['oidc']['clientSecret'] = '';
         $settings['proxmox'] = [...($settings['proxmox'] ?? []), 'hasSecret' => ! empty($settings['proxmox']['tokenSecret']), 'tokenSecret' => ''];
         $settings['proxmox']['hasCa'] = ! empty($settings['proxmox']['caFile']);
-        unset($settings['oidcVerified'], $settings['proxmox']['caFile'], $settings['ansible'], $settings['kuma'], $settings['zabbix'], $settings['zabbixRegistration'], $settings['coolify']);
+        unset($settings['oidcVerified'], $settings['proxmox']['caFile'], $settings['ansible'], $settings['kuma'], $settings['zabbix'], $settings['zabbixRegistration'], $settings['coolify'], $settings['centralDatabase'], $settings['routing']);
 
         return response()->json($settings);
     }
@@ -88,14 +92,24 @@ class PortalController extends Controller
         $apps = Application::all()->filter(fn ($app) => $app->engine === 'coolify' ? $app->visibleTo($user) : $servers->contains('id', $app->server_id))->values();
         $jobs = Deployment::where(fn ($query) => $query->whereIn('application_id', $apps->pluck('id'))->orWhere(fn ($inventory) => $inventory->whereNull('application_id')->whereIn('server_id', $servers->pluck('id'))));
 
-        $management = ManagementRun::whereIn('server_id', $servers->pluck('id'))->latest()->limit(50)->get();
+        $managementRuns = ManagementRun::whereIn('server_id', $servers->pluck('id'));
+        $management = (clone $managementRuns)->latest()->limit(50)->get();
+        $inventory = app(InventoryCollection::class);
+        $interval = $inventory->settings()['intervalMinutes'];
+        $serverRows = $servers->map(fn ($server) => [...$this->shape($server), 'observedAt' => $server->snapshot['observedAt'] ?? null,
+            'containerCount' => $inventory->containerCount($server, $interval)]);
+        $buildFile = base_path('BUILD_ID');
 
         return response()->json([
+            'version' => \Illuminate\Support\Str::after(config('olympra.portal_image', ''), 'olympra-portal:') ?: null,
+            'build' => is_file($buildFile) ? trim(file_get_contents($buildFile)) : null,
             'managementRuns' => $management->map(fn ($run) => ['id' => $run->id, 'serverId' => $run->server_id, 'action' => 'ansible:'.$run->action, 'state' => $run->state, 'commit' => $run->plan['source']['commit'] ?? '', 'error' => $run->result['error'] ?? null, 'created' => $run->created_at->toIso8601String()]),
-            'counts' => ['servers' => $servers->count(), 'containers' => $servers->sum(fn ($server) => count($server->snapshot['containers'] ?? [])),
-                'applications' => $apps->count(), 'activeJobs' => (clone $jobs)->whereIn('state', ['queued', 'running', 'submitted'])->count() + ManagementRun::whereIn('server_id', $servers->pluck('id'))->whereIn('state', ['queued', 'running'])->count()],
-            'servers' => $servers->map(fn ($server) => [...$this->shape($server), 'observedAt' => $server->snapshot['observedAt'] ?? null,
-                'containerCount' => count($server->snapshot['containers'] ?? [])]),
+            'counts' => ['servers' => $servers->count(), ...$this->dockerTotals($serverRows),
+                'applications' => $apps->count(),
+                'stacks' => $apps->where('engine', 'coolify')->count(),
+                'jobs' => $jobs->count() + $managementRuns->count(),
+                'activeJobs' => (clone $jobs)->whereIn('state', ['queued', 'running', 'submitted'])->count() + $managementRuns->whereIn('state', ['queued', 'running'])->count()],
+            'servers' => $serverRows,
             'applications' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'serverId' => $app->server_id, 'slug' => $app->slug,
                 'project' => $app->project, 'port' => $app->port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch]),
             'jobs' => $jobs->latest()->limit(50)->get()->map(fn ($job) => ['id' => $job->id, 'serverId' => $job->server_id,
@@ -104,10 +118,32 @@ class PortalController extends Controller
         ]);
     }
 
+    public function dockerCounts(Request $request, InventoryCollection $inventory): JsonResponse
+    {
+        $interval = $inventory->settings()['intervalMinutes'];
+        $servers = ManagedServer::all()->filter(fn (ManagedServer $server) => $server->visibleTo($request->user()))
+            ->map(fn (ManagedServer $server) => ['id' => $server->id, 'containerCount' => $inventory->containerCount($server, $interval)])->values();
+
+        return response()->json(['counts' => $this->dockerTotals($servers), 'servers' => $servers])->header('Cache-Control', 'no-store');
+    }
+
+    /**
+     * @param Collection<int, array{containerCount: int|null, ...}> $servers
+     * @return array{containers: int|null, containerSourcesUnavailable: int}
+     */
+    private function dockerTotals(Collection $servers): array
+    {
+        $counts = $servers->pluck('containerCount')->filter(fn ($count) => $count !== null);
+
+        return ['containers' => $counts->isEmpty() ? null : $counts->sum(), 'containerSourcesUnavailable' => $servers->count() - $counts->count()];
+    }
+
     public function saveSettings(Request $request): JsonResponse
     {
         $this->admin($request);
+        abort_if($request->exists('publicUrl') && ! $request->user()->isSuperUser(), 403);
         $data = $request->validate(['name' => 'required|string|max:80', 'gitlabUrl' => 'nullable|string|max:300',
+            'publicUrl' => ['sometimes', 'nullable', 'string', 'max:255', 'url:https', 'regex:~\Ahttps://[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::(?:443|8444))?/?\z~'],
             'authMode' => 'required|in:local,authentik', 'oidc.issuer' => 'required|string|max:500', 'oidc.clientId' => 'nullable|string|max:200',
             'oidc.clientSecret' => 'nullable|string|max:2048', 'oidc.adminGroup' => 'required|string|max:100',
             'oidc.operatorGroup' => 'required|string|max:100', 'oidc.viewerGroup' => 'required|string|max:100',
@@ -131,6 +167,9 @@ class PortalController extends Controller
             $default = ($current['proxmox']['url'] ?? '') === $proxmox['url'] ? ($current['defaultTemplate'] ?? null) : null;
             if (($current['proxmox']['url'] ?? '') === $proxmox['url'] && ! empty($current['proxmox']['caFile'])) {
                 $proxmox['caFile'] = $current['proxmox']['caFile'];
+            }
+            if (array_key_exists('publicUrl', $data)) {
+                $current['publicUrl'] = rtrim($data['publicUrl'] ?? '', '/');
             }
             Setting::saveCurrent([...$current, 'name' => $data['name'], 'gitlabUrl' => $gitlabUrl,
                 'authMode' => $data['authMode'], 'oidc' => $oidc, 'proxmox' => $proxmox, 'defaultTemplate' => $default]);
@@ -176,6 +215,8 @@ class PortalController extends Controller
             'port' => 'required|integer|min:1|max:65535', 'sshUser' => ['required', 'string', 'regex:/^[a-z_][a-z0-9_-]{0,30}$/D'],
             'groups' => 'present|array|max:100', 'groups.*' => 'string|max:200', 'subjects' => 'present|array|max:100', 'subjects.*' => 'string|max:200']);
         $server = $id ? $this->server($request, $id) : new ManagedServer;
+        abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
+        abort_if($id && $server->isHub() && $data['host'] !== $server->host, 422, 'Wijzig het hostadres van de Olympra-hub niet.');
         $data['ssh_user'] = $data['sshUser'];
         unset($data['sshUser']);
         $server->fill($data)->save();
@@ -211,12 +252,19 @@ class PortalController extends Controller
         $jobs = Deployment::where('server_id', $id)->where(fn ($query) => $query->whereNull('application_id')->orWhereIn('application_id', $apps->pluck('id')))->latest()->limit(30)->get()->map(fn ($job) => ['id' => $job->id, 'created' => $job->created_at->toIso8601String(), 'state' => $job->state,
             'value' => ['action' => $job->action, 'sha' => $job->sha, 'error' => $job->result['error'] ?? null]]);
 
-        return response()->json(['server' => $this->shape($server), 'snapshot' => $server->snapshot, 'deploy' => $server->deployableBy($user), 'jobs' => $jobs, 'inventory' => app(InventoryCollection::class)->settings(),
+        $inventory = app(InventoryCollection::class);
+        $inventorySettings = $inventory->settings();
+        $snapshot = $inventory->publicSnapshot($server, $inventorySettings['intervalMinutes']);
+
+        return response()->json(['vmPaths' => app(VmLayout::class)->forServer($server), 'server' => $this->shape($server), 'snapshot' => $snapshot,
+            'containerCount' => $inventory->containerCount($server, $inventorySettings['intervalMinutes']), 'deploy' => $server->manageableBy($user), 'canDeployApps' => $server->deployableBy($user), 'retiring' => (bool) $server->retiring_at, 'jobs' => $jobs, 'inventory' => $inventorySettings,
             'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,
                 'ownerDeleted' => ! User::whereKey($app->user_id)->exists(),
-                'canConfigureHook' => User::whereKey($app->user_id)->exists() && $server->manageableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),
-                'canDeploy' => User::whereKey($app->user_id)->exists() && $server->manageableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),
-                'containerPort' => $app->container_port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch])]);
+                'canConfigureHook' => User::whereKey($app->user_id)->exists() && $server->deployableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),
+                'canDeploy' => User::whereKey($app->user_id)->exists() && $server->deployableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),
+                'containerPort' => $app->container_port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
+                ...($app->engine === 'coolify' ? ['status' => $app->provider_data['status'] ?? ($app->provider_uuid ? 'unknown' : 'not-deployed'),
+                    'statusObservedAt' => $app->provider_data['statusObservedAt'] ?? null] : [])])]);
     }
 
     private function queue(Request $request, ManagedServer $server, string $action, ?Application $app = null, ?string $sha = null): Deployment
@@ -235,7 +283,7 @@ class PortalController extends Controller
     {
         $data = $request->validate(['automatic' => 'sometimes|boolean']);
         $server = $this->server($request, $id);
-        abort_unless($server->deployableBy($request->user()), 403);
+        abort_unless($server->manageableBy($request->user()), 403);
         $result = app(InventoryCollection::class)->request($server, $request->user(), (bool) ($data['automatic'] ?? false));
 
         return response()->json($result, in_array($result['state'], ['queued', 'running'], true) ? 202 : 200);
@@ -284,6 +332,7 @@ class PortalController extends Controller
         abort_unless($server->deployableBy($request->user()), 403);
         GitLab::forUser($request->user())->commit($data['project'], 'HEAD');
         $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $request, $data): Application {
+            abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
             app(StackReservations::class)->assertFree($server->id, (int) $data['port']);
             abort_if(Application::where('server_id', $server->id)->where('slug', $data['slug'])->exists(), 409);
 

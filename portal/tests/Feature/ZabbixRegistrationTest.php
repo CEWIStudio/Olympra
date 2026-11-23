@@ -64,6 +64,7 @@ class ZabbixRegistrationTest extends TestCase
                 'proxy.get' => [['proxyid' => '30', version_compare($this->version, '7.0.0', '>=') ? 'name' : 'host' => 'Proxy']],
                 'host.get' => $this->lookup(),
                 'host.create' => $this->createHost($request['params']),
+                'host.delete' => ['hostids' => $request['params']],
                 default => throw new \RuntimeException('Unexpected API method')
             };
 
@@ -132,6 +133,20 @@ class ZabbixRegistrationTest extends TestCase
         Queue::assertNothingPushed();
         $this->postJson('/api/zabbix/settings', ['registration' => [...$this->apiData(true), 'token' => self::TOKEN]])->assertUnprocessable();
         $this->postJson('/api/zabbix/settings', ['registration' => [...$this->apiData(), 'url' => 'http://zabbix.example.test/api_jsonrpc.php', 'token' => self::TOKEN]])->assertUnprocessable();
+    }
+
+    public function test_retirement_finds_a_renamed_zabbix_host_by_its_saved_id(): void
+    {
+        $this->enable();
+        $service = app(ZabbixRegistration::class);
+        $row = $service->queue($this->server());
+        (new RegisterZabbixHost($row->id))->handle($service);
+        $row->refresh();
+        $this->assertSame('1001', $row->host_id);
+        $this->hosts[0]['host'] = 'renamed-host';
+        $service->removeOwnedHost($row);
+        Http::assertSent(fn ($request) => $request['method'] === 'host.get' && ($request['params']['hostids'] ?? null) === ['1001']);
+        Http::assertSent(fn ($request) => $request['method'] === 'host.delete' && $request['params'] === ['1001']);
     }
 
     public function test_connection_test_is_read_only_and_secrets_are_not_returned_or_reused_for_a_new_url(): void

@@ -25,7 +25,7 @@ class CoolifyClient
         return $id;
     }
 
-    public function request(string $method, string $path, array $data = []): mixed
+    public function request(string $method, string $path, array $data = [], bool $allowMissing = false): mixed
     {
         $settings = $this->settings();
         abort_unless($settings['enabled'] && $settings['token'], 422, 'Schakel de lokale Coolify-koppeling eerst in.');
@@ -38,6 +38,9 @@ class CoolifyClient
                 }])->send($method, $url.'/api/v1'.$path, $method === 'GET' ? ['query' => $data] : ['json' => $data]);
         } catch (ConnectionException) {
             abort(502, 'Coolify is niet bereikbaar. Controleer de lokale service. Wijzigingen worden niet automatisch herhaald.');
+        }
+        if ($allowMissing && $response->status() === 404) {
+            return null;
         }
         abort_unless($response->successful(), 502, 'Coolify-verzoek geweigerd. Controleer service, API-rechten en de taakstatus; er is geen automatische herhaling.');
         abort_if(strlen($response->body()) > 2097152, 502, 'Coolify-antwoord is te groot.');

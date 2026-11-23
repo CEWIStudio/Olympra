@@ -54,13 +54,13 @@ class InstallOlympra extends Command
             $this->line('Wachtwoord: '.$password);
         }
         Setting::saveCurrent(Setting::current());
-        $server = ManagedServer::firstOrCreate(['host' => 'host.docker.internal'], ['name' => 'Lokale deployomgeving — rootless Docker', 'port' => 22,
+        $server = ManagedServer::firstOrCreate(['host' => 'host.docker.internal'], ['name' => ManagedServer::HUB_NAME, 'port' => 22,
             'ssh_user' => 'olympra-apps', 'groups' => ['olympra-operators', 'olympra-viewers'], 'subjects' => []]);
         foreach ($server->groups ?? [] as $name) {
             LocalGroup::firstOrCreate(['name' => $name], ['description' => 'Standaard toegangsgroep']);
         }
-        if ($server->name === 'Lokale testserver — rootless Docker') {
-            $server->update(['name' => 'Lokale deployomgeving — rootless Docker']);
+        if ($server->name !== $server->normalizedName()) {
+            $server->update(['name' => $server->normalizedName()]);
         }
         if ($this->option('verify-target')) {
             $snapshot = app(Target::class)->run($server, ['action' => 'inventory']);
