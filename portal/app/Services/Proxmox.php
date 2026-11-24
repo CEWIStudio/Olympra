@@ -43,7 +43,9 @@ class Proxmox
         $client = $this->client();
         $url = rtrim($config['url'], '/').'/api2/json'.$path;
         try {
-            $response = $method === 'GET' ? $client->get($url, $data) : $client->send($method, $url, ['json' => (object) $data]);
+            $response = $client->send($method, $url, in_array($method, ['GET', 'DELETE'], true)
+                ? ['query' => $data]
+                : ['json' => (object) $data]);
         } catch (ConnectionException $error) {
             $this->connectionFailure($error);
         }

@@ -100,6 +100,7 @@ class OpenTofuTest extends TestCase
                 return Http::response(['data' => ['smbios1' => 'uuid='.$uuid]]);
             }
             if ($request->method() === 'DELETE' && str_ends_with($request->url(), '/qemu/101')) {
+                $this->assertSame('', $request->body());
                 return $rejected ? Http::response([], 403) : Http::response(['data' => 'UPID:pve1:test']);
             }
             if (str_contains($request->url(), '/tasks/') && str_ends_with($request->url(), '/status')) {
