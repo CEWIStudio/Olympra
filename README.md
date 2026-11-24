@@ -1,12 +1,17 @@
 # Olympra
 
-Olympra is een infrastructuurhub voor het uitrollen van virtuele machines, het beheren van Linux-servers en het deployen van applicaties vanuit GitLab. De webomgeving brengt Proxmox, OpenTofu, Ansible, Coolify en monitoring samen, met toegangsrechten per server en stack.
+Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit één hub rol je VM’s uit op Proxmox, beheer je Linux-servers en deploy je applicaties vanuit GitLab.
 
-De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
+- **Servers** · Richt VM’s in met OpenTofu en Ansible en beheer SSH- en sudo-toegang per server.
+- **Applicaties** · Rol GitLab-projecten en Docker-stacks uit via Coolify en volg hun status.
+- **Databases voor Test** · Laat gebruikers hun eigen PostgreSQL-databases aanmaken en beheren via pgAdmin.
+- **Monitoring** · Bekijk beschikbaarheid via Uptime Kuma en koppel desgewenst een bestaande Zabbix-server.
 
-**Huidige pakketversie: 0.22.53 · Status: ontwikkel- en testversie.**
+De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-Begin in een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests). In [VERIFICATION.md](VERIFICATION.md) staan de uitgevoerde controles en de open praktijktests.
+**Pakketversie 0.22.53 · Ontwikkel- en testversie**
+
+Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
 ## Inhoud
 
