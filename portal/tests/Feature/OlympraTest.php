@@ -84,10 +84,12 @@ class OlympraTest extends TestCase
 
     public function test_login_page_and_local_breakglass_with_filament(): void
     {
-        $this->get('/login')->assertOk()->assertSee('One place to oversee it all.');
+        $this->get('/login')->assertOk()->assertSee('Welkom bij Olympra');
         $this->getJson('/api/servers')->assertUnauthorized();
         $admin = $this->person('admin', 'admin');
-        Livewire::test(Login::class)->fillForm(['email' => $admin->email, 'password' => 'very-long-test-password'])->call('authenticate')->assertHasNoFormErrors();
+        $this->withSession(['url.intended' => 'https://192.168.40.202:8444/workspace']);
+        Livewire::test(Login::class)->fillForm(['email' => $admin->email, 'password' => 'very-long-test-password'])
+            ->call('authenticate')->assertHasNoFormErrors()->assertRedirect('/workspace');
         $this->assertAuthenticatedAs($admin);
         $this->get('/workspace')->assertOk()->assertSee('olympra-workspace');
     }

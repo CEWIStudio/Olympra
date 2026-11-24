@@ -39,15 +39,15 @@ CA=/etc/puppetlabs/puppet/ssl/certs/ca.pem
 [[ -r $CERT && -r $KEY && -r $CA ]] || { echo 'Foreman TLS-bestanden ontbreken; herstel Foreman voordat Olympra wordt gebouwd.' >&2; exit 1; }
 install -d -m 755 /opt/olympra /opt/olympra/portal /usr/local/libexec /etc/apt/keyrings
 install -d -m 700 /root/olympra-secrets
-apt-get install -y openssh-server python3 uidmap dbus-user-session slirp4netns fuse-overlayfs
+apt-get -o DPkg::Lock::Timeout=300 install -y openssh-server python3 uidmap dbus-user-session slirp4netns fuse-overlayfs
 systemctl enable --now ssh
 curl --fail --silent --show-error --location --proto '=https' "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/olympra-docker.asc
 chmod 644 /etc/apt/keyrings/olympra-docker.asc
 printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/olympra-docker.asc] https://download.docker.com/linux/%s %s stable\n' "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/olympra-docker.list
 apt-get update
-apt-get install -y docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin
+apt-get -o DPkg::Lock::Timeout=300 install -y docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin
 if [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]; then
-  apt-get install -y apparmor
+  apt-get -o DPkg::Lock::Timeout=300 install -y apparmor
   if [[ -r /sys/module/apparmor/parameters/enabled ]] && grep -q '^Y' /sys/module/apparmor/parameters/enabled; then
     [[ -r /etc/apparmor.d/rootlesskit ]] || { echo 'AppArmor-profiel voor rootlesskit ontbreekt; controleer het Ubuntu-apparmor-pakket.' >&2; exit 1; }
     apparmor_parser -r /etc/apparmor.d/rootlesskit
@@ -142,6 +142,10 @@ stage=$(mktemp -d /opt/olympra/.build-stage.XXXXXX)
 previous_containers=()
 portal_cutover=idle
 ingress_cutover=idle
+source "$SOURCE/ops/install-motd.sh"
+if ! install_olympra_motd < "$SOURCE/ops/olympra-motd.sh"; then
+  echo 'De Olympra-welkomsttekst kon niet volledig worden geïnstalleerd.' >&2
+fi
 ingress_configs=(sites-available/olympra.conf sites-available/olympra-kuma.conf sites-enabled/olympra.conf sites-enabled/olympra-kuma.conf conf-enabled/olympra.conf)
 recover_install() {
   local result=$?
@@ -187,6 +191,7 @@ install -m 600 "$stage/package/portal/compose.yaml" /opt/olympra/compose.yaml
 install -d -m 755 "$stage/package/portal/resources/provisioning"
 mv "$stage/package/ansible" "$stage/package/portal/resources/ansible"
 install -m 644 "$SOURCE/ops/target.py" "$stage/package/portal/resources/provisioning/target.py"
+install -m 644 "$SOURCE/ops/install-motd.sh" "$SOURCE/ops/olympra-motd.sh" "$stage/package/portal/resources/provisioning/"
 mv /opt/olympra/portal "$stage/previous-portal"
 mv "$stage/package/portal" /opt/olympra/portal
 cd /opt/olympra

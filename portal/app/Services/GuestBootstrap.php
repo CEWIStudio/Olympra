@@ -40,9 +40,20 @@ class GuestBootstrap
         abort_unless(is_file($path) && is_file(resource_path('provisioning/guest.sh')), 500, 'Provisioningbestanden ontbreken in het pakket.');
         $script = "OLYMPRA_CONFIG='".base64_encode($config)."'\nOLYMPRA_TARGET='".base64_encode(file_get_contents($path))."'\n";
         $script .= file_get_contents(resource_path('provisioning/guest.sh'))."\n".$this->automationScript();
+        $script .= "\n".$this->motdScript();
         abort_if(strlen($script) > 65536, 422, 'Gastconfiguratie te groot voor QEMU Guest Agent.');
 
         return $script;
+    }
+
+    private function motdScript(): string
+    {
+        $directory = is_file(resource_path('provisioning/install-motd.sh')) ? resource_path('provisioning') : base_path('../ops');
+        abort_unless(is_file($directory.'/install-motd.sh') && is_file($directory.'/olympra-motd.sh'),
+            503, 'De Olympra-welkomsttekst ontbreekt in het pakket.');
+
+        return file_get_contents($directory.'/install-motd.sh')."\ninstall_olympra_motd <<'OLYMPRA_MOTD'\n"
+            .rtrim(file_get_contents($directory.'/olympra-motd.sh'), "\r\n")."\nOLYMPRA_MOTD\n";
     }
 
     public function trustHost(string $address, string $key): void

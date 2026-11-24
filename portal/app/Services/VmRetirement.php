@@ -11,6 +11,7 @@ use App\Models\ManagedServer;
 use App\Models\ManagementRun;
 use App\Models\Setting;
 use App\Models\StackMove;
+use App\Models\TestDatabaseAccess;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Models\ZabbixHostRegistration;
@@ -43,6 +44,8 @@ class VmRetirement
             'pending' => isset($retirement['task']), 'uncertain' => ($retirement['phase'] ?? '') === 'submitting',
             'blockers' => $this->blockers($server, $provision),
             'kuma' => (bool) $server->kuma_monitor_id,
+            'coolify' => $this->canUnlinkCoolify($server),
+            'database' => $server->database_host,
             'zabbix' => ZabbixHostRegistration::where('server_id', $server->id)->exists()];
     }
 
@@ -50,6 +53,7 @@ class VmRetirement
     {
         $lock = Cache::lock('server:'.$server->id, 180);
         abort_unless($lock->get(), 409, 'Er loopt al een taak voor deze server.');
+        $step = 'VM en koppelingen controleren';
         try {
             $server->refresh();
             $provision->refresh();
@@ -90,6 +94,12 @@ class VmRetirement
                 abort_if(($retirement['phase'] ?? '') === 'submitting', 409, 'Een eerder verwijderverzoek is niet bevestigd. Controleer de VM en taken in Proxmox.');
                 abort_unless(($guest['status'] ?? '') === 'stopped', 409, 'Schakel de VM eerst uit in Proxmox.');
                 app(OpenTofuRunner::class)->assertOwnership($provision);
+                if ($this->canUnlinkCoolify($server)) {
+                    $this->reserve($server, $provision, $actor, ['phase' => 'preparing']);
+                    $step = 'Coolify-koppeling controleren';
+                    app(CoolifyIntegration::class)->unlink($server, checkOnly: true);
+                }
+                $step = 'Verwijderverzoek naar Proxmox sturen';
                 $this->reserve($server, $provision, $actor, ['phase' => 'submitting']);
                 $base = '/nodes/'.rawurlencode($provision->plan['node']).'/qemu/'.$provision->vmid;
                 try {
@@ -110,17 +120,32 @@ class VmRetirement
                 $this->reserve($server, $provision, $actor, ['phase' => 'cleanup']);
             }
 
+            if ($this->canUnlinkCoolify($server)) {
+                $step = 'Coolify ontkoppelen';
+                app(CoolifyIntegration::class)->unlink($server, removeGuestSshKey: false);
+            }
+            $step = 'Kuma-monitor opruimen';
             $monitorId = $this->removeKumaMonitor($server);
+            $step = 'Zabbix-registratie opruimen';
             $zabbix = ZabbixHostRegistration::where('server_id', $server->id)->first();
             if ($zabbix) {
                 app(ZabbixRegistration::class)->removeOwnedHost($zabbix);
             }
+            $step = 'Olympra-registratie opruimen';
             DB::transaction(function () use ($server, $provision, $actor, $monitorId, $zabbix): void {
                 if ($monitorId) {
                     KumaMonitor::whereKey($monitorId)->where('server_id', $server->id)->delete();
                 }
                 KumaMonitor::where('server_id', $server->id)->update(['server_id' => null]);
                 $zabbix?->delete();
+                if ($server->database_host) {
+                    TestDatabaseAccess::where('host_id', $server->id)->delete();
+                    $configuration = Setting::query()->lockForUpdate()->find(1)?->value ?? [];
+                    if (($configuration['databaseHostSetup']['hostId'] ?? null) === $server->id) {
+                        unset($configuration['databaseHostSetup']);
+                        Setting::saveCurrent($configuration);
+                    }
+                }
                 $provision->update(['state' => 'retired', 'stage' => 'retired',
                     'result' => [...($provision->result ?? []), 'retirement' => [...($provision->result['retirement'] ?? []), 'phase' => 'complete']]]);
                 $server->delete();
@@ -128,6 +153,14 @@ class VmRetirement
             });
 
             return ['state' => 'complete'];
+        } catch (HttpExceptionInterface $error) {
+            if ($error->getMessage() !== '') {
+                throw $error;
+            }
+            abort($error->getStatusCode(), $step.' mislukt (HTTP '.$error->getStatusCode().').');
+        } catch (\Throwable $error) {
+            report($error);
+            abort(500, $step.' mislukt. Controleer het portal-log voor VMID '.$provision->vmid.'.');
         } finally {
             $lock->release();
         }
@@ -157,7 +190,7 @@ class VmRetirement
 
     private function reserve(ManagedServer $server, VmProvision $provision, User $actor, array $retirement): void
     {
-        Cache::lock('stack-reservation', 10)->block(2, fn () => DB::transaction(function () use ($server, $provision, $actor, $retirement): void {
+        $reserve = fn () => Cache::lock('stack-reservation', 10)->block(2, fn () => DB::transaction(function () use ($server, $provision, $actor, $retirement): void {
             $server = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
             $blockers = $this->blockers($server, $provision);
             abort_if($blockers, 409, implode(' ', $blockers));
@@ -165,6 +198,11 @@ class VmRetirement
             $provision->update(['result' => [...($provision->result ?? []), 'retirement' => $retirement]]);
             AuditEvent::record($actor->subject, 'vm.retirement.requested', $server->id);
         }));
+        if ($server->database_host) {
+            Cache::lock('test-database-setup', 120)->block(5, $reserve);
+        } else {
+            $reserve();
+        }
     }
 
     private function api(VmProvision $provision): Proxmox
@@ -193,9 +231,9 @@ class VmRetirement
             $messages[] = 'Ruim gekoppelde applicaties op of verhuis ze eerst. Rond openstaande stackverhuizingen af.';
         }
         $coolify = $server->coolify ?? [];
-        if (! empty($coolify['uuid']) || ! empty($coolify['project']) || ! empty($coolify['key']) || str_starts_with($coolify['stage'] ?? '', 'creating_')
-            || in_array($coolify['state'] ?? '', ['queued', 'running', 'ready'], true)) {
-            $messages[] = 'De VM heeft een Coolify-koppeling of een onzekere koppelpoging. Ruim die eerst op.';
+        if (! $this->canUnlinkCoolify($server) && (! empty($coolify['uuid']) || ! empty($coolify['project']) || ! empty($coolify['key']) || str_starts_with($coolify['stage'] ?? '', 'creating_')
+            || in_array($coolify['state'] ?? '', ['queued', 'running', 'ready', 'unlinking'], true))) {
+            $messages[] = 'De Coolify-koppeling is onvolledig of wordt gewijzigd. Controleer de koppeling eerst.';
         }
         if (Deployment::where('server_id', $server->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
             || ManagementRun::where('server_id', $server->id)->whereIn('state', ['queued', 'running'])->exists()
@@ -207,6 +245,14 @@ class VmRetirement
         }
 
         return $messages;
+    }
+
+    private function canUnlinkCoolify(ManagedServer $server): bool
+    {
+        $coolify = $server->coolify ?? [];
+
+        return in_array($coolify['state'] ?? '', ['ready', 'unlinking'], true)
+            && ! empty($coolify['uuid']) && ! empty($coolify['project']) && ! empty($coolify['key']);
     }
 
     private function removeKumaMonitor(ManagedServer $server): ?int

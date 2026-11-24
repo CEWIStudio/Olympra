@@ -116,7 +116,7 @@ class CoolifyIntegration
         abort_unless(($remote['settings']['is_reachable'] ?? false) === true && ($remote['settings']['is_usable'] ?? false) === true && empty($remote['settings']['force_disabled']), 409, 'Coolify heeft deze VM niet als bereikbaar en bruikbaar bevestigd.');
     }
 
-    public function unlink(ManagedServer $server): void
+    public function unlink(ManagedServer $server, bool $removeGuestSshKey = true, bool $checkOnly = false): void
     {
         $data = $server->coolify;
         $this->client->assertOrigin($data);
@@ -140,14 +140,19 @@ class CoolifyIntegration
         abort_if($remoteKey !== null && (($remoteKey['uuid'] ?? '') !== $key || ($remoteKey['name'] ?? '') !== 'Olympra VM '.$server->id),
             409, 'De Coolify-sleutel komt niet overeen met de Olympra-koppeling.');
 
+        if ($checkOnly) {
+            return;
+        }
+
         if ($remoteProject !== null) {
-            $this->client->request('DELETE', $projectPath);
+            $this->client->request('DELETE', $projectPath, allowMissing: true);
         }
         if ($remote !== null) {
-            $this->client->request('DELETE', $serverPath.'?force=false&delete_from_provider=false&remove_ssh_key=true');
+            $this->client->request('DELETE', $serverPath.'?force=false&delete_from_provider=false&remove_ssh_key='
+                .($removeGuestSshKey ? 'true' : 'false'), allowMissing: true);
         }
         if ($remoteKey !== null) {
-            $this->client->request('DELETE', $keyPath);
+            $this->client->request('DELETE', $keyPath, allowMissing: true);
         }
         foreach ([$serverPath, $projectPath, $keyPath] as $path) {
             abort_unless($this->client->request('GET', $path, allowMissing: true) === null, 409, 'Coolify heeft het ontkoppelen nog niet bevestigd.');

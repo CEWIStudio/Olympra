@@ -8,6 +8,7 @@ use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
+use App\Models\VmProvision;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -19,6 +20,37 @@ class WorkspaceOverviewTest extends TestCase
     {
         $this->getJson('/api/overview')->assertUnauthorized();
         $this->getJson('/api/overview/docker-counts')->assertUnauthorized();
+    }
+
+    public function test_active_tasks_include_vm_provisions_only_for_superusers(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $operator = User::factory()->create(['role' => 'operator']);
+        foreach ([105 => ['running', 'ansible'], 106 => ['queued', 'queued'], 107 => ['succeeded', 'done'], 108 => ['failed', 'ansible']] as $vmid => [$state, $stage]) {
+            VmProvision::create(['user_id' => $admin->id, 'cluster_key' => hash('sha256', 'test-cluster'),
+                'vmid' => $vmid, 'plan' => ['name' => 'test-vm-'.$vmid], 'state' => $state, 'stage' => $stage]);
+        }
+
+        $this->withoutMiddleware(RefreshIdentity::class)->actingAs($admin)
+            ->getJson('/api/overview')->assertOk()->assertJsonPath('counts.activeJobs', 2);
+        $this->getJson('/api/overview?active=1')->assertOk()->assertJsonCount(2, 'provisions')
+            ->assertJsonFragment(['vmid' => 105, 'stage' => 'ansible']);
+        $this->actingAs($operator)->getJson('/api/overview')->assertOk()->assertJsonPath('counts.activeJobs', 0);
+        $this->getJson('/api/overview?active=1')->assertOk()->assertJsonCount(0, 'provisions');
+    }
+
+    public function test_test_database_hosts_are_only_visible_to_superusers_and_cannot_host_stacks(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $operator = User::factory()->create(['role' => 'operator', 'groups' => ['test-team']]);
+        $server = ManagedServer::create(['name' => 'Database Test', 'host' => '192.0.2.50', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'database_host' => true, 'groups' => ['test-team'], 'subjects' => [$operator->subject],
+            'coolify' => ['state' => 'ready', 'selfService' => true]]);
+
+        $this->assertTrue($server->manageableBy($admin));
+        $this->assertFalse($server->visibleTo($operator));
+        $this->assertFalse($server->deployableBy($admin));
+        $this->assertFalse($server->acceptsStacksFrom($admin));
     }
 
     public function test_overview_and_detail_agree_about_fresh_and_stale_hub_docker_without_leaking_extra_fields(): void

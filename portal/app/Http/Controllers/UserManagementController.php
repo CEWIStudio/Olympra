@@ -13,6 +13,7 @@ use App\Models\LocalGroup;
 use App\Models\ManagedServer;
 use App\Models\ManagementRun;
 use App\Models\Setting;
+use App\Models\TestDatabaseAccess;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\AutomaticSshAccess;
@@ -51,6 +52,8 @@ class UserManagementController extends Controller
         Cache::lock('ssh-download:'.$id, 30)->block(5, function () use ($request, $id, $keys): void {
             DB::transaction(function () use ($request, $id, $keys): void {
                 $user = User::whereKey($id)->lockForUpdate()->firstOrFail();
+                abort_if(TestDatabaseAccess::whereKey($id)->where('quota', '>', 0)->exists(),
+                    409, 'Trek eerst de persoonlijke databasetoegang in via Instellingen → Databases.');
                 abort_if($user->subject === 'local:breakglass', 422, 'De noodbeheerder kan niet worden verwijderd.');
                 if ($user->ssh_download_id) {
                     $path = $keys->path($user->ssh_download_id);
@@ -113,6 +116,11 @@ class UserManagementController extends Controller
         $created = ! $user->exists;
         abort_if($created && ! empty($data['generateSsh']) && ! $data['localLogin'], 422, 'Lokale toegang is nodig voor de eenmalige sleuteldownload.');
         $user = DB::transaction(function () use ($user, $data, $email, $created): User {
+            if (! $created && ! $data['active']) {
+                $user = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                abort_if(TestDatabaseAccess::whereKey($user->id)->where('quota', '>', 0)->exists(),
+                    409, 'Trek eerst de persoonlijke databasetoegang in via Instellingen → Databases.');
+            }
             $user->fill(['name' => $data['name'], 'email' => $email, 'role' => $data['role'], 'is_active' => $data['active'], 'local_login_enabled' => $data['localLogin'], 'managed_locally' => true, 'groups' => array_values($data['groups'])]);
             if ($created) {
                 $user->subject = 'local:'.Str::uuid();

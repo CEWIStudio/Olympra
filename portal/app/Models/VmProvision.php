@@ -15,4 +15,14 @@ class VmProvision extends Model
     {
         return ['plan' => 'encrypted:array', 'result' => 'array', 'vmid' => 'integer'];
     }
+
+    public function environment(): ?string
+    {
+        return ($this->plan['profile'] ?? null) === 'database-test' ? 'test' : ($this->plan['environment'] ?? null);
+    }
+
+    public function isTestDatabaseHost(): bool
+    {
+        return $this->environment() === 'test' && in_array($this->plan['profile'] ?? null, ['database', 'database-test'], true);
+    }
 }

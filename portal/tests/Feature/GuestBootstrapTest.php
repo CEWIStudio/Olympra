@@ -37,6 +37,8 @@ class GuestBootstrapTest extends TestCase
         $this->assertSame('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE bootstrap', $data['publicKey']);
         $this->assertLessThanOrEqual(65536, strlen($script));
         $this->assertStringNotContainsString('PRIVATE KEY', $script);
+        $this->assertStringContainsString("install_olympra_motd <<'OLYMPRA_MOTD'", $script);
+        $this->assertStringContainsString('Olympra Infrastructuurhub', $script);
     }
 
     public function test_guest_layout_is_explicit_and_legacy_payloads_do_not_move_existing_paths(): void

@@ -18,9 +18,15 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class ProvisionController extends Controller
 {
+    private const DATABASE_RESOURCES = [
+        'minimum' => ['cores' => 2, 'memory' => 4096, 'diskGiB' => 30],
+        'defaults' => ['cores' => 2, 'memory' => 4096, 'diskGiB' => 40],
+    ];
+
     private function admin(Request $request): void
     {
         abort_unless($request->user()->role === 'admin', 403);
@@ -57,7 +63,7 @@ class ProvisionController extends Controller
         $row = VmProvision::findOrFail($id);
         abort_unless($row->cluster_key === hash('sha256', $settings['url'] ?? ''), 409, 'Proxmox-koppeling gewijzigd.');
         abort_unless(in_array($row->state, ['failed', 'interrupted'], true) && ! $row->server_id && ($row->plan['kind'] ?? 'vm') === 'vm', 409, 'Alleen een mislukte, ongekoppelde VM-uitrol kan worden hersteld.');
-        abort_unless(in_array($row->stage, ['starting', 'waiting_agent', 'bootstrapping', 'registering', 'ansible', 'recovering'], true), 409, 'Deze uitrol is te vroeg gestopt voor beheersherstel.');
+        abort_unless(in_array($row->stage, ['starting', 'waiting_agent', 'bootstrapping', 'database_setup', 'registering', 'ansible', 'recovering'], true), 409, 'Deze uitrol is te vroeg gestopt voor beheersherstel.');
         abort_if(! empty($row->plan['sshUsers']), 422, 'Deze oude uitrol bevat handmatige SSH-accounts. Herstel die eerst afzonderlijk; automatische herhaling kan bestaande accounts overschrijven.');
         [, , $identity] = app(ProvisionRecovery::class)->inspect(new Proxmox($settings), $row);
         $plan = $row->plan;
@@ -89,6 +95,17 @@ class ProvisionController extends Controller
         return response()->json($api->nodeOptions($data['node']));
     }
 
+    public function pools(Request $request): JsonResponse
+    {
+        $this->admin($request);
+        $api = new Proxmox(Setting::current()['proxmox'] ?? []);
+        $pools = $api->request('GET', '/pools');
+        abort_unless(is_array($pools), 502, 'Proxmox gaf geen geldige poollijst terug.');
+
+        return response()->json(collect($pools)->pluck('poolid')->filter(fn ($id) => is_string($id)
+            && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/D', $id))->unique()->sort()->values());
+    }
+
     public function catalog(Request $request): JsonResponse
     {
         $this->admin($request);
@@ -107,7 +124,7 @@ class ProvisionController extends Controller
             $nextId++;
         }
 
-        return response()->json(['nextId' => $nextId, 'templates' => $templates,
+        return response()->json(['nextId' => $nextId, 'templates' => $templates, 'databaseResources' => self::DATABASE_RESOURCES,
             'defaultTemplate' => $default ? ['vmid' => (int) $default['vmid'], 'node' => $default['node']] : null,
             'defaultTemplateWarning' => $saved && ! $default ? 'Het standaardtemplate is niet meer zichtbaar op de opgeslagen node. Kies en bewaar opnieuw een template.' : null,
             'nodes' => array_values(array_filter($resources, fn ($row) => ($row['type'] ?? '') === 'node')),
@@ -148,6 +165,7 @@ class ProvisionController extends Controller
 
         return response()->json(VmProvision::latest()->limit(30)->get()->map(fn ($row) => ['id' => $row->id, 'vmid' => $row->vmid,
             'name' => $row->plan['name'], 'displayName' => $row->plan['displayName'] ?? $row->plan['name'],
+            'environment' => $row->environment(),
             'kind' => $row->plan['kind'] ?? 'vm', 'state' => $row->state, 'stage' => $row->stage, 'serverId' => $row->server_id,
             'result' => $row->result, 'created' => $row->created_at->toIso8601String()]));
     }
@@ -157,12 +175,14 @@ class ProvisionController extends Controller
         $this->admin($request);
         $data = $request->validate(['name' => ['required', 'string', 'regex:/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/D'],
             'displayName' => ['nullable', 'string', 'max:80', 'not_regex:/[\p{C}\p{Zl}\p{Zp}]/u'],
+            'profile' => 'sometimes|required|in:general,database,database-test',
+            'environment' => 'nullable|required_if:profile,database|in:test,acceptatie,productie',
             'vmid' => 'required|integer|min:100|max:999999999', 'template' => 'required|integer|min:100',
             'node' => ['required', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/D'],
             'storage' => ['required', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/D'],
             'pool' => ['nullable', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/D'],
             'bridge' => ['required', 'regex:/^[a-zA-Z][a-zA-Z0-9_.-]{0,30}$/D'], 'vlan' => 'nullable|integer|min:1|max:4094',
-            'cores' => 'required|integer|min:1|max:32', 'memory' => 'required|integer|min:1024|max:131072', 'diskGiB' => 'nullable|integer|min:8|max:2048',
+            'cores' => 'required|integer|min:1|max:32', 'memory' => 'required|integer|min:1024|max:20480|multiple_of:1024', 'diskGiB' => 'nullable|integer|min:8|max:2048',
             'ipv4' => 'nullable|string|max:32', 'gateway' => 'nullable|ipv4',
             'groups' => 'present|array|max:100', 'groups.*' => 'string|max:200', 'subjects' => 'present|array|max:100', 'subjects.*' => 'string|max:200',
             'applySoftware' => 'sometimes|boolean', 'sshAccounts' => 'sometimes|array|max:10', 'sshAccounts.*.userId' => 'required|integer|distinct|exists:users,id', 'sshAccounts.*.sudo' => 'required|boolean',
@@ -179,6 +199,29 @@ class ProvisionController extends Controller
         abort_if(collect($data['sshUsers'])->contains(fn ($account) => str_starts_with($account['name'], 'opuser')), 422, 'Het voorvoegsel opuser is gereserveerd voor Olympra-accounts.');
         abort_if(! empty($data['sshUsers']) || ! empty($data['sshAccounts']), 422, 'SSH en sudo volgen automatisch de hubrol en servertoewijzing.');
         $assigned = $request->validate(['assignedUsers' => 'sometimes|array|max:500', 'assignedUsers.*' => 'required|integer|distinct|exists:users,id']);
+        if (($data['profile'] ?? '') === 'database-test') {
+            abort_if(isset($data['environment']) && $data['environment'] !== 'test', 422, 'Kies het profiel Databasehost voor een andere omgeving.');
+            $data['profile'] = 'database';
+            $data['environment'] = 'test';
+        }
+        if (($data['profile'] ?? '') === 'database') {
+            $minimum = self::DATABASE_RESOURCES['minimum'];
+            $errors = [];
+            if ($data['cores'] < $minimum['cores']) {
+                $errors['cores'] = 'Een databasehost heeft minimaal '.$minimum['cores'].' vCPU nodig.';
+            }
+            if ($data['memory'] < $minimum['memory']) {
+                $errors['memory'] = 'Een databasehost heeft minimaal '.($minimum['memory'] / 1024).' GB RAM nodig.';
+            }
+            if (($data['diskGiB'] ?? 0) < $minimum['diskGiB']) {
+                $errors['diskGiB'] = 'Een databasehost heeft minimaal '.$minimum['diskGiB'].' GiB schijfruimte nodig.';
+            }
+            if ($errors) {
+                throw ValidationException::withMessages($errors);
+            }
+        }
+        abort_if(($data['profile'] ?? '') === 'database' && ($data['groups'] || $data['subjects'] || ! empty($assigned['assignedUsers'])),
+            422, 'Databasehosts worden door superusers beheerd. Databasetoegang wordt afzonderlijk ingesteld.');
         $data['subjects'] = array_values(array_unique([...$data['subjects'], ...User::whereIn('id', $assigned['assignedUsers'] ?? [])->pluck('subject')->all()]));
         $data['sshPolicy'] = true;
         $managed = [];

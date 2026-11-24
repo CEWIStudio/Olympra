@@ -42,6 +42,8 @@ class CoolifyClient
         if ($allowMissing && $response->status() === 404) {
             return null;
         }
+        abort_if($method === 'DELETE' && $response->forbidden(), 403,
+            'Coolify weigert het verwijderen. Controleer het delete-recht van het Olympra-servicetoken.');
         abort_unless($response->successful(), 502, 'Coolify-verzoek geweigerd. Controleer service, API-rechten en de taakstatus; er is geen automatische herhaling.');
         abort_if(strlen($response->body()) > 2097152, 502, 'Coolify-antwoord is te groot.');
 

@@ -18,7 +18,7 @@ let currentServerTab = 'overview';
 const pageInfo = {
   dashboard: ['Overzicht', 'Werkruimte', 'grid'], servers: ['Servers', 'Infrastructuur', 'server'],
   provision: ['VM uitrollen', 'Infrastructuur', 'plus', true], templates: ['Templates', 'Infrastructuur', 'layers', true],
-  applications: ['Applicaties', 'Applicaties', 'box'], deployments: ['Taken & deployments', 'Applicaties', 'activity'], gitlab: ['Mijn GitLab', 'Applicaties', 'git'],
+  applications: ['Applicaties', 'Applicaties', 'box'], deployments: ['Taken & deployments', 'Applicaties', 'activity'], 'active-tasks': ['Actieve taken', 'Applicaties', 'activity'], gitlab: ['Mijn GitLab', 'Applicaties', 'git'],
   'settings/inventory': ['Inventarisatie','Beheer','server',true],
   stacks: ['Stacks','Applicaties','layers'],
   'settings/routing': ['Domeinroutering','Beheer','layers',true],
@@ -26,7 +26,7 @@ const pageInfo = {
   'settings/system': ['Systeem en paden','Beheer','settings',true],
   'settings/zabbix': ['Zabbix','Beheer','activity',true],
   'settings/ansible': ['Ansible','Beheer','activity',true], 'settings/monitoring': ['Uptime Kuma','Beheer','activity',true],
-  'settings/general': ['Algemeen', 'Beheer', 'settings', true], 'settings/branding': ['Branding', 'Beheer', 'settings', true], 'settings/email': ['E-mail', 'Beheer', 'settings', true], settings: ['Instellingen', 'Beheer', 'settings', true], 'settings/proxmox': ['Proxmox', 'Koppelingen', 'server', true],
+  'settings/general': ['Algemeen', 'Beheer', 'settings', true], 'settings/branding': ['Branding', 'Beheer', 'settings', true], 'settings/email': ['E-mail', 'Beheer', 'settings', true], 'settings/databases': ['Databases', 'Beheer', 'settings', true], settings: ['Instellingen', 'Beheer', 'settings', true], 'settings/proxmox': ['Proxmox', 'Koppelingen', 'server', true],
   'settings/authentik': ['Authentik', 'Koppelingen', 'shield', true], 'settings/gitlab': ['GitLab-server', 'Koppelingen', 'git', true],
   users: ['Gebruikers','Beheer','user',true], groups: ['Groepen','Beheer','shield',true], audit: ['Auditlog', 'Beheer', 'list', true], account: ['Mijn account', 'Account', 'user'],
 };
@@ -71,9 +71,12 @@ async function api(path, method = 'GET', data) {
     }
     throw new DOMException('Sessie verlopen; opnieuw aanmelden','AbortError');
   }
-  const value = await response.json();
+  const value = await response.json().catch(error => {
+    if (response.ok) throw error;
+    return {};
+  });
   if (method === 'GET' && token !== renderToken) throw new DOMException('Pagina gewijzigd', 'AbortError');
-  if (!response.ok) throw new Error(value.error || value.message || 'Actie mislukt.');
+  if (!response.ok) throw new Error(value?.error || value?.message || `Actie mislukt (HTTP ${response.status}).`);
   return value;
 }
 function field(form, label, value = '', type = 'text') { const element = node(type === 'textarea' ? 'textarea' : 'input'); element.id = 'olympra-field-' + (++fieldCounter); if(type !== 'textarea') element.type = type; element.value = value; element.autocomplete = type === 'password' ? 'off' : 'on'; const caption = node('label', label); caption.htmlFor = element.id; form.append(type === 'checkbox' ? append(node('div', undefined, 'field check'), element, caption) : append(node('div', undefined, 'field'), caption, element)); return element; }
@@ -117,7 +120,7 @@ async function renderRoute() {
     if (route.startsWith('server/')) { await serverPage(decodeURIComponent(route.slice(7))); return; }
     const info = pageInfo[route];
     if (!info || (info[3] && me.actor.role !== 'admin')) { await dashboard(); return; }
-    const views = { dashboard, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
+    const views = { dashboard, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, 'active-tasks': activeTasksPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
     if(route==='settings/routing')await routingSettingsPage(); else if(route==='settings/coolify')await coolifySettingsPage(); else if(route==='settings/system')await systemPathsPage(); else if(route==='settings/zabbix')await zabbixSettingsPage(); else if(route==='settings/inventory')await inventorySettingsPage(); else if (route === 'settings/ansible') await ansibleSettingsPage(); else if (route === 'settings/monitoring') await monitoringPage(); else if (route === 'settings/branding') await brandingPage(); else if (route.startsWith('settings/')) await settings(route.split('/')[1]); else await views[route]();
   } catch (error) { if (error.name !== 'AbortError') { clear('Pagina niet beschikbaar', error.message, route); root.append(button('Opnieuw proberen', renderRoute)); } }
 }
@@ -166,12 +169,13 @@ async function dashboard() {
   const copy = append(node('div', undefined, 'hero-copy'), node('div', 'ONE PLACE TO OVERSEE IT ALL.', 'eyebrow'), node('h2', 'Jouw infrastructuur. Eén helder overzicht.'), node('p', 'Van de eerste VM tot je volgende deployment. Beheer je servers, toegang en applicaties vanuit één werkruimte.'), button('Mijn servers bekijken', servers, 'primary'));
   if (me.actor.role === 'admin') copy.append(button('VM uitrollen', provisionPage)); hero.append(copy); root.append(hero);
   const stats = node('div', undefined, 'stats-grid dashboard-stats');
-  for (const [label, value, symbol, detail] of [
+  for (const [label, value, symbol, detail, page] of [
     ['Beheerde servers', data.counts.servers, 'server', 'Geregistreerd voor SSH-beheer'],
     ['Stacks', data.counts.stacks, 'layers', 'Beheerd via Coolify'],
-    ['Actieve taken', data.counts.activeJobs, 'activity', 'In de wachtrij of in uitvoering'],
+    ['Actieve taken', data.counts.activeJobs, 'activity', 'Actieve taken bekijken →', 'active-tasks'],
   ]) {
-    stats.append(append(node('div', undefined, 'stat-card'), node('span', label, 'stat-label'), node('strong', value, 'stat-value'), icon(symbol), node('small', detail)));
+    const card = page ? routeLink(page, '', 'stat-card active-tasks-tile') : node('div', undefined, 'stat-card');
+    stats.append(append(card, node('span', label, 'stat-label'), node('strong', value, 'stat-value'), icon(symbol), node('small', detail)));
   }
   root.append(stats);
   const monitoring=panel('Beschikbaarheid');monitoring.classList.add('monitoring-panel');root.append(monitoring);loadKumaDashboard(monitoring);
@@ -293,8 +297,12 @@ async function loadProxmoxInventory(container, compact=false) {
     }
     container.replaceChildren(header);
     if(!data.configured) { container.append(node('p','Koppel Proxmox om bestaande VM’s en hun status te bekijken.'),routeLink('settings/proxmox','Proxmox instellen →','text-link')); return; }
-    const summary=node('div',undefined,'proxmox-summary');
-    for(const [value,label] of [[data.counts.vms,'VM’s'],[data.counts.containers,'LXC-containers'],[data.counts.running,'Draaiend'],[data.nodes.length,'Nodes']]) summary.append(append(node('div'),node('strong',value),node('small',label)));
+    const summary = node('div', undefined, compact ? 'monitoring-counts' : 'proxmox-summary');
+    for (const [value, label, tone] of [[data.nodes.length, 'Nodes', ''], [data.counts.vms, 'VM’s', ''],
+      [data.counts.containers, 'LXC-containers', ''], [data.counts.running, 'Draaiend', 'up']]) {
+      summary.append(append(node('div', undefined, compact ? ['monitoring-count', tone].filter(Boolean).join(' ') : undefined),
+        node('strong', value), node(compact ? 'span' : 'small', label)));
+    }
     const observedAt = new Date(data.observedAt);
     const timestamp = node('p', compact ? `Bijgewerkt om ${observedAt.toLocaleTimeString('nl-NL')}` : `Live opgehaald: ${observedAt.toLocaleString('nl-NL')}. Templates staan bij Templates.`, 'muted');
     if (compact) timestamp.title = observedAt.toLocaleString('nl-NL');
@@ -356,7 +364,21 @@ async function serverPage(id, tab = null) {
     ? routeLink('stacks', 'Stacks op deploymenthosts →', 'button')
     : button('Stacks op deze server ('+stacks.length+')', () => selectTab('coolify'));
   stackShortcut.dataset.stacksShortcut = '';
-  overview.querySelector('.server-health-card').append(stackShortcut);
+  const health = overview.querySelector('.server-health-card');
+  if (data.server.databaseHost) {
+    health.append(node('p', 'Databasehost' + (data.server.environment ? ' · ' + vmEnvironmentLabels[data.server.environment] : ''), 'tag'),
+      node('p', 'pgAdmin is bereikbaar via een SSH-tunnel vanaf poort 5050 op deze VM.', 'muted'));
+    if (data.server.environment === 'test' && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[\d.]+$/.test(data.server.host)) {
+      const pgadmin = node('a', 'pgAdmin openen via LAN ↗', 'button');
+      pgadmin.href = `http://${data.server.host}:5050/`;
+      pgadmin.target = '_blank';
+      pgadmin.rel = 'noopener noreferrer';
+      health.append(pgadmin);
+    }
+  } else {
+    health.append(stackShortcut);
+    if (data.server.environment) health.append(node('p', vmEnvironmentLabels[data.server.environment], 'tag'));
+  }
   const docker = panel('Docker-containers');
   docker.classList.add('server-tab-panel'); docker.dataset.panel = 'containers';
   renderServerDocker(docker, data);
@@ -412,7 +434,8 @@ async function serverPage(id, tab = null) {
   renderSoftware(data.snapshot);
   root.append(software);
   if (me.actor.role === 'admin') { const details = serverForm(data.server); details.classList.add('server-tab-panel'); details.dataset.panel = 'access'; root.append(details); }
-  if (data.deploy && !data.server.isHub) { root.querySelectorAll('.server-tab-panel').forEach(item=>item.hidden=true); await serverSshPanel(id); await serverManagementPanel(id); await serverInfrastructurePanel(id); }
+  let retirementAction;
+  if (data.deploy && !data.server.isHub) { root.querySelectorAll('.server-tab-panel').forEach(item=>item.hidden=true); await serverSshPanel(id); await serverManagementPanel(id); retirementAction = await serverInfrastructurePanel(id); }
   let renderHubZabbix;
   if (data.server.isHub && me.actor.role === 'admin') {
     const ansible = panel('Ansible vanaf de hub');
@@ -437,7 +460,7 @@ async function serverPage(id, tab = null) {
   await serverCoolifyPanel(id, stacks, data.deploy, data.server.isHub);
   const tabs = node('div', undefined, 'server-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Serveronderdelen');
   const canOpenInfrastructure = !data.server.isHub && (data.deploy || (data.retiring && me.actor.role === 'admin'));
-  if (data.retiring && canOpenInfrastructure) await serverInfrastructurePanel(id);
+  if (data.retiring && canOpenInfrastructure && !data.deploy) retirementAction = await serverInfrastructurePanel(id);
   const groups = [
     ['Status', [['overview', 'Overzicht'], ['jobs', 'Taken']]],
     ['Workloads', [['coolify', 'Stacks'], ['containers', 'Containers'], ['apps', 'Applicaties']]],
@@ -476,7 +499,7 @@ async function serverPage(id, tab = null) {
     group.append(caption, controls);
     tabs.append(group);
   }
-  root.insertBefore(tabs, overview);
+  root.insertBefore(append(node('div', undefined, 'server-navigation'), tabs, retirementAction), overview);
   selectTab(sections.some(([key]) => key === currentServerTab) ? currentServerTab : 'overview');
   let inventorySignature='',jobsSignature='';
   function applyInventory(latest){
@@ -844,8 +867,73 @@ async function emailSettingsPage() {
     node('p', 'De testmail gebruikt de opgeslagen instellingen en gaat naar ' + data.testRecipient + '.', 'muted'), actions);
 }
 
+async function databaseHostSettingsPage() {
+  clear('Databases installeren', 'Richt PostgreSQL, de interne pgAdmin-route en gebruikerstoegang voor Test in.', 'settings/databases');
+  const data = await api('/database-host');
+  root.append(routeLink('settings', '← Alle instellingen', 'text-link'));
+  const hostPanel = panel('Databasehost voor Test');
+  const routePanel = panel('Interne pgAdmin-route');
+  hostPanel.classList.add('settings-form');
+  routePanel.classList.add('settings-form');
+  const host = selectInput(hostPanel, 'Uitgerolde databasehost', [['', 'Kies een databasehost'],
+    ...data.hosts.map(row => [row.id, row.name + ' · ' + row.host])], data.hostId || '');
+  const hostStatus = node('p', '', 'muted');
+  hostStatus.setAttribute('role', 'status');
+  const test = button('Diensten op VM testen', async () => {
+    hostStatus.textContent = 'PostgreSQL en pgAdmin controleren…';
+    try {
+      const result = await api('/database-host/test', 'POST', {});
+      await databaseHostSettingsPage();
+      notice(result.host);
+    } catch (error) {
+      hostStatus.textContent = error.message;
+    }
+  });
+  test.disabled = !data.hosts.some(row => row.id === data.hostId);
+  const url = field(routePanel, 'Interne HTTPS-URL van pgAdmin', data.url, 'url');
+  url.placeholder = 'https://pgadmin-test.intern.example.nl';
+  const routeConfirmed = field(routePanel, 'Ik heb pgAdmin via deze interne HTTPS-URL geopend', '', 'checkbox');
+  routeConfirmed.checked = data.routeConfirmed;
+  url.addEventListener('input', () => { routeConfirmed.checked = false; });
+  host.addEventListener('change', () => { routeConfirmed.checked = false; });
+  routePanel.append(node('p', 'Laat interne DNS naar Traefik wijzen. Verbind Traefik met pgAdmin op de databasehost via de afgeschermde route naar poort 5050.', 'muted'));
+  const save = button('Databasehost en URL opslaan', async () => {
+    if (!host.value) throw new Error('Kies een uitgerolde databasehost.');
+    await api('/database-host', 'POST', {hostId: host.value, url: url.value.trim() || null, routeConfirmed: routeConfirmed.checked});
+    await databaseHostSettingsPage();
+    notice('Databasehost en pgAdmin-URL opgeslagen.');
+  }, 'primary');
+  if (data.url) {
+    const open = node('a', 'Interne pgAdmin-URL openen ↗', 'button');
+    open.href = data.url;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    routePanel.append(open, node('p', 'Controleer vanaf LAN of VPN of de pgAdmin-aanmeldpagina via HTTPS opent.', 'muted'));
+  }
+  hostPanel.append(routeLink('provision', 'Databasehost uitrollen →', 'text-link'), test, hostStatus);
+  if (data.checked) hostStatus.textContent = 'VM en PostgreSQL-isolatie gecontroleerd.';
+  const access = panel('Databasetoegang');
+  access.append(node('p', 'Geef een actief account een limiet van 1 tot 10 databases. Kies 0 om de persoonlijke toegang in te trekken.', 'muted'));
+  const rows = data.users.filter(user => user.active || user.quota > 0).map(user => {
+    const input = node('input'); input.type = 'number'; input.min = 0; input.max = 10; input.value = user.quota;
+    input.setAttribute('aria-label', 'Databaselimiet voor ' + user.name);
+    const apply = button('Opslaan', async () => {
+      if (input.value === '0' && user.quota > 0 && !confirm('Persoonlijke databasetoegang intrekken voor ' + user.name + '?')) return;
+      await api('/database-host/access/' + user.id, 'PUT', {quota: Number(input.value)});
+      await databaseHostSettingsPage();
+      notice('Databasetoegang opgeslagen.');
+    });
+    apply.disabled = user.quota === 0 && (!user.active || !data.checked || !data.routeConfirmed);
+    return [user.name, user.enabled ? 'Actief' : user.quota > 0 ? 'Actie opnieuw uitvoeren' : 'Geen toegang', input, apply];
+  });
+  if (!data.checked || !data.routeConfirmed) access.append(node('p', 'Test de databasehost en bevestig de interne route voordat je toegang geeft.', 'muted'));
+  if (rows.length) access.append(table(['Gebruiker', 'Toegang', 'Databaselimiet', ''], rows));
+  root.append(append(node('div', undefined, 'settings-grid'), hostPanel, routePanel), save, access);
+}
+
 async function settings(section = '') {
   if (section === 'email') return emailSettingsPage();
+  if (section === 'databases') return databaseHostSettingsPage();
   const titles = { general: 'Algemeen', proxmox: 'Proxmox', authentik: 'Authentik', gitlab: 'GitLab-server' };
   clear(titles[section] || 'Instellingen', 'Beheer de hub en de verbindingen met jouw omgeving.', section ? 'settings/'+section : 'settings');
   if (!section) {
@@ -863,6 +951,7 @@ async function settings(section = '') {
       ['Applicaties & publicatie', [
         ['gitlab', 'Centrale GitLab-server'],
         ['coolify', 'Applicatiedeployments en stackprofielen'],
+        ['databases', 'Databasehost voor Test en interne pgAdmin-route'],
         ['routing', 'Traefik en Cloudflare Tunnel'],
       ]],
       ['Monitoring', [
@@ -1008,14 +1097,91 @@ async function deploymentsPage() {
   const data=await api('/overview');const jobs=[...data.jobs,...(data.managementRuns || [])].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,50);
   root.append(jobs.length ? table(['Tijd','Server','Actie','Status','Commit / resultaat'],jobs.map(job=>[new Date(job.created).toLocaleString('nl-NL'),button(data.servers.find(s=>s.id===job.serverId)?.name || 'Server',()=>serverPage(job.serverId,job.action.startsWith('ansible:')?'management':'jobs')),job.action,statusTag(job.state),job.error || job.commit || job.sha || '—'])) : emptyState('Nog geen taken','Inventarisaties, deployments en Ansible-taken verschijnen hier.','activity'));
 }
+async function activeTasksPage() {
+  clear('Actieve taken', 'Taken in de wachtrij of in uitvoering.', 'active-tasks');
+  const data = await api('/overview?active=1');
+  const rows = [
+    ...[...data.jobs, ...data.managementRuns].map(job => ({
+      ...job,
+      name: data.servers.find(server => server.id === job.serverId)?.name || 'Server',
+      detail: job.commit || job.sha || '—',
+    })),
+    ...data.provisions.map(vm => ({...vm, name: vm.name+' · VMID '+vm.vmid, action: 'VM-uitrol', detail: vm.stage})),
+  ].sort((a, b) => b.created.localeCompare(a.created));
+  root.append(button('Vernieuwen', () => navigate('active-tasks')), routeLink('deployments', 'Alle taken →', 'text-link'));
+  root.append(rows.length
+    ? table(['Tijd', 'Server / VM', 'Actie', 'Status', 'Stap / commit'], rows.map(job => [
+      new Date(job.created).toLocaleString('nl-NL'), job.name, job.action, statusTag(job.state), job.detail,
+    ]))
+    : emptyState('Geen actieve taken', 'Er staan geen zichtbare taken in de wachtrij of in uitvoering.', 'activity'));
+}
 async function accountPage() {
   clear('Mijn account','Jouw identiteit, rol en persoonlijke instellingen.','account');
   const info=panel(me.actor.name); info.append(node('p',`Rol: ${roleLabels[me.actor.role]}`),node('p','Groepen: '+(me.actor.groups.map(groupLabel).join(', ') || 'Geen')),routeLink('gitlab','Mijn GitLab beheren →','text-link')); root.append(info);
   await personalSshPanel();
+  await myDatabasesPanel();
   if (me.actor.localLogin) {
     const form=panel(me.actor.sub==='local:breakglass' ? 'Noodwachtwoord wijzigen' : 'Lokaal wachtwoord wijzigen'); form.classList.add('settings-form'); const current=field(form,'Huidig wachtwoord','','password'); const next=field(form,'Nieuw wachtwoord (minimaal 16 tekens)','','password');
     form.append(button('Wachtwoord wijzigen en sessies beëindigen',async()=> { await api('/password','POST',{current:current.value,password:next.value}); location.href='/login'; },'primary')); root.append(form);
   }
+}
+async function myDatabasesPanel() {
+  const data = await api('/my-databases');
+  if (!data.enabled) return;
+  const section = panel('Mijn databases');
+  section.classList.add('settings-form');
+  section.append(node('p', `Test · ${data.databases.length} van ${data.quota} databases`, 'muted'));
+  const credentials = append(node('details'), node('summary', 'pgAdmin-inloggegevens'));
+  function secret(parent, label, value) {
+    const input = field(parent, label, value, 'password');
+    input.readOnly = true;
+    input.autocomplete = 'off';
+    input.closest('.field').append(button('Tonen / verbergen', () => {
+      input.type = input.type === 'password' ? 'text' : 'password';
+    }, 'text-link'));
+  }
+  field(credentials, 'pgAdmin-gebruikersnaam', data.pgadminUser).readOnly = true;
+  if (data.pgadminPassword) secret(credentials, 'pgAdmin-wachtwoord', data.pgadminPassword);
+  credentials.append(button('Nieuw pgAdmin-wachtwoord genereren', async () => {
+    await api('/my-databases/pgadmin-password', 'POST', {});
+    await accountPage();
+    notice('Nieuw pgAdmin-wachtwoord ingesteld.');
+  }));
+  section.append(credentials);
+  if (data.pgadminUrl) {
+    const open = node('a', 'Open pgAdmin ↗', 'button');
+    open.href = data.pgadminUrl;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    section.append(open);
+  }
+  section.append(node('p', 'Voeg in pgAdmin een server toe met host olympra-postgres, poort 5432 en jouw databasenaam als onderhoudsdatabase.', 'muted'));
+  for (const database of data.databases) {
+    const item = append(node('details'), node('summary', database.label));
+    if (database.ready) {
+      field(item, 'Databasenaam', database.name).readOnly = true;
+      field(item, 'PostgreSQL-gebruikersnaam', database.username).readOnly = true;
+      secret(item, 'PostgreSQL-wachtwoord', database.password);
+      field(item, 'Applicatiegebruikersnaam', database.appUsername).readOnly = true;
+      secret(item, 'Applicatiewachtwoord', database.appPassword);
+    } else {
+      item.append(button('Aanmaak hervatten', async () => {
+        await api('/my-databases', 'POST', {label: database.label});
+        await accountPage();
+      }));
+    }
+    section.append(item);
+  }
+  if (data.databases.length < data.quota) {
+    const label = field(section, 'Naam voor je database', '');
+    label.maxLength = 80;
+    section.append(button('Database aanmaken', async () => {
+      await api('/my-databases', 'POST', {label: label.value.trim()});
+      await accountPage();
+      notice('Database aangemaakt.');
+    }, 'primary'));
+  }
+  root.append(section);
 }
 function canDeleteUser(user){return !user.protected && String(user.id)!==String(me.actor.id);}
 async function deleteUser(user){
@@ -1203,6 +1369,8 @@ async function templatesPage() {
   root.append(node('p','Maak en onderhoud templates in Proxmox. Olympra gebruikt het gekozen template voor VM-uitrol.','muted'));
 }
 
+const vmEnvironmentLabels = {test: 'Test', acceptatie: 'Acceptatie', productie: 'Productie'};
+
 async function provisionPage() {
   clear('VM uitrollen op Proxmox', 'Kies een template, bepaal de resources en stel direct de SSH-gebruikers en toegang in.', 'provision');
   const form = panel('Nieuwe VM'); form.classList.add('vm-form', 'provision-form');
@@ -1263,47 +1431,178 @@ async function provisionPage() {
     if (!name.value || name.value === previousSuggestion) name.value = suggestedName;
   });
   const vmid = field(form, 'Nieuw VMID', catalog.nextId, 'number');
+  const profile = selectInput(form, 'VM-profiel', [['general', 'Gewone server'], ['database', 'Databasehost']], 'general');
+  const environment = selectInput(form, 'Omgeving', [['', 'Geen omgeving'], ...Object.entries(vmEnvironmentLabels)], '');
   const storage = selectField('Doelopslag', [], 'storage', row=>row.storage);
-  const pool = field(form, 'Proxmox-resourcepool (optioneel)', '');
   const cores = field(form, 'vCPU', 2, 'number');
-  const memory = field(form, 'RAM in MiB', 2048, 'number');
+  const memoryOptions = Array.from({length: 20}, (_, index) => ({mib: (index + 1) * 1024, label: `${index + 1} GB`}));
+  const memory = selectField('RAM', memoryOptions, 'mib', option => option.label);
+  memory.value = '2048';
   const disk = field(form, 'Systeemschijf in GiB (leeg = templategrootte; alleen vergroten)', 20, 'number');
   const bridge = selectField('Netwerkbridge', [], 'bridge', row=>row.bridge);
   const optionsStatus=node('p','Node-opties ophalen…','muted'); form.append(optionsStatus);
   const vlan = field(form, 'VLAN (optioneel)', '', 'number');
   const ip = field(form, 'IPv4/prefix (leeg = DHCP)', '');
   const gateway = field(form, 'Gateway (alleen bij vast IPv4)', '');
-  const groups = field(form, 'Toegang: Olympra-groepen, kommagescheiden', '');
-  const subjects = field(form, 'Toegang: exacte subject-ID’s, kommagescheiden', '');
   function formSection(title, inputs, expanded=true) {
     const section=node(expanded?'section':'details',undefined,'vm-section');
     section.append(node(expanded?'h3':'summary',title));const fields=node('div',undefined,'vm-section-fields');
     inputs.forEach(input=>fields.append(input.closest('.field')));section.append(fields);form.append(section);return section;
   }
-  formSection('Basis',[template,target,vmid]).append(
-    append(node('div', undefined, 'vm-section-fields'), displayName.closest('.field'), name.closest('.field')),
+  const basics = formSection('Basis',[template,target,vmid]);
+  basics.append(
+    append(node('div', undefined, 'vm-section-fields'), displayName.closest('.field'), name.closest('.field'), profile.closest('.field'), environment.closest('.field')),
     node('p', 'De weergavenaam verschijnt ook bij Notities in Proxmox. Je kunt de voorgestelde hostnaam aanpassen.', 'muted'),
   );
   const resourcesSection = formSection('Resources', [cores, memory, disk, storage]);
+  const {defaults: databaseDefaults, minimum: databaseMinimum} = catalog.databaseResources;
+  const workloadPresets = {
+    low: {label: 'Laag', cores: databaseDefaults.cores, memory: databaseDefaults.memory, description: 'Enkele testers of applicaties die af en toe tegelijk queries uitvoeren.'},
+    medium: {label: 'Gemiddeld', cores: 4, memory: 8192, description: 'Meerdere gebruikers of applicaties die regelmatig tegelijk queries uitvoeren.'},
+    high: {label: 'Hoog', cores: 8, memory: 16384, description: 'Veel gelijktijdige queries, intensieve schrijfacties of zware rapportages.'},
+  };
+  const workload = selectInput(resourcesSection, 'Verwachte gelijktijdige belasting', [
+    ['', 'Zelf bepalen'], ...Object.entries(workloadPresets).map(([id, preset]) => [id, preset.label]),
+  ], '');
+  const workloadField = workload.closest('.field');
+  const workloadHint = node('p', '', 'muted');
+  workloadHint.id = 'database-workload-hint';
+  workloadHint.setAttribute('aria-live', 'polite');
+  workload.setAttribute('aria-describedby', workloadHint.id);
+  resourcesSection.insertBefore(workloadField, resourcesSection.children[1]);
+  workloadField.after(workloadHint);
+  const resourceHint = node('p', '', 'muted');
+  const resourceEstimate = node('p', 'Richtwaarde voor licht testgebruik: 1–5 kleine databases met weinig gelijktijdige activiteit. Stem grotere omgevingen af op datavolume en belasting.', 'muted');
+  resourceHint.textContent = `Databasehost vereist minimaal ${databaseMinimum.cores} vCPU, ${databaseMinimum.memory / 1024} GB RAM en ${databaseMinimum.diskGiB} GiB schijf.`;
+  resourcesSection.append(resourceHint, resourceEstimate);
+  let selectedWorkload = null;
+  function updateWorkload() {
+    const databaseHost = profile.value === 'database';
+    const testEnvironment = environment.value === 'test';
+    workload.value = selectedWorkload ?? (testEnvironment ? 'low' : '');
+    const preset = workloadPresets[workload.value];
+    workloadField.hidden = !databaseHost;
+    workloadHint.hidden = !databaseHost || !preset;
+    workloadHint.textContent = preset
+      ? `${preset.description} Voorstel is ${preset.cores} vCPU en ${preset.memory / 1024} GB RAM. Je kunt beide waarden aanpassen.`
+      : '';
+    resourceHint.hidden = !databaseHost;
+    resourceEstimate.hidden = !databaseHost || !testEnvironment || workload.value !== 'low';
+  }
+  workload.addEventListener('change', () => {
+    selectedWorkload = workload.value;
+    const preset = workloadPresets[selectedWorkload];
+    if (preset) {
+      cores.value = String(preset.cores);
+      memory.value = String(preset.memory);
+    }
+    updateWorkload();
+  });
+  updateWorkload();
+  const resourcePresets = { general: [cores.value, memory.value, disk.value],
+    database: [databaseDefaults.cores, databaseDefaults.memory, databaseDefaults.diskGiB].map(String) };
+  let previousProfile = profile.value;
   const networkSection = formSection('Netwerk', [bridge, vlan, ip, gateway]);
   networkSection.append(optionsStatus);
-  form.append(append(node('div', undefined, 'provision-columns'), resourcesSection, networkSection));
-  const access = formSection('Geavanceerd & toegang',[pool,groups,subjects],false);
-  access.append(node('p','Zonder toewijzingen zien alleen beheerders deze VM. SSH en sudo volgen de hubrol en servertoewijzing.','muted'));
-  const assignments=append(node('details',undefined,'vm-section'),node('summary','Gebruikers toewijzen'));
-  form.append(append(node('div', undefined, 'provision-columns'), access, assignments));
+  const resourceFields = append(node('div', undefined, 'provision-columns'), resourcesSection, networkSection);
+  const advanced = formSection('Geavanceerd', [], false);
+  const pool = selectInput(advanced, 'Proxmox-resourcepool', [['', 'Geen resourcepool']], '');
+  const poolOverride = field(advanced, 'Pool-ID (optioneel)', '');
+  poolOverride.closest('.field').hidden = true;
+  const poolStatus = node('p', '', 'muted');
+  advanced.append(poolStatus);
+  advanced.addEventListener('toggle', async () => {
+    if (!advanced.open || poolStatus.textContent) return;
+    poolStatus.textContent = 'Resourcepools ophalen…';
+    try {
+      const pools = await api('/proxmox/pools');
+      for (const id of pools) {
+        const option = node('option', id);
+        option.value = id;
+        pool.append(option);
+      }
+      if (!pools.length) {
+        poolOverride.closest('.field').hidden = false;
+        poolStatus.textContent = 'Het Proxmox-token ziet geen resourcepools. Je kunt de pool-ID handmatig invullen.';
+      } else {
+        poolStatus.textContent = 'Pools die zichtbaar zijn voor het Proxmox-token.';
+      }
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      poolStatus.textContent = 'Resourcepools konden niet worden opgehaald. Je kunt de pool-ID handmatig invullen.';
+      pool.closest('.field').hidden = true;
+      poolOverride.closest('.field').hidden = false;
+    }
+  });
+  const accessSummary = node('summary', 'Toegang en gebruikers');
+  const access = append(node('details', undefined, 'vm-section'), accessSummary);
+  const databaseNotice = node('p', 'Dit profiel installeert PostgreSQL en pgAdmin. Persoonlijke databasezelfservice is beschikbaar voor Test.', 'muted');
+  databaseNotice.hidden = true;
+  access.append(node('p','Super users hebben automatisch toegang. Wijs groepen of personen toe voor toegang op deze VM. SSH en sudo volgen hun rol.','muted'));
+  const groupFields = append(node('div'), node('h3', 'Groepen'));
+  const userFields = append(node('div'), node('h3', 'Directe toegang'));
+  access.append(append(node('div', undefined, 'provision-columns provision-access'), groupFields, userFields));
+  const accessFields = append(node('div', undefined, 'provision-columns'), access, advanced);
+  profile.addEventListener('change', () => {
+    const databaseHost = profile.value === 'database';
+    resourcePresets[previousProfile] = [cores.value, memory.value, disk.value];
+    previousProfile = profile.value;
+    [cores.value, memory.value, disk.value] = resourcePresets[profile.value];
+    if (databaseHost && !environment.value) environment.value = 'test';
+    updateWorkload();
+    access.hidden = databaseHost;
+    databaseNotice.hidden = !databaseHost;
+  });
+  environment.addEventListener('change', updateWorkload);
   const applySoftware=field(form,'Standaardsoftware via Ansible toepassen','','checkbox');applySoftware.checked=true;
-  const assignedChoices=(await api('/users')).filter(user=>user.active && user.role!=='admin').map(user=>{const input=field(assignments,user.name+' · '+roleLabels[user.role],'','checkbox');return {id:user.id,input};});
+  const [groups, users] = await Promise.all([api('/groups'), api('/users')]);
+  const groupChoices = groups.map(group => ({name: group.name, input: field(groupFields, groupLabel(group.name), '', 'checkbox')}));
+  const assignedChoices = users.filter(user => user.active && user.role !== 'admin')
+    .map(user => ({id: user.id, input: field(userFields, user.name + ' · ' + roleLabels[user.role], '', 'checkbox')}));
+  if (!groupChoices.length) groupFields.append(node('p', 'Geen groepen beschikbaar.', 'muted'));
+  if (!assignedChoices.length) userFields.append(node('p', 'Geen gebruikers met een toewijzing nodig.', 'muted'));
+  access.addEventListener('change', () => {
+    const selected = [...groupChoices, ...assignedChoices].filter(choice => choice.input.checked).length;
+    accessSummary.textContent = selected ? `Toegang en gebruikers · ${selected} geselecteerd` : 'Toegang en gebruikers';
+  });
   let optionsReady=false; let optionsVersion=0;
+  function validateBasics() {
+    if (!template.value || !target.value) throw new Error('Kies een template en een Proxmox-node.');
+    if (!Number.isInteger(Number(vmid.value)) || Number(vmid.value) < 100 || Number(vmid.value) > 999999999) throw new Error('Vul een geldig VMID in.');
+    if (!hostnamePattern.test(name.value.trim())) throw new Error('Gebruik een hostnaam van maximaal 63 tekens die begint met een kleine letter en eindigt op een letter of cijfer.');
+    if (profile.value === 'database' && !environment.value) throw new Error('Kies een omgeving voor de databasehost.');
+  }
+  function validateResources() {
+    if (!optionsReady || !storage.value || !bridge.value) throw new Error('Kies beschikbare doelopslag en een netwerkbridge.');
+    if (!Number.isInteger(Number(cores.value)) || Number(cores.value) < 1 || Number(cores.value) > 32) throw new Error('Kies 1 tot en met 32 vCPU’s.');
+    if (disk.value && (!Number.isInteger(Number(disk.value)) || Number(disk.value) < 8 || Number(disk.value) > 2048)) throw new Error('Kies een systeemschijf van 8 tot en met 2048 GiB.');
+    if (profile.value === 'database') {
+      const {minimum} = catalog.databaseResources;
+      if (Number(cores.value) < minimum.cores || Number(memory.value) < minimum.memory || Number(disk.value) < minimum.diskGiB) {
+        throw new Error(resourceHint.textContent);
+      }
+    }
+    if (vlan.value && (!Number.isInteger(Number(vlan.value)) || Number(vlan.value) < 1 || Number(vlan.value) > 4094)) throw new Error('Kies een VLAN van 1 tot en met 4094.');
+    if (Boolean(ip.value.trim()) !== Boolean(gateway.value.trim())) throw new Error('Vul zowel IPv4/prefix als gateway in, of laat beide leeg voor DHCP.');
+    if (ip.value.trim()) {
+      const address = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+      const [hostIp, prefix, extra] = ip.value.trim().split('/');
+      const validIp = value => address.test(value) && value.split('.').every(part => Number(part) <= 255);
+      if (!validIp(hostIp) || !validIp(gateway.value.trim()) || !/^\d{1,2}$/.test(prefix || '') || Number(prefix) < 1 || Number(prefix) > 32 || extra !== undefined) {
+        throw new Error('Gebruik een geldig IPv4-adres met prefix en een geldige IPv4-gateway.');
+      }
+    }
+  }
   const submit=button('VM aanmaken en inrichten', async () => {
-    if(!optionsReady || !storage.value || !bridge.value) throw new Error('Kies eerst beschikbare doelopslag en een netwerkbridge.');
-    if (!template.value) throw new Error('Kies eerst een template voor deze VM.');
+    validateBasics();
+    validateResources();
     const hostname = name.value.trim();
-    if (!hostnamePattern.test(hostname)) throw new Error('Gebruik een hostnaam van maximaal 63 tekens die begint met een kleine letter en eindigt op een letter of cijfer.');
-    const result = await api('/proxmox/provisions', 'POST', { name: hostname, displayName: displayName.value.trim() || null, vmid: Number(vmid.value), template: Number(template.value), node: target.value,
-      storage: storage.value, pool: pool.value || null, cores: Number(cores.value), memory: Number(memory.value), diskGiB: disk.value ? Number(disk.value) : null,
-      bridge: bridge.value, vlan: vlan.value ? Number(vlan.value) : null, ipv4: ip.value || null, gateway: gateway.value || null,
-      groups:lines(groups.value),subjects:lines(subjects.value),applySoftware:applySoftware.checked,assignedUsers:assignedChoices.filter(row=>row.input.checked).map(row=>row.id),sshAccounts:[],sshUsers:[] });
+    const databaseHost = profile.value === 'database';
+    const result = await api('/proxmox/provisions', 'POST', { name: hostname, displayName: displayName.value.trim() || null, profile: profile.value, environment: environment.value || null, vmid: Number(vmid.value), template: Number(template.value), node: target.value,
+      storage: storage.value, pool: poolOverride.value.trim() || pool.value || null, cores: Number(cores.value), memory: Number(memory.value), diskGiB: disk.value ? Number(disk.value) : null,
+      bridge: bridge.value, vlan: vlan.value ? Number(vlan.value) : null, ipv4: ip.value.trim() || null, gateway: gateway.value.trim() || null,
+      groups:databaseHost ? [] : groupChoices.filter(choice=>choice.input.checked).map(choice=>choice.name),subjects:[],applySoftware:applySoftware.checked,
+      assignedUsers:databaseHost ? [] : assignedChoices.filter(row=>row.input.checked).map(row=>row.id),sshAccounts:[],sshUsers:[] });
     notice(`Uitrol voor VMID ${result.vmid} ingepland.`); await loadHistory();
   }, 'primary');
   async function loadNodeOptions() {
@@ -1321,7 +1620,62 @@ async function provisionPage() {
     } catch(error) {if(error.name!=='AbortError' && version===optionsVersion) optionsStatus.textContent='Node-opties ophalen mislukt: '+error.message;}
   }
   target.addEventListener('change',loadNodeOptions);
-  form.append(append(node('div', undefined, 'provision-actions'), submit, button('Opslag en bridges vernieuwen',loadNodeOptions)));
+  const review = node('div');
+  const steps = [
+    {title: 'VM en omgeving', elements: [basics], validate: validateBasics},
+    {title: 'Resources en netwerk', elements: [resourceFields, button('Opslag en bridges vernieuwen', loadNodeOptions)], validate: validateResources},
+    {title: 'Toegang en software', elements: [accessFields, databaseNotice, applySoftware.closest('.field')]},
+    {title: 'Controleren en uitrollen', elements: [review]},
+  ];
+  const indicator = node('ol', undefined, 'provision-progress');
+  indicator.setAttribute('role', 'list');
+  indicator.setAttribute('aria-label', 'Voortgang VM-uitrol');
+  const stepHeading = node('h3');
+  stepHeading.tabIndex = -1;
+  const progressItems = steps.map((step, index) => {
+    const number = node('span', index + 1, 'provision-step-number');
+    number.setAttribute('aria-hidden', 'true');
+    return append(node('li'), number, node('span', step.title, 'provision-step-label'));
+  });
+  indicator.append(...progressItems);
+  const panels = steps.map(step => append(node('section', undefined, 'provision-step'), ...step.elements));
+  let activeStep = 0;
+  const back = button('Terug', () => showStep(activeStep - 1));
+  const next = button('Volgende', () => {
+    steps[activeStep].validate?.();
+    showStep(activeStep + 1);
+  }, 'primary');
+  function showStep(index, focus = true) {
+    activeStep = index;
+    panels.forEach((panel, position) => { panel.hidden = position !== index; });
+    progressItems.forEach((item, position) => {
+      item.classList.toggle('is-complete', position < index);
+      item.firstElementChild.textContent = position < index ? '✓' : String(position + 1);
+      if (position === index) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+    });
+    stepHeading.textContent = `Stap ${index + 1} van ${steps.length} · ${steps[index].title}`;
+    back.hidden = index === 0;
+    next.hidden = index === steps.length - 1;
+    submit.hidden = index !== steps.length - 1;
+    if (!submit.hidden) {
+      const targetGroups = groupChoices.filter(choice => choice.input.checked).map(choice => groupLabel(choice.name));
+      const targetUsers = assignedChoices.filter(choice => choice.input.checked).map(choice => choice.input.labels[0].textContent);
+      const accessLabel = profile.value === 'database' ? 'Super users' : [...targetGroups, ...targetUsers].join(', ') || 'Super users';
+      review.replaceChildren(table(['Onderdeel', 'Keuze'], [
+        ['Naam', displayName.value.trim() || name.value.trim()], ['Hostnaam', name.value.trim()],
+        ['Profiel en omgeving', profile.selectedOptions[0].textContent + ' · ' + environment.selectedOptions[0].textContent],
+        ['Template', template.selectedOptions[0].textContent], ['Proxmox-node / VMID', target.value + ' / ' + vmid.value],
+        ['Resources', cores.value + ' vCPU · ' + memory.selectedOptions[0].textContent + ' RAM · ' + (disk.value ? disk.value + ' GiB' : 'templategrootte')],
+        ['Opslag / pool', storage.value + ' / ' + (poolOverride.value.trim() || pool.value || 'Geen resourcepool')],
+        ['Netwerk', bridge.value + (vlan.value ? ' · VLAN ' + vlan.value : '') + ' · ' + (ip.value.trim() ? ip.value.trim() + ' via ' + gateway.value.trim() : 'DHCP')],
+        ['Toegang', accessLabel], ['Standaardsoftware via Ansible', applySoftware.checked ? 'Ja' : 'Nee'],
+      ]));
+    }
+    if (focus) stepHeading.focus();
+  }
+  form.append(indicator, stepHeading, ...panels, append(node('div', undefined, 'provision-actions'), back, next, submit));
+  showStep(0, false);
   await loadNodeOptions();
 }
 document.querySelector('.skip-link').addEventListener('click',event=> { event.preventDefault(); root.focus(); });
@@ -1430,9 +1784,12 @@ async function zabbixSettingsPage(){
 async function serverInfrastructurePanel(id) {
   const section=panel('VM-beheer met OpenTofu');section.classList.add('server-tab-panel');section.dataset.panel='infrastructure';section.hidden=true;root.append(section);
   const data=await api('/servers/'+id+'/infrastructure');
-  if (data.canRetire) vmRetirementPanel(section, id, data.retiring);
-  if (data.retiring) return;
-  if(!data.managed){section.append(node('p','Deze VM is niet door OpenTofu aangemaakt. Ansible, SSH en monitoring blijven beschikbaar. Olympra neemt bestaande VM’s niet automatisch over.','muted'));return;}
+  const retirementAction = data.canRetire ? vmRetirementAction(id, data.retiring) : null;
+  if (data.retiring) {
+    section.append(node('p', 'Er loopt een verwijderverzoek. Open Verwijdering afronden om de status te controleren.'));
+    return retirementAction;
+  }
+  if(!data.managed){section.append(node('p','Deze VM is niet door OpenTofu aangemaakt. Ansible, SSH en monitoring blijven beschikbaar. Olympra neemt bestaande VM’s niet automatisch over.','muted'));return retirementAction;}
   section.append(node('p','OpenTofu '+data.version+' · '+data.desired.node+' · VMID '+data.desired.vmid,'muted'));
   const fields=node('div',undefined,'zabbix-fields');section.append(fields);
   const cores=field(fields,'vCPU',data.desired.cores,'number');cores.min=1;cores.max=32;
@@ -1467,40 +1824,78 @@ async function serverInfrastructurePanel(id) {
   async function refresh(){if(!section.isConnected)return;const current=await api('/servers/'+id+'/infrastructure');if(section.isConnected)render(current);}
   const planButton=button('Wijzigingen plannen',async()=>{await api('/servers/'+id+'/infrastructure/plan','POST',{cores:Number(cores.value),memory:Number(memory.value),diskGiB:Number(disk.value),started:started.checked});notice('OpenTofu maakt een wijzigingsplan; er wordt nog niets toegepast.');await refresh();},'primary');
   section.append(planButton,button('Status vernieuwen',refresh),history);render(data);
+  return retirementAction;
 }
 
-function vmRetirementPanel(section, id, retiring) {
-  const panel = append(node('details'), node('summary', retiring ? 'Verwijdering afronden' : 'VM verwijderen of registratie opruimen'));
-  const preview = node('div');
-  section.append(panel);
-  panel.append(button('VM en koppelingen controleren', async () => {
+function vmRetirementAction(id, retiring) {
+  const titleText = retiring ? 'Verwijdering afronden' : 'VM verwijderen';
+  const opener = button(titleText, async () => {
+    const dialog = node('dialog', undefined, 'kuma-dialog group-dialog vm-retirement-dialog');
+    const title = node('h2', titleText);
+    title.id = 'vm-retirement-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const close = button('Sluiten', () => dialog.close());
+    close.autofocus = true;
+    dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
+    const preview = node('div');
+    const status = node('p', 'VM en koppelingen controleren…', 'muted');
+    status.setAttribute('role', 'status');
+    dialog.append(append(node('div', undefined, 'section-heading'), title, close), status, preview);
+    dialog.addEventListener('close', () => { dialog.remove(); if (opener.isConnected) opener.focus(); });
+    root.append(dialog);
+    dialog.showModal();
     const path = '/servers/'+id+'/retirement';
-    const target = await api(path);
+    let target;
+    try {
+      target = await api(path);
+    } catch (error) {
+      status.textContent = error.message;
+      return;
+    }
+    if (!dialog.open) return;
+    status.textContent = '';
     const missing = target.state === 'missing';
     preview.replaceChildren(node('p', target.name+' · '+target.node+' · VMID '+target.vmid));
     preview.append(node('p', missing ? 'Deze VM is niet zichtbaar in Proxmox. Controleer in Proxmox of het VMID daadwerkelijk verwijderd is.'
-      : target.canDeleteGuest ? 'Proxmox verwijdert de VM en de bijbehorende schijven. Stop de VM eerst.'
+      : target.canDeleteGuest ? (target.state === 'stopped' ? 'De VM staat uit. Proxmox verwijdert de VM en de bijbehorende schijven.' : 'Stop de VM eerst. Proxmox verwijdert daarna de VM en de bijbehorende schijven.')
         : 'Deze oudere VM heeft geen vastgelegde OpenTofu-identiteit. Verwijder haar eerst in Proxmox en controleer daarna opnieuw.'));
-    if (target.kuma || target.zabbix) {
-      preview.append(node('p', 'Olympra ruimt daarna de eigen '+[target.kuma ? 'Kuma-monitor' : null, target.zabbix ? 'Zabbix-registratie' : null].filter(Boolean).join(' en ')+' op.'));
-    }
+    if (target.coolify) preview.append(node('p', 'Olympra ontkoppelt de eigen Coolify-registratie als daar geen resources meer op staan.'));
+    const registrations = [target.kuma && 'Kuma-monitor', target.zabbix && 'Zabbix-registratie',
+      target.database && 'pgAdmin- en databasetoegang in Olympra'].filter(Boolean);
+    if (registrations.length) preview.append(node('p', 'Olympra ruimt na de verwijdering op: '+registrations.join(', ')+'.'));
     for (const blocker of target.blockers) preview.append(node('p', blocker, 'monitoring-warning'));
     if (target.uncertain && !missing) preview.append(node('p', 'Controleer eerst het eerdere verwijderverzoek in Proxmox.', 'monitoring-warning'));
     if (target.blockers.length) return;
     if (!missing && !target.pending && !target.uncertain && (!target.canDeleteGuest || target.state !== 'stopped')) return;
-    const confirmation = field(preview, 'Typ VMID '+target.vmid+' om te bevestigen', '');
     if ((target.pending || target.uncertain) && !missing) {
       preview.append(button('VM-beheer hervatten', async () => {
         if (!confirm('Heb je in Proxmox bevestigd dat de VM behouden is en er geen verwijdertaak meer loopt?')) return;
-        await api(path, 'POST', {mode: 'cancel', confirmation: confirmation.value});
+        await api(path, 'POST', {mode: 'cancel', confirmation: String(target.vmid)});
         await serverPage(id, 'infrastructure');
         notice('VM-beheer is hervat.');
       }));
     }
     if (target.uncertain && !missing) return;
     const label = target.pending ? 'Verwijdering controleren en afronden' : missing ? 'Registratie opruimen' : 'VM en schijven verwijderen';
-    preview.append(button(label, async () => {
-      const result = await api(path, 'POST', {mode: missing ? 'cleanup' : 'delete', confirmation: confirmation.value});
+    const confirmation = field(preview, 'Typ DELETE om te bevestigen', '');
+    confirmation.autocomplete = 'off';
+    const remove = node('button', label, 'vm-delete-button');
+    remove.type = 'button';
+    remove.disabled = true;
+    confirmation.addEventListener('input', () => { remove.disabled = confirmation.value !== 'DELETE'; });
+    remove.addEventListener('click', async () => {
+      if (confirmation.value !== 'DELETE') return;
+      close.disabled = confirmation.disabled = remove.disabled = true;
+      status.textContent = 'Verwijderverzoek verwerken…';
+      let result;
+      try {
+        result = await api(path, 'POST', {mode: missing ? 'cleanup' : 'delete', confirmation: String(target.vmid)});
+      } catch (error) {
+        status.textContent = error.message;
+        close.disabled = confirmation.disabled = remove.disabled = false;
+        return;
+      }
+      dialog.close();
       if (result.state === 'pending') {
         await serverPage(id, 'infrastructure');
         notice('Proxmox verwerkt de verwijdering. Open Verwijdering afronden om de taak te controleren.');
@@ -1508,9 +1903,11 @@ function vmRetirementPanel(section, id, retiring) {
         await navigate('servers');
         notice('VM-registratie opgeruimd.');
       }
-    }));
-  }), preview);
-  panel.open = retiring;
+    });
+    preview.append(remove);
+  }, 'vm-delete-button');
+  opener.setAttribute('aria-haspopup', 'dialog');
+  return opener;
 }
 
 async function ansibleSettingsPage() {

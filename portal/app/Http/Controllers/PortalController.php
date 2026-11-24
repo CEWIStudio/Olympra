@@ -45,6 +45,7 @@ class PortalController extends Controller
     private function shape(ManagedServer $server): array
     {
         return ['id' => $server->id, 'name' => $server->displayName(), 'isHub' => $server->isHub(), 'host' => $server->host, 'port' => $server->port,
+            'databaseHost' => (bool) $server->database_host,
             'kumaRegistration' => $server->kuma_registration_state, 'sshUser' => $server->ssh_user, 'groups' => $server->groups, 'subjects' => $server->subjects, 'mode' => 'ssh'];
     }
 
@@ -75,7 +76,7 @@ class PortalController extends Controller
         $this->admin($request);
         $settings = Setting::current();
         $settings['canSetPublicUrl'] = $request->user()->isSuperUser();
-        unset($settings['welcomeMail']);
+        unset($settings['welcomeMail'], $settings['databaseHostSetup']);
         $settings['activePublicUrl'] = ($settings['publicUrl'] ?? '') ?: config('app.url');
         $settings['oidc']['hasSecret'] = (bool) $settings['oidc']['clientSecret'];
         $settings['oidc']['clientSecret'] = '';
@@ -94,7 +95,12 @@ class PortalController extends Controller
         $jobs = Deployment::where(fn ($query) => $query->whereIn('application_id', $apps->pluck('id'))->orWhere(fn ($inventory) => $inventory->whereNull('application_id')->whereIn('server_id', $servers->pluck('id'))));
 
         $managementRuns = ManagementRun::whereIn('server_id', $servers->pluck('id'));
-        $management = (clone $managementRuns)->latest()->limit(50)->get();
+        $activeOnly = $request->boolean('active');
+        $activeDeployments = (clone $jobs)->whereIn('state', ['queued', 'running', 'submitted']);
+        $activeManagement = (clone $managementRuns)->whereIn('state', ['queued', 'running']);
+        $activeProvisions = $user->role === 'admin' ? VmProvision::whereIn('state', ['queued', 'running']) : null;
+        $management = $activeOnly ? $activeManagement->latest()->get() : (clone $managementRuns)->latest()->limit(50)->get();
+        $provisions = $activeOnly ? $activeProvisions?->latest()->get() : null;
         $inventory = app(InventoryCollection::class);
         $interval = $inventory->settings()['intervalMinutes'];
         $serverRows = $servers->map(fn ($server) => [...$this->shape($server), 'observedAt' => $server->snapshot['observedAt'] ?? null,
@@ -105,15 +111,17 @@ class PortalController extends Controller
             'version' => \Illuminate\Support\Str::after(config('olympra.portal_image', ''), 'olympra-portal:') ?: null,
             'build' => is_file($buildFile) ? trim(file_get_contents($buildFile)) : null,
             'managementRuns' => $management->map(fn ($run) => ['id' => $run->id, 'serverId' => $run->server_id, 'action' => 'ansible:'.$run->action, 'state' => $run->state, 'commit' => $run->plan['source']['commit'] ?? '', 'error' => $run->result['error'] ?? null, 'created' => $run->created_at->toIso8601String()]),
+            'provisions' => $provisions?->map(fn ($row) => ['name' => $row->plan['displayName'] ?? $row->plan['name'] ?? 'VM '.$row->vmid,
+                'vmid' => $row->vmid, 'state' => $row->state, 'stage' => $row->stage, 'created' => $row->created_at->toIso8601String()]) ?? [],
             'counts' => ['servers' => $servers->count(), ...$this->dockerTotals($serverRows),
                 'applications' => $apps->count(),
                 'stacks' => $apps->where('engine', 'coolify')->count(),
                 'jobs' => $jobs->count() + $managementRuns->count(),
-                'activeJobs' => (clone $jobs)->whereIn('state', ['queued', 'running', 'submitted'])->count() + $managementRuns->whereIn('state', ['queued', 'running'])->count()],
+                'activeJobs' => $activeDeployments->count() + $activeManagement->count() + ($activeProvisions?->count() ?? 0)],
             'servers' => $serverRows,
             'applications' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'serverId' => $app->server_id, 'slug' => $app->slug,
                 'project' => $app->project, 'port' => $app->port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch]),
-            'jobs' => $jobs->latest()->limit(50)->get()->map(fn ($job) => ['id' => $job->id, 'serverId' => $job->server_id,
+            'jobs' => ($activeOnly ? $activeDeployments->latest()->get() : $jobs->latest()->limit(50)->get())->map(fn ($job) => ['id' => $job->id, 'serverId' => $job->server_id,
                 'action' => $job->action, 'state' => $job->state, 'sha' => $job->sha, 'error' => $job->result['error'] ?? null,
                 'created' => $job->created_at->toIso8601String()]),
         ]);
@@ -256,8 +264,9 @@ class PortalController extends Controller
         $inventory = app(InventoryCollection::class);
         $inventorySettings = $inventory->settings();
         $snapshot = $inventory->publicSnapshot($server, $inventorySettings['intervalMinutes']);
+        $provision = VmProvision::where('server_id', $id)->where('state', 'succeeded')->latest()->first();
 
-        return response()->json(['vmPaths' => app(VmLayout::class)->forServer($server), 'server' => $this->shape($server), 'snapshot' => $snapshot,
+        return response()->json(['vmPaths' => app(VmLayout::class)->forServer($server), 'server' => [...$this->shape($server), 'environment' => $provision?->environment()], 'snapshot' => $snapshot,
             'containerCount' => $inventory->containerCount($server, $inventorySettings['intervalMinutes']), 'deploy' => $server->manageableBy($user), 'canDeployApps' => $server->deployableBy($user), 'retiring' => (bool) $server->retiring_at, 'jobs' => $jobs, 'inventory' => $inventorySettings,
             'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,
                 'ownerDeleted' => ! User::whereKey($app->user_id)->exists(),

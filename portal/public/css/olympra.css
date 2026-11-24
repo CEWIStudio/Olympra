@@ -75,6 +75,9 @@ body{margin:0;background:#080f16}
 #olympra-workspace .stat-card .stat-value{grid-column:1;font-size:28px;font-weight:550;line-height:1.3;letter-spacing:-1px;color:#f3f7fa}
 #olympra-workspace .stat-card svg{grid-row:1/3;grid-column:2;color:#70bfae;background:#17322e;box-sizing:content-box;padding:10px;border-radius:9px;width:18px;height:18px}
 #olympra-workspace .stat-card small{grid-column:1/-1;font-size:10px;color:#607e91}
+#olympra-workspace .active-tasks-tile{text-decoration:none}
+#olympra-workspace .active-tasks-tile small{color:var(--brand-accent,#93decf)}
+#olympra-workspace .active-tasks-tile:hover,#olympra-workspace .active-tasks-tile:focus-visible{border-color:var(--brand-accent,#93decf)}
 #olympra-workspace .dashboard-columns{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,1fr);gap:22px}
 #olympra-workspace .dashboard-columns>.panel{margin:0}
 #olympra-workspace .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
@@ -184,11 +187,27 @@ body{margin:0;background:#080f16}
 .vm-form>.vm-section{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:14px;margin:0}.vm-section h3{margin:0 0 12px}.vm-section-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}.vm-section-fields .field{margin:0}.vm-form>button{justify-self:start;width:auto}.vm-section summary{cursor:pointer}.vm-section[open] summary{margin-bottom:14px}@media(min-width:1200px){.vm-section-fields{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:650px){.vm-section-fields{grid-template-columns:1fr}}
 #olympra-workspace .provision-form{grid-template-columns:minmax(0,1fr);gap:12px}
 #olympra-workspace .provision-form>h2{margin-bottom:0}
+.provision-progress{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;margin:4px 0 10px;padding:0;color:var(--muted)}
+.provision-progress li{position:relative;display:grid;justify-items:center;align-content:start;gap:8px;text-align:center;min-width:0}
+.provision-progress li:not(:last-child)::after{content:'';position:absolute;top:16px;left:calc(50% + 22px);width:calc(100% - 44px);height:2px;background:var(--line)}
+.provision-progress li.is-complete::after{background:var(--accent)}
+.provision-step-number{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:50%;background:#0c1720;font-weight:700}
+.provision-step-label{padding-inline:5px;overflow-wrap:anywhere;font-size:12px}
+.provision-progress [aria-current=step]{color:var(--ink);font-weight:700}
+.provision-progress [aria-current=step] .provision-step-number{background:var(--brand-primary,#85dfc4);color:var(--brand-primary-text,#10261f);border-color:transparent}
+.provision-progress .is-complete .provision-step-number{color:var(--accent);border-color:var(--accent)}
+.provision-step{display:grid;gap:12px;min-width:0}
+.provision-step>.vm-section{border:1px solid var(--line);border-radius:8px;padding:14px;margin:0}
+#olympra-workspace .provision-form [hidden]{display:none}
+#olympra-workspace .provision-step>button{justify-self:start}
 .provision-form .vm-section{min-width:0}
 .provision-form .vm-section p{margin:8px 0 0}
 .provision-form .vm-section-fields+.vm-section-fields{margin-top:10px}
 .provision-columns{display:grid;gap:12px;align-items:start}
 .provision-columns>.vm-section{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px;margin:0}
+#olympra-workspace .provision-access{margin-top:12px}
+#olympra-workspace .provision-access h3{margin:0 0 8px}
+#olympra-workspace .provision-access .field{margin:0 0 6px}
 .provision-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #olympra-workspace .provision-actions>*{margin:0}
 .provision-history>summary{cursor:pointer;font-weight:700}
@@ -196,8 +215,8 @@ body{margin:0;background:#080f16}
 @media(min-width:900px){
   .provision-columns{grid-template-columns:repeat(2,minmax(0,1fr))}
   .provision-form .provision-columns .vm-section-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .provision-form>section>.vm-section-fields:first-of-type{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .provision-form>section>.vm-section-fields+.vm-section-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .provision-step>.vm-section>.vm-section-fields:first-of-type{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .provision-step>.vm-section>.vm-section-fields+.vm-section-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 .ansible-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}.ansible-settings-grid>.panel{min-width:0}.ansible-settings-grid .field input,.ansible-settings-grid .field select{max-width:100%}@media(max-width:1100px){.ansible-settings-grid{grid-template-columns:1fr}}
@@ -244,6 +263,12 @@ body{margin:0;background:#080f16}
 #olympra-workspace .server-heading p{margin:5px 0 0;font-size:12px}
 #olympra-workspace .server-heading button{margin:0;white-space:nowrap;padding:8px 12px;font-size:12px}
 #olympra-workspace .server-tabs{flex-wrap:wrap;gap:8px;margin-bottom:16px;padding:0 0 10px;overflow:visible}
+#olympra-workspace .server-navigation{display:flex;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid var(--line);margin-bottom:16px;padding-bottom:10px}
+#olympra-workspace .server-navigation .server-tabs{margin:0;padding:0;border:0}
+#olympra-workspace .vm-delete-button{background:#71252e;border-color:#ad4854;color:#fff}
+#olympra-workspace .vm-delete-button:hover:not(:disabled){background:#8a2d38}
+#olympra-workspace .vm-delete-button:disabled{opacity:.55}
+#olympra-workspace .vm-retirement-dialog [role=status]:empty{display:none}
 #olympra-workspace .server-tab-group{min-width:0;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#101c26}
 #olympra-workspace .server-tab-caption{display:block;margin:0 4px 3px;color:var(--muted);font-size:11px;font-weight:600}
 #olympra-workspace .server-tab-controls{display:flex;flex-wrap:wrap;gap:3px}
@@ -277,9 +302,7 @@ body{margin:0;background:#080f16}
 #olympra-workspace .workspace-cluster .section-heading h2{margin:0}
 #olympra-workspace .proxmox-bar-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #olympra-workspace .proxmox-bar-actions>*{margin:0;padding:7px 10px}
-#olympra-workspace .workspace-cluster .proxmox-summary{display:flex;flex-wrap:wrap;gap:6px 24px;margin:8px 0 0}
-#olympra-workspace .workspace-cluster .proxmox-summary>div{display:flex;align-items:baseline;gap:5px}
-#olympra-workspace .workspace-cluster .proxmox-summary strong{font-size:17px;font-variant-numeric:tabular-nums}
+#olympra-workspace .workspace-cluster .monitoring-counts{margin:8px 0 0}
 #olympra-workspace .workspace-cluster p:last-child{margin:6px 0 0}
 #olympra-workspace .workspace-connections{grid-column:2;grid-row:4}
 #olympra-workspace .workspace-shortcuts{grid-column:1/-1}
@@ -295,9 +318,10 @@ body{margin:0;background:#080f16}
 #olympra-workspace .workspace-board th,#olympra-workspace .workspace-board td{font-size:12px;padding:8px 5px}
 #olympra-workspace .workspace-board .connection-row{padding:8px 0}
 #olympra-workspace .workspace-connections .connection-row small{font-size:12px}
-#olympra-workspace .workspace-monitoring .monitoring-counts{gap:8px;margin-bottom:10px}
-#olympra-workspace .workspace-monitoring .monitoring-count{padding:8px;gap:6px;font-size:11px}
-#olympra-workspace .workspace-monitoring .monitoring-count strong{font-size:21px}
+#olympra-workspace .workspace-monitoring .monitoring-counts{margin-bottom:10px}
+#olympra-workspace :is(.workspace-monitoring,.workspace-cluster) .monitoring-counts{gap:8px}
+#olympra-workspace :is(.workspace-monitoring,.workspace-cluster) .monitoring-count{padding:8px;gap:6px;font-size:11px;min-width:0}
+#olympra-workspace :is(.workspace-monitoring,.workspace-cluster) .monitoring-count strong{font-size:21px}
 #olympra-workspace .workspace-monitoring .kuma-chart-panel{background:none;border:0;padding:0;margin:10px 0}
 #olympra-workspace .workspace-monitoring .kuma-chart-panel svg{max-height:180px;margin:8px 0}
 #olympra-workspace .workspace-monitoring .kuma-chart-details{gap:8px;font-size:11px}

@@ -9,6 +9,7 @@ use App\Models\InfrastructureRun;
 use App\Models\KumaMonitor;
 use App\Models\ManagedServer;
 use App\Models\Setting;
+use App\Models\TestDatabaseAccess;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\Identity;
@@ -72,8 +73,10 @@ class OpenTofuTest extends TestCase
     public function test_retirement_checks_identity_and_waits_for_proxmox_then_removes_the_owned_monitor(): void
     {
         [$admin, $server, $row, $desired] = $this->environment();
-        Setting::saveCurrent([...Setting::current(), 'kuma' => ['enabled' => true, 'controlToken' => 'kuma-test-token']]);
-        $server->update(['kuma_monitor_id' => 25]);
+        Setting::saveCurrent([...Setting::current(), 'kuma' => ['enabled' => true, 'controlToken' => 'kuma-test-token'],
+            'databaseHostSetup' => ['hostId' => $server->id, 'checked' => true]]);
+        $server->update(['kuma_monitor_id' => 25, 'database_host' => true]);
+        TestDatabaseAccess::create(['user_id' => $admin->id, 'host_id' => $server->id, 'quota' => 1, 'enabled' => true, 'credentials' => []]);
         KumaMonitor::create(['id' => 25, 'server_id' => $server->id, 'name' => 'web-01', 'type' => 'port']);
         $socket = $this->mock(KumaSocket::class);
         $socket->monitors = [25 => ['name' => 'web-01 [olympra:'.$server->id.']', 'type' => 'port', 'hostname' => $server->host, 'port' => 22]];
@@ -132,11 +135,14 @@ class OpenTofuTest extends TestCase
         $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
         $this->assertNotNull($server->fresh()->retiring_at);
         $this->assertDatabaseHas('kuma_monitors', ['id' => 25]);
+        $this->assertDatabaseHas('test_database_access', ['host_id' => $server->id]);
         $removed = true;
         $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'complete');
         $this->assertSoftDeleted($server);
         $this->assertSame('retired', $row->fresh()->state);
         $this->assertDatabaseMissing('kuma_monitors', ['id' => 25]);
+        $this->assertDatabaseMissing('test_database_access', ['host_id' => $server->id]);
+        $this->assertArrayNotHasKey('databaseHostSetup', Setting::current());
         $this->assertDatabaseHas('audit_events', ['object' => $server->id, 'action' => 'vm.retirement.completed']);
         $this->assertCount(3, Http::recorded(fn ($request) => $request->method() === 'DELETE'));
     }

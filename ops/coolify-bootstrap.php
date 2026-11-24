@@ -31,5 +31,5 @@ if (! DB::table('team_user')->where('user_id', 0)->where('team_id', 0)->exists()
     DB::table('team_user')->insert(['user_id' => 0, 'team_id' => 0, 'role' => 'owner', 'created_at' => now(), 'updated_at' => now()]);
 }
 $user->tokens()->where('name', 'Olympra internal')->delete();
-$token = $user->createToken('Olympra internal', ['read', 'read:sensitive', 'write', 'deploy'], null, 0);
+$token = $user->createToken('Olympra internal', ['read', 'read:sensitive', 'write', 'deploy', 'delete'], null, 0);
 fwrite(STDOUT, json_encode(['token' => $token->plainTextToken, 'installation' => hash('sha256', config('app.key'))], JSON_THROW_ON_ERROR));

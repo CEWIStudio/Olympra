@@ -113,7 +113,7 @@ install -m 644 "$SOURCE/ops/coolify-compose.yaml" "$compose_file"
 install -m 644 "$SOURCE/ops/coolify-bootstrap.php" /opt/olympra/coolify/bootstrap.php
 "${compose[@]}" up -d --wait --wait-timeout 360
 # Capture secrets in a private file, never in terminal output or installer logs.
-docker compose --project-name olympra-coolify --file /opt/olympra/coolify/compose.yaml exec -T coolify php /opt/olympra-bootstrap.php > /var/lib/olympra/coolify.pending
+"${compose[@]}" exec -T coolify php < /opt/olympra/coolify/bootstrap.php > /var/lib/olympra/coolify.pending
 chown olympra:olympra /var/lib/olympra/coolify.pending
 chmod 600 /var/lib/olympra/coolify.pending
 cd /opt/olympra

@@ -3,12 +3,23 @@
 namespace App\Filament\Pages;
 
 use App\Models\Setting;
+use Filament\Auth\Http\Responses\Contracts\LoginResponse;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Component;
 use Illuminate\Contracts\Support\Htmlable;
 
 class Login extends \Filament\Auth\Pages\Login
 {
+    public function authenticate(): ?LoginResponse
+    {
+        if (parent::authenticate() !== null) {
+            session()->forget('url.intended');
+            $this->redirect('/workspace');
+        }
+
+        return null;
+    }
+
     public function getTitle(): string|Htmlable
     {
         return 'Aanmelden';

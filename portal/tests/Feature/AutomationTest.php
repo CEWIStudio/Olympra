@@ -282,6 +282,24 @@ class AutomationTest extends TestCase
         $this->assertDatabaseCount('vm_provisions', 0);
     }
 
+    public function test_database_host_resource_minima_are_checked_before_contacting_proxmox(): void
+    {
+        [$owner] = $this->environment();
+        $this->actingAs($owner);
+        Queue::fake([ProvisionVm::class]);
+        Http::fake();
+
+        $this->postJson('/api/proxmox/provisions', [...$this->plan(), 'profile' => 'database',
+            'environment' => 'test', 'cores' => 1, 'memory' => 3072, 'diskGiB' => 29])
+            ->assertJsonValidationErrors(['cores', 'memory', 'diskGiB']);
+        $this->postJson('/api/proxmox/provisions', [...$this->plan(), 'profile' => 'database-test',
+            'cores' => 2, 'memory' => 4096, 'diskGiB' => null])
+            ->assertJsonValidationErrors('diskGiB');
+
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+    }
+
     public function test_new_vm_inherits_central_zabbix_defaults_and_uses_its_own_hostname(): void
     {
         [$owner] = $this->environment();

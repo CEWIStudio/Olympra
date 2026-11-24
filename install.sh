@@ -67,7 +67,7 @@ fi
 if ! command -v python3 >/dev/null; then
   [[ ${1:-} != --check ]] || die 'Python 3 ontbreekt; de voorcontrole kan de migratiestatus niet lezen.'
   apt-get update
-  apt-get install -y python3
+  apt-get -o DPkg::Lock::Timeout=300 install -y python3
 fi
 if [[ ${1:-} == --check ]]; then
   python3 "$SCRIPT_DIR/ops/migrate-legacy.py"
@@ -139,7 +139,7 @@ printf 'Installatieprofiel: %s\n' "$PLATFORM_KEY"
 printf '%s\n' "$SCRIPT_DIR/install.sh" > "$STATE/source"
 PHASE=kloksynchronisatie
 apt-get update
-apt-get install -y ca-certificates curl gnupg openssl git chrony
+apt-get -o DPkg::Lock::Timeout=300 install -y ca-certificates curl gnupg openssl git chrony
 systemctl enable --now chrony
 olympra_sync_clock || die 'Geen bevestigde kloksynchronisatie; zie bovenstaande diagnostiek.'
 
@@ -151,7 +151,7 @@ curl --fail --silent --show-error --location --proto '=https' \
   "$AGENT_RELEASE_URL" -o "$WORK/agent-release.deb"
 chmod 644 "$WORK/agent-release.deb"
 chmod 755 "$WORK"
-apt-get install -y "$WORK/agent-release.deb"
+apt-get -o DPkg::Lock::Timeout=300 install -y "$WORK/agent-release.deb"
 curl --fail --silent --show-error --location --proto '=https' \
   https://deb.theforeman.org/foreman.asc -o "$WORK/foreman.asc"
 gpg --batch --yes --dearmor -o /usr/share/keyrings/olympra-foreman.gpg "$WORK/foreman.asc"
@@ -162,7 +162,7 @@ deb [signed-by=/usr/share/keyrings/olympra-foreman.gpg] https://deb.theforeman.o
 EOF
 apt-get update
 apt-get -s install foreman-installer ruby-foreman-ansible ruby-smart-proxy-ansible ruby-foreman-remote-execution ruby-smart-proxy-remote-execution-ssh ruby-foreman-fog-proxmox >/dev/null
-apt-get install -y foreman-installer
+apt-get -o DPkg::Lock::Timeout=300 install -y foreman-installer
 
 # Check supported switches before starting the actual deployment.
 foreman-installer --full-help > "$WORK/installer-help"

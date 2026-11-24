@@ -79,7 +79,7 @@ class CoolifyController extends Controller
         return response()->json(['state' => $data['state'] ?? 'unlinked', 'environment' => $data['environment'] ?? 'test',
             'selfService' => (bool) ($data['selfService'] ?? false),
             'canSetSelfService' => $request->user()->isSuperUser() && ! $server->isHub() && ! $server->retiring_at && ($data['state'] ?? '') === 'ready',
-            'error' => $data['error'] ?? null, 'canLink' => ! $server->isHub() && $request->user()->isSuperUser(),
+            'error' => $data['error'] ?? null, 'canLink' => ! $server->isHub() && ! $server->database_host && $request->user()->isSuperUser(),
             'canUnlink' => ! $server->isHub() && $request->user()->isSuperUser() && in_array($data['state'] ?? '', ['ready', 'unlinking'], true)]);
     }
 
@@ -102,6 +102,7 @@ class CoolifyController extends Controller
         $this->admin($request);
         $data = $request->validate(['confirm' => 'required|accepted', 'environment' => 'required|in:test,acceptatie,productie']);
         $server = ManagedServer::findOrFail($id);
+        abort_if($server->database_host, 422, 'Een databasehost wordt niet aan Coolify gekoppeld.');
         abort_unless(! $server->isHub() && $server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22
             && VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
         abort_unless($client->settings()['enabled'], 422, 'Schakel Coolify eerst in.');

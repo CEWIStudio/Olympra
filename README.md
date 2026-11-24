@@ -4,7 +4,7 @@ Olympra is een infrastructuurhub voor het uitrollen van virtuele machines, het b
 
 De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
 
-**Huidige pakketversie: 0.22.21 · Status: ontwikkel- en testversie.**
+**Huidige pakketversie: 0.22.50 · Status: ontwikkel- en testversie.**
 
 Begin in een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests). In [VERIFICATION.md](VERIFICATION.md) staan de uitgevoerde controles en de open praktijktests.
 
@@ -19,6 +19,7 @@ Begin in een afgeschermde testomgeving en doorloop de [acceptatietests](#accepta
 - [VM’s uitrollen en beheren](#vms-uitrollen-en-beheren)
 - [Ansible en standaardsoftware](#ansible-en-standaardsoftware)
 - [Applicaties en stacks](#applicaties-en-stacks)
+- [Databasehost voor Test](#databasehost-voor-test)
 - [Stackcatalogus en centrale database](#stackcatalogus-en-centrale-database)
 - [Domeinroutering voor stacks](#domeinroutering-voor-stacks)
 - [Stacks verhuizen](#stacks-verhuizen)
@@ -187,13 +188,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.21.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.50.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.21.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.50.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -458,6 +459,36 @@ Olympra controleert hooksecret, branch, commit en dubbele leveringen. De worker 
 In [`samples/gitlab-stack-demo`](samples/gitlab-stack-demo/) staan een Dockerfile, Compose-bestand en webapp met persistente bezoekteller. Plaats de bestanden in een eigen GitLab-project en kies Docker Compose met pad `/docker-compose.yml`.
 
 Het voorbeeld helpt deployments en behoud van volumedata tijdens verhuizing te controleren. Het is geen productieapplicatie of beveiligingstest.
+
+## Databasehost voor Test
+
+Kies bij **Nieuwe VM → VM en omgeving** het profiel **Databasehost** en de omgeving **Test**. **Acceptatie** en **Productie** zijn ook beschikbaar als omgeving. De huidige databasezelfservice werkt met Test-hosts. Na de VM-bootstrap installeert Olympra PostgreSQL 19.0 en pgAdmin 4 9.19 met aparte persistente Docker-volumes. De uitrol gaat verder zodra beide gereedheidscontroles slagen. Gebruik een superuser met een werkende SSH-sleutel om de host te testen.
+
+Bij nieuwe Test-databasehosts met een privé-IPv4-adres is pgAdmin rechtstreeks bereikbaar op `http://<vm-ip>:5050/`. Beperk toegang tot poort 5050 met de firewall of ACL van het testnetwerk. Bestaande Test-hosts kunnen dezelfde binding krijgen door het bijgewerkte script `portal/resources/provisioning/database-host.sh` op de VM als root uit te voeren met `test` en het primaire privé-IPv4-adres als argumenten. pgAdmin wordt daarbij kort herstart met behoud van het datavolume.
+
+Voor toegang via loopback kun je vanaf je werkstation een SSH-tunnel maken. Gebruik je eigen SSH-gebruikersnaam en het interne IP van de VM.
+
+```bash
+ssh -N -L 127.0.0.1:5050:127.0.0.1:5050 beheerder@192.0.2.50
+```
+
+Open daarna `http://127.0.0.1:5050` en meld je aan als `db-admin@example.com`. Lees de afzonderlijk gegenereerde pgAdmin- en PostgreSQL-wachtwoorden als superuser op de VM:
+
+```bash
+sudo -Hu olympra-apps cat ~olympra-apps/.olympra/database-host/pgadmin-password
+sudo -Hu olympra-apps cat ~olympra-apps/.olympra/database-host/postgres-password
+```
+
+Kies in pgAdmin **PostgreSQL · Test** en gebruik het PostgreSQL-wachtwoord om te verbinden. Draai bijvoorbeeld `SELECT version();`. PostgreSQL is beschikbaar binnen het Docker-netwerk van de VM.
+
+### Inrichting van persoonlijke databasetoegang
+
+1. Rol met 0.22.27 een **Databasehost · Test** uit en selecteer die als superuser onder **Instellingen → Databases**. Sla de host op en kies **Diensten op VM testen**. De test controleert PostgreSQL, pgAdmin en de volgorde van de PostgreSQL-toegangsregels. Voor een bestaande host waarvan het datavolume deze regels nog mist, is een afzonderlijke migratie nodig. Gebruik voor de eerste test een nieuwe VM.
+2. Laat interne DNS naar Traefik wijzen en richt een interne HTTPS-router voor pgAdmin in. Laat de router via een afgeschermde verbinding uitkomen op `127.0.0.1:5050` op de database-VM. Een afzonderlijke SSH-tunnel tussen de proxy en de databasehost kan die verbinding leveren. Gebruik een interne entrypoint en een certificaat dat de browser vertrouwt. De installatiepagina schrijft de DNS- en Traefik-configuratie niet zelf.
+3. Sla de interne pgAdmin-URL op, open hem vanaf LAN of VPN, bevestig de werkende route op de installatiepagina en sla opnieuw op.
+4. Geef twee actieve testgebruikers onder **Databasetoegang** elk een limiet, bijvoorbeeld één database. DSEHub maakt een lokaal pgAdmin-account aan. De gebruiker vindt zijn toegang onder **Mijn account → Mijn databases**.
+5. Laat beide gebruikers een database maken. Voeg in pgAdmin een server toe met host `olympra-postgres`, poort `5432` en de toegewezen databasenaam als onderhoudsdatabase. Gebruik de persoonlijke PostgreSQL-inloggegevens uit DSEHub. Maak een tabel in `public` en controleer dat het aparte applicatieaccount gegevens kan lezen en wijzigen. Dat account heeft geen DDL-rechten. PostgreSQL blijft binnen het Docker-netwerk van de VM.
+6. Test met beide logins dat een verbinding naar de database van de ander wordt geweigerd. Zet één gebruiker daarna op limiet **0**. DSEHub blokkeert zijn pgAdmin-account en persoonlijke PostgreSQL-logins, beëindigt zijn PostgreSQL-sessies en behoudt de data en applicatielogins. Trek toegang op deze manier in vóór je een DSEHub-gebruiker deactiveert of verwijdert.
 
 ## Stackcatalogus en centrale database
 
@@ -862,7 +893,65 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.21</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.50</summary>
+
+**0.22.50** · Verwijderen controleert Coolify vooraf en ruimt de koppeling op nadat Proxmox de VM heeft verwijderd.
+
+**0.22.49** · Bij het opruimen van een verdwenen VM verwijdert Coolify de koppeling zonder SSH naar de oude VM.
+
+**0.22.48** · Een upgrade gebruikt de actuele Coolify-bootstrap bij het vernieuwen van het servicetoken.
+
+**0.22.47** · Het Coolify-servicetoken krijgt het delete-recht voor gecontroleerde ontkoppeling. Een geweigerde verwijdering toont HTTP 403 met uitleg.
+
+**0.22.46** · De verwijderdialoog toont de actuele VM-status en geeft bij fouten de betreffende stap of HTTP-status.
+
+**0.22.45** · VM-verwijdering ruimt databasetoegang en lege Coolify-koppelingen op.
+
+**0.22.44** · De tegel Actieve taken opent een overzicht van actieve taken.
+
+**0.22.43** · De rode knop VM verwijderen staat naast de servertabs. De dialoog toont de controles, vraagt om `DELETE` en geeft feedback tijdens het verwijderverzoek.
+
+**0.22.42** · pgAdmin is op Test-databasehosts bereikbaar via het privé-IP van de VM en poort 5050.
+
+**0.22.41** · De teller Actieve taken telt voor superusers ook VM-uitrollen in de wachtrij en in uitvoering.
+
+**0.22.40** · De Databasehost-wizard geeft aanpasbare vCPU- en RAM-voorstellen voor lage, gemiddelde en hoge gelijktijdige belasting. Voor Test staat Laag vooraf geselecteerd.
+
+**0.22.39** · Het Databasehost-profiel stelt 2 vCPU, 4 GB RAM en 40 GiB schijf voor. De wizard en API vereisen minimaal 2 vCPU, 4 GB RAM en 30 GiB schijf. Voor licht testgebruik toont de wizard een indicatie van 1–5 kleine databases.
+
+**0.22.38** · Genummerde voortgangsbalk voor VM-uitrol.
+
+**0.22.37** · VM-uitrol in vier stappen met afzonderlijke keuzes voor VM-profiel en omgeving.
+
+**0.22.36** · Na lokaal aanmelden opent de werkruimte op hetzelfde domein.
+
+**0.22.35** · Compacte Ubuntu-update- en upgrademeldingen in de gedeelde SSH-banner.
+
+**0.22.34** · Kleuraccenten in de SSH-welkomsttekst op de hub en nieuwe VM’s.
+
+**0.22.33** · Nieuwe VM’s krijgen tijdens de bootstrap dezelfde SSH-welkomsttekst als de hub.
+
+**0.22.32** · Olympra-contourbanner en ontdubbeling van de SSH-systeeminformatie.
+
+**0.22.31** · De hubinstaller wacht bij pakketinstallaties maximaal vijf minuten op de dpkg-vergrendeling.
+
+**0.22.30** · Olympra-logo in de SSH-welkomsttekst.
+
+**0.22.29** · DSE-banner en overzichtelijke systeemgegevens bij SSH-aanmelding.
+
+**0.22.28** · Compacte SSH-welkomsttekst op de Olympra-hub.
+
+**0.22.27** · Installatiepagina voor Test-databases met persoonlijke pgAdmin-accounts, quota, databasezelfservice en intrekken van toegang.
+
+**0.22.26** · Instellingenpagina voor een Test-databasehost, interne pgAdmin-URL en bereikbaarheidscontrole op de VM.
+
+**0.22.25** · VM-profiel Databasehost · Test met PostgreSQL en pgAdmin.
+
+**0.22.24** · Groepen, gebruikers en Proxmox-resourcepools kiezen bij een nieuwe VM.
+
+**0.22.23** · RAM-keuzelijst van 1 tot en met 20 GB bij het aanmaken van een VM.
+
+**0.22.22** · Proxmox-tellers in dezelfde kaartstijl als Beschikbaarheid.
 
 **0.22.21** · Wachtwoordherstel via SMTP voor actieve lokale accounts zonder Authentik-koppeling.
 
@@ -916,7 +1005,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.21.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.50.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

@@ -23,8 +23,9 @@ class ManagedServer extends Model
 
     public function visibleTo(User $user): bool
     {
-        return $user->is_active && in_array($user->role, ['admin', 'operator', 'viewer'], true) && ($user->isSuperUser() || in_array($user->subject, $this->subjects ?? [], true)
-            || count(array_intersect($user->groups ?? [], $this->groups ?? [])) > 0);
+        return $user->is_active && in_array($user->role, ['admin', 'operator', 'viewer'], true)
+            && ($user->isSuperUser() || (! $this->database_host && (in_array($user->subject, $this->subjects ?? [], true)
+                || count(array_intersect($user->groups ?? [], $this->groups ?? [])) > 0)));
     }
 
     public function isHub(): bool
@@ -48,7 +49,7 @@ class ManagedServer extends Model
 
     public function deployableBy(User $user): bool
     {
-        return ! $this->isHub() && $this->manageableBy($user);
+        return ! $this->isHub() && ! $this->database_host && $this->manageableBy($user);
     }
 
     public function manageableBy(User $user): bool
@@ -58,7 +59,7 @@ class ManagedServer extends Model
 
     public function acceptsStacksFrom(User $user): bool
     {
-        return ! $this->isHub() && ! $this->retiring_at && ($this->coolify['state'] ?? '') === 'ready'
+        return ! $this->isHub() && ! $this->database_host && ! $this->retiring_at && ($this->coolify['state'] ?? '') === 'ready'
             && ($this->deployableBy($user) || (($this->coolify['selfService'] ?? false) && $this->visibleTo($user)));
     }
 }
