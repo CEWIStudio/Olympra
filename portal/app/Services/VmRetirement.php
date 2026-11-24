@@ -41,7 +41,8 @@ class VmRetirement
         return ['name' => $server->name, 'vmid' => $provision->vmid, 'node' => $provision->plan['node'],
             'state' => $guest ? ($guest['status'] ?? 'unknown') : 'missing',
             'canDeleteGuest' => $this->canDeleteGuest($provision),
-            'pending' => isset($retirement['task']), 'uncertain' => ($retirement['phase'] ?? '') === 'submitting',
+            'pending' => isset($retirement['task']) || isset($retirement['shutdownTask']),
+            'uncertain' => in_array($retirement['phase'] ?? '', ['submitting', 'starting_shutdown'], true),
             'blockers' => $this->blockers($server, $provision),
             'kuma' => (bool) $server->kuma_monitor_id,
             'coolify' => $this->canUnlinkCoolify($server),
@@ -64,16 +65,23 @@ class VmRetirement
             $api = $this->api($provision);
             $guest = $this->guest($api, $provision);
             $retirement = $provision->result['retirement'] ?? [];
+            $base = '/nodes/'.rawurlencode($provision->plan['node']).'/qemu/'.$provision->vmid;
             if ($mode === 'cancel') {
                 abort_unless($server->retiring_at && $guest && $this->canDeleteGuest($provision), 409, 'Alleen een nog bestaande, geïdentificeerde VM kan worden vrijgegeven.');
                 app(OpenTofuRunner::class)->assertOwnership($provision);
                 if (isset($retirement['task'])) {
                     $task = $this->task($api, $provision, $retirement['task']);
                     abort_unless(($task['status'] ?? '') === 'stopped' && ($task['exitstatus'] ?? '') !== 'OK' && ! empty($task['exitstatus']), 409, 'Proxmox heeft de taak nog niet als mislukt bevestigd.');
+                } elseif (isset($retirement['shutdownTask'])) {
+                    $task = $this->task($api, $provision, $retirement['shutdownTask']);
+                    abort_unless(($task['status'] ?? '') === 'stopped', 409, 'De shutdown-taak loopt nog.');
                 } else {
                     abort_unless($server->retiring_at < now()->subMinutes(3)->toDateTimeString(), 409, 'Wacht minimaal drie minuten en controleer de Proxmox-taken.');
                     $tasks = $api->request('GET', '/nodes/'.rawurlencode($provision->plan['node']).'/tasks', ['source' => 'active', 'vmid' => $provision->vmid]);
                     abort_unless($tasks === [], 409, 'Proxmox meldt nog actieve of onbekende taken voor deze VM.');
+                }
+                if (! empty($retirement['restoreProtection'])) {
+                    $api->request('PUT', $base.'/config', ['protection' => 1]);
                 }
                 $this->releaseReservation($server, $provision, $actor);
 
@@ -91,27 +99,57 @@ class VmRetirement
                 abort_if($guest, 409, 'De VM is nog zichtbaar in Proxmox. Controleer de Proxmox-taak en het VMID.');
             } elseif ($guest && $mode === 'delete') {
                 abort_unless($this->canDeleteGuest($provision), 409, 'Verwijder deze oudere VM eerst in Proxmox. De oorspronkelijke OpenTofu-identiteit ontbreekt.');
-                abort_if(($retirement['phase'] ?? '') === 'submitting', 409, 'Een eerder verwijderverzoek is niet bevestigd. Controleer de VM en taken in Proxmox.');
-                abort_unless(($guest['status'] ?? '') === 'stopped', 409, 'Schakel de VM eerst uit in Proxmox.');
+                abort_if(in_array($retirement['phase'] ?? '', ['submitting', 'starting_shutdown'], true), 409, 'Een eerder Proxmox-verzoek is niet bevestigd. Controleer de taakstatus.');
+                $status = $guest['status'] ?? '';
+                abort_unless(in_array($status, ['running', 'stopped'], true), 409, 'Proxmox meldt geen ondersteunde VM-status voor verwijdering.');
                 app(OpenTofuRunner::class)->assertOwnership($provision);
+                if (isset($retirement['shutdownTask'])) {
+                    $shutdown = $this->task($api, $provision, $retirement['shutdownTask']);
+                    if (($shutdown['status'] ?? '') !== 'stopped') {
+                        return ['state' => 'pending', 'phase' => 'shutdown'];
+                    }
+                    if (($shutdown['exitstatus'] ?? '') !== 'OK'
+                        || ($api->request('GET', $base.'/status/current')['status'] ?? '') !== 'stopped') {
+                        $this->releaseReservation($server, $provision, $actor);
+                        abort(409, 'De VM is niet netjes uitgeschakeld. De verwijdering is gestopt.');
+                    }
+                    $status = 'stopped';
+                }
                 if ($this->canUnlinkCoolify($server)) {
                     $this->reserve($server, $provision, $actor, ['phase' => 'preparing']);
                     $step = 'Coolify-koppeling controleren';
                     app(CoolifyIntegration::class)->unlink($server, checkOnly: true);
                 }
+                if ($status === 'running') {
+                    $step = 'VM netjes uitschakelen';
+                    $this->reserve($server, $provision, $actor, ['phase' => 'starting_shutdown']);
+                    $shutdown = $api->request('POST', $base.'/status/shutdown', ['timeout' => 60, 'forceStop' => 0]);
+                    abort_unless(is_string($shutdown) && str_starts_with($shutdown, 'UPID:'), 502, 'Proxmox heeft de shutdown-taak niet bevestigd.');
+                    $provision->update(['result' => [...($provision->result ?? []), 'retirement' => ['phase' => 'shutdown', 'shutdownTask' => $shutdown]]]);
+
+                    return ['state' => 'pending', 'phase' => 'shutdown'];
+                }
+                $step = 'Verwijderbeveiliging controleren';
+                $config = $api->request('GET', $base.'/config');
+                $restoreProtection = ! empty($config['protection']);
+                $this->reserve($server, $provision, $actor, ['phase' => 'submitting', 'restoreProtection' => $restoreProtection]);
+                if ($restoreProtection) {
+                    $api->request('PUT', $base.'/config', ['protection' => 0]);
+                }
                 $step = 'Verwijderverzoek naar Proxmox sturen';
-                $this->reserve($server, $provision, $actor, ['phase' => 'submitting']);
-                $base = '/nodes/'.rawurlencode($provision->plan['node']).'/qemu/'.$provision->vmid;
                 try {
                     $task = $api->request('DELETE', $base);
                 } catch (HttpExceptionInterface $error) {
                     if ($error->getStatusCode() === 422) {
+                        if ($restoreProtection) {
+                            $api->request('PUT', $base.'/config', ['protection' => 1]);
+                        }
                         $this->releaseReservation($server, $provision, $actor);
                     }
                     throw $error;
                 }
                 abort_unless(is_string($task) && str_starts_with($task, 'UPID:'), 502, 'De Proxmox-taak is niet bevestigd. Controleer Proxmox voordat je verdergaat.');
-                $provision->update(['result' => [...($provision->result ?? []), 'retirement' => ['phase' => 'pending', 'task' => $task]]]);
+                $provision->update(['result' => [...($provision->result ?? []), 'retirement' => ['phase' => 'pending', 'task' => $task, 'restoreProtection' => $restoreProtection]]]);
 
                 return ['state' => 'pending'];
             } else {

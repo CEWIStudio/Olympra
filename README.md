@@ -4,7 +4,7 @@ Olympra is een infrastructuurhub voor het uitrollen van virtuele machines, het b
 
 De beheercomponenten draaien op **één Olympra-server**. Proxmox verzorgt de virtuele machines; een eigen GitLab, een bestaande Zabbix-server en optioneel Authentik worden via de instellingen gekoppeld. De hub kan zelf een VM of fysieke server zijn.
 
-**Huidige pakketversie: 0.22.51 · Status: ontwikkel- en testversie.**
+**Huidige pakketversie: 0.22.53 · Status: ontwikkel- en testversie.**
 
 Begin in een afgeschermde testomgeving en doorloop de [acceptatietests](#acceptatietests). In [VERIFICATION.md](VERIFICATION.md) staan de uitgevoerde controles en de open praktijktests.
 
@@ -188,13 +188,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.51.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.53.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.51.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.53.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -893,7 +893,11 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.51</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.53</summary>
+
+**0.22.53** · Na afronding van de shutdown vraagt Olympra de actuele VM-status opnieuw op.
+
+**0.22.52** · Olympra schakelt een VM na bevestiging netjes uit, heft zo nodig de verwijderbeveiliging op en volgt de verwijdertaak in de dialoog.
 
 **0.22.51** · Proxmox-verwijderverzoeken worden zonder JSON-body verstuurd.
 
@@ -1007,7 +1011,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.51.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.53.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

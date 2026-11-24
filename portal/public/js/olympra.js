@@ -1857,7 +1857,7 @@ function vmRetirementAction(id, retiring) {
     const missing = target.state === 'missing';
     preview.replaceChildren(node('p', target.name+' · '+target.node+' · VMID '+target.vmid));
     preview.append(node('p', missing ? 'Deze VM is niet zichtbaar in Proxmox. Controleer in Proxmox of het VMID daadwerkelijk verwijderd is.'
-      : target.canDeleteGuest ? (target.state === 'stopped' ? 'De VM staat uit. Proxmox verwijdert de VM en de bijbehorende schijven.' : 'Stop de VM eerst. Proxmox verwijdert daarna de VM en de bijbehorende schijven.')
+      : target.canDeleteGuest ? (target.state === 'stopped' ? 'De VM staat uit. Olympra zet zo nodig de verwijderbeveiliging uit. Proxmox verwijdert de VM en de bijbehorende schijven.' : 'Olympra schakelt de VM netjes uit voordat Proxmox de VM en de bijbehorende schijven verwijdert.')
         : 'Deze oudere VM heeft geen vastgelegde OpenTofu-identiteit. Verwijder haar eerst in Proxmox en controleer daarna opnieuw.'));
     if (target.coolify) preview.append(node('p', 'Olympra ontkoppelt de eigen Coolify-registratie als daar geen resources meer op staan.'));
     const registrations = [target.kuma && 'Kuma-monitor', target.zabbix && 'Zabbix-registratie',
@@ -1866,7 +1866,7 @@ function vmRetirementAction(id, retiring) {
     for (const blocker of target.blockers) preview.append(node('p', blocker, 'monitoring-warning'));
     if (target.uncertain && !missing) preview.append(node('p', 'Controleer eerst het eerdere verwijderverzoek in Proxmox.', 'monitoring-warning'));
     if (target.blockers.length) return;
-    if (!missing && !target.pending && !target.uncertain && (!target.canDeleteGuest || target.state !== 'stopped')) return;
+    if (!missing && !target.pending && !target.uncertain && (!target.canDeleteGuest || !['running', 'stopped'].includes(target.state))) return;
     if ((target.pending || target.uncertain) && !missing) {
       preview.append(button('VM-beheer hervatten', async () => {
         if (!confirm('Heb je in Proxmox bevestigd dat de VM behouden is en er geen verwijdertaak meer loopt?')) return;
@@ -1889,7 +1889,16 @@ function vmRetirementAction(id, retiring) {
       status.textContent = 'Verwijderverzoek verwerken…';
       let result;
       try {
-        result = await api(path, 'POST', {mode: missing ? 'cleanup' : 'delete', confirmation: String(target.vmid)});
+        const payload = {mode: missing ? 'cleanup' : 'delete', confirmation: String(target.vmid)};
+        result = await api(path, 'POST', payload);
+        for (let attempt = 0; result.state === 'pending' && attempt < 10; attempt++) {
+          status.textContent = result.phase === 'shutdown'
+            ? 'Proxmox schakelt de VM netjes uit…'
+            : 'Proxmox verwijdert de VM…';
+          await new Promise(resolve => setTimeout(resolve, 8000));
+          if (!dialog.open) return;
+          result = await api(path, 'POST', payload);
+        }
       } catch (error) {
         status.textContent = error.message;
         close.disabled = confirmation.disabled = remove.disabled = false;
@@ -1898,7 +1907,9 @@ function vmRetirementAction(id, retiring) {
       dialog.close();
       if (result.state === 'pending') {
         await serverPage(id, 'infrastructure');
-        notice('Proxmox verwerkt de verwijdering. Open Verwijdering afronden om de taak te controleren.');
+        notice(result.phase === 'shutdown'
+          ? 'Proxmox schakelt de VM netjes uit. Open Verwijdering afronden om verder te gaan.'
+          : 'Proxmox verwerkt de verwijdering. Open Verwijdering afronden om de taak te controleren.');
       } else {
         await navigate('servers');
         notice('VM-registratie opgeruimd.');

@@ -90,20 +90,31 @@ class OpenTofuTest extends TestCase
         $rejected = true;
         $taskFailed = false;
         $uuid = (string) Str::uuid();
+        $protected = true;
         Http::swap(new HttpFactory);
         Http::preventStrayRequests();
-        Http::fake(function ($request) use (&$removed, &$stopped, &$rejected, &$taskFailed, &$uuid) {
+        Http::fake(function ($request) use (&$removed, &$stopped, &$rejected, &$taskFailed, &$uuid, &$protected) {
             if (str_ends_with($request->url(), '/cluster/resources')) {
                 return Http::response(['data' => $removed ? [] : [['type' => 'qemu', 'vmid' => 101, 'node' => 'pve1', 'name' => 'web-01', 'status' => $stopped ? 'stopped' : 'running']]]);
             }
             if (str_ends_with($request->url(), '/qemu/101/config')) {
-                return Http::response(['data' => ['smbios1' => 'uuid='.$uuid]]);
+                if ($request->method() === 'PUT') {
+                    $protected = (bool) $request['protection'];
+                }
+                return Http::response(['data' => ['smbios1' => 'uuid='.$uuid, 'protection' => (int) $protected]]);
+            }
+            if (str_ends_with($request->url(), '/qemu/101/status/shutdown')) {
+                $this->assertSame(0, $request['forceStop']);
+                return Http::response(['data' => 'UPID:pve1:shutdown']);
             }
             if ($request->method() === 'DELETE' && str_ends_with($request->url(), '/qemu/101')) {
                 $this->assertSame('', $request->body());
                 return $rejected ? Http::response([], 403) : Http::response(['data' => 'UPID:pve1:test']);
             }
             if (str_contains($request->url(), '/tasks/') && str_ends_with($request->url(), '/status')) {
+                if (str_contains(rawurldecode($request->url()), 'UPID:pve1:shutdown')) {
+                    return Http::response(['data' => ['status' => 'stopped', 'exitstatus' => 'ERROR']]);
+                }
                 return Http::response(['data' => $taskFailed ? ['status' => 'stopped', 'exitstatus' => 'ERROR'] : ($removed ? ['status' => 'stopped', 'exitstatus' => 'OK'] : ['status' => 'running'])]);
             }
         });
@@ -117,6 +128,12 @@ class OpenTofuTest extends TestCase
         $stopped = true;
         $this->postJson($path, $input)->assertConflict();
         $uuid = $desired['uuid'];
+        $stopped = false;
+        $this->postJson($path, $input)->assertOk()->assertJsonPath('phase', 'shutdown');
+        $this->assertTrue($protected);
+        $this->postJson($path, $input)->assertConflict();
+        $this->assertNull($server->fresh()->retiring_at);
+        $stopped = true;
 
         $app = Application::create(['server_id' => $server->id, 'user_id' => $admin->id, 'slug' => 'blocked', 'project' => 1, 'port' => 20000, 'container_port' => 80]);
         $this->postJson($path, $input)->assertConflict();
@@ -124,6 +141,7 @@ class OpenTofuTest extends TestCase
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
 
         $this->postJson($path, $input)->assertUnprocessable();
+        $this->assertTrue($protected);
         $this->assertNull($server->fresh()->retiring_at);
         $rejected = false;
         $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
