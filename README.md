@@ -485,10 +485,10 @@ Kies in pgAdmin **PostgreSQL · Test** en gebruik het PostgreSQL-wachtwoord om t
 
 1. Rol met 0.22.27 een **Databasehost · Test** uit en selecteer die als superuser onder **Instellingen → Databases**. Sla de host op en kies **Diensten op VM testen**. De test controleert PostgreSQL, pgAdmin en de volgorde van de PostgreSQL-toegangsregels. Voor een bestaande host waarvan het datavolume deze regels nog mist, is een afzonderlijke migratie nodig. Gebruik voor de eerste test een nieuwe VM.
 2. Laat interne DNS naar Traefik wijzen en richt een interne HTTPS-router voor pgAdmin in. Laat de router via een afgeschermde verbinding uitkomen op `127.0.0.1:5050` op de database-VM. Een afzonderlijke SSH-tunnel tussen de proxy en de databasehost kan die verbinding leveren. Gebruik een interne entrypoint en een certificaat dat de browser vertrouwt. De installatiepagina schrijft de DNS- en Traefik-configuratie niet zelf.
-3. Sla de interne pgAdmin-URL op, open hem vanaf LAN of VPN, bevestig de werkende route op de installatiepagina en sla opnieuw op.
-4. Geef twee actieve testgebruikers onder **Databasetoegang** elk een limiet, bijvoorbeeld één database. DSEHub maakt een lokaal pgAdmin-account aan. De gebruiker vindt zijn toegang onder **Mijn account → Mijn databases**.
+3. Open pgAdmin vanaf LAN of VPN, bevestig het adres op de installatiepagina en sla op. Laat de HTTPS-URL leeg om voor een Test-host het privé-IP op poort 5050 te gebruiken. De verbinding via dat adres gebruikt HTTP.
+4. Stel onder **Databasezelfservice** de standaardlimiet in. Alle actieve Olympra-gebruikers kunnen daarna onder **Mijn account → Mijn databases** hun eigen database maken. Olympra maakt bij de eerste aanvraag een persoonlijk pgAdmin-account aan.
 5. Laat beide gebruikers een database maken. Voeg in pgAdmin een server toe met host `olympra-postgres`, poort `5432` en de toegewezen databasenaam als onderhoudsdatabase. Gebruik de persoonlijke PostgreSQL-inloggegevens uit DSEHub. Maak een tabel in `public` en controleer dat het aparte applicatieaccount gegevens kan lezen en wijzigen. Dat account heeft geen DDL-rechten. PostgreSQL blijft binnen het Docker-netwerk van de VM.
-6. Test met beide logins dat een verbinding naar de database van de ander wordt geweigerd. Zet één gebruiker daarna op limiet **0**. DSEHub blokkeert zijn pgAdmin-account en persoonlijke PostgreSQL-logins, beëindigt zijn PostgreSQL-sessies en behoudt de data en applicatielogins. Trek toegang op deze manier in vóór je een DSEHub-gebruiker deactiveert of verwijdert.
+6. Test met beide logins dat een verbinding naar de database van de ander wordt geweigerd. Na een expliciete intrekking kan de gebruiker via zelfservice geen nieuwe databases meer aanvragen. Bij intrekking, deactivering of verwijdering blokkeert de hub de persoonlijke databasetoegang direct in het portaal. De geplande taak probeert de pgAdmin- en persoonlijke PostgreSQL-logins uit te schakelen en PostgreSQL-sessies te beëindigen totdat de databasehost reageert. Data en applicatielogins blijven behouden.
 
 ## Stackcatalogus en centrale database
 
@@ -893,7 +893,9 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.53</summary>
+<summary>Wijzigingen sinds 0.22.1</summary>
+
+**Onderhoud op main** · Accountblokkering werkt ook bij een onbereikbare databasehost. Databasezelfservice respecteert een expliciete intrekking. VM-registratie wordt atomair opgeslagen. Bij een mislukte pgAdmin-wijziging wordt de vorige container hersteld.
 
 **0.22.53** · Na afronding van de shutdown vraagt Olympra de actuele VM-status opnieuw op.
 

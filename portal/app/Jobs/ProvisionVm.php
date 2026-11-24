@@ -24,6 +24,7 @@ use App\Services\ZabbixRegistration;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class ProvisionVm implements ShouldQueue
@@ -152,36 +153,55 @@ class ProvisionVm implements ShouldQueue
             }
             $snapshot = $target->run($server, ['action' => 'inventory']);
             $server->snapshot = $snapshot;
-            $server->save();
-            foreach (['access' => $accessResult, 'software' => $softwareResult] as $action => $ansibleResult) {
-                if ($ansibleResult !== null) {
-                    ManagementRun::create(['server_id' => $server->id, 'user_id' => $action === 'access' ? null : $user->id, 'system_access' => $action === 'access', 'action' => $action, 'state' => 'succeeded',
-                        'plan' => ['source' => $action === 'access' ? $accessSource : $plan['sourceSoftware'], ...($action === 'access' ? ['policyHash' => app(AutomaticSshAccess::class)->fingerprint($server->ssh_access)] : [])], 'result' => $ansibleResult]);
+            DB::transaction(function () use ($server, $row, $user, $accessResult, $softwareResult, $accessSource, $plan, $host): void {
+                $server->save();
+                foreach (['access' => $accessResult, 'software' => $softwareResult] as $action => $ansibleResult) {
+                    if ($ansibleResult !== null) {
+                        ManagementRun::create(['server_id' => $server->id, 'user_id' => $action === 'access' ? null : $user->id, 'system_access' => $action === 'access', 'action' => $action, 'state' => 'succeeded',
+                            'plan' => ['source' => $action === 'access' ? $accessSource : $plan['sourceSoftware'], ...($action === 'access' ? ['policyHash' => app(AutomaticSshAccess::class)->fingerprint($server->ssh_access)] : [])], 'result' => $ansibleResult]);
+                    }
                 }
-            }
-
-            $row->update(['state' => 'succeeded', 'stage' => 'ready', 'server_id' => $server->id,
-                'result' => [...($row->result ?? []), 'address' => $host, 'message' => 'VM, Ansible-beheer, SSH-gebruikers en geselecteerde standaardsoftware zijn ingericht.']]);
-            app(KumaMonitoring::class)->queueRegistration($server);
-            AutomaticSshAccess::changed();
-            try {
-                app(ZabbixRegistration::class)->queue($server);
-            } catch (\Throwable) {
-                ZabbixHostRegistration::firstOrCreate(['server_id' => $server->id], ['state' => 'failed', 'plan' => [], 'result' => ['error' => 'Hostregistratie kon niet worden ingepland. Controleer de API-instellingen en probeer registratie opnieuw.']]);
-                AuditEvent::record('system:zabbix', 'zabbix.registration.not_queued', $server->id);
-            }
-            AuditEvent::record($user->subject, 'vm.succeeded', $row->id);
+                $row->update(['state' => 'succeeded', 'stage' => 'ready', 'server_id' => $server->id,
+                    'result' => [...($row->result ?? []), 'address' => $host, 'message' => 'VM, Ansible-beheer, SSH-gebruikers en geselecteerde standaardsoftware zijn ingericht.']]);
+            });
         } catch (\Throwable $exception) {
             $reason = $exception instanceof HttpExceptionInterface ? $exception->getMessage().' ' : '';
+            $row->refresh();
             $row->update(['state' => 'failed', 'result' => [...($row->result ?? []), 'error' => 'Uitrol mislukt bij '.$row->stage.'. '.$reason.'VMID '.$row->vmid.' wordt niet automatisch verwijderd of opnieuw gebruikt. Controleer Proxmox en eventueel /var/log/olympra-bootstrap.log op de gast.']]);
             AuditEvent::record((string) $row->user_id, 'vm.failed', $row->id);
+
+            return;
         } finally {
             $lock->release();
+        }
+
+        foreach ([
+            fn () => app(KumaMonitoring::class)->queueRegistration($server),
+            fn () => AutomaticSshAccess::changed(),
+            fn () => $this->queueZabbix($server),
+            fn () => AuditEvent::record($user->subject, 'vm.succeeded', $row->id),
+        ] as $followUp) {
+            try {
+                $followUp();
+            } catch (\Throwable $error) {
+                report($error);
+            }
+        }
+    }
+
+    private function queueZabbix(ManagedServer $server): void
+    {
+        try {
+            app(ZabbixRegistration::class)->queue($server);
+        } catch (\Throwable $error) {
+            ZabbixHostRegistration::firstOrCreate(['server_id' => $server->id], ['state' => 'failed', 'plan' => [], 'result' => ['error' => 'Hostregistratie kon niet worden ingepland. Controleer de API-instellingen en probeer registratie opnieuw.']]);
+            AuditEvent::record('system:zabbix', 'zabbix.registration.not_queued', $server->id);
+            report($error);
         }
     }
 
     public function failed(?\Throwable $exception): void
     {
-        VmProvision::whereKey($this->provisionId)->update(['state' => 'interrupted', 'result' => json_encode(['error' => 'Worker gestopt of timeout bereikt. Controleer het VMID op Proxmox; geen automatische herhaling.'])]);
+        VmProvision::whereKey($this->provisionId)->whereIn('state', ['queued', 'running'])->update(['state' => 'interrupted', 'result' => json_encode(['error' => 'Worker gestopt of timeout bereikt. Controleer het VMID op Proxmox; geen automatische herhaling.'])]);
     }
 }

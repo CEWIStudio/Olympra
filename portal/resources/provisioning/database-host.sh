@@ -64,7 +64,7 @@ start_service() {
   local name=$1
   shift
   if docker container inspect "$name" >/dev/null 2>&1; then
-    [[ $(docker inspect --format '{{index .Config.Labels "nl.olympra.profile"}}' "$name") == database-test ]]
+    [[ $(docker inspect --format '{{index .Config.Labels "nl.olympra.profile"}}' "$name") == database-test ]] || return 1
     docker start "$name" >/dev/null
   else
     docker run --detach --name "$name" --network "$network" --restart unless-stopped \
@@ -98,32 +98,37 @@ start_pgadmin() {
   dpage/pgadmin4:9.19.0
 }
 
+wait_for_services() {
+  local attempt
+  for ((attempt=0; attempt<30; attempt++)); do
+    if docker exec olympra-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 &&
+       [[ $(curl --fail --silent --max-time 2 --output /dev/null --write-out '%{http_code}' "http://${pgadmin_lan_ip:-127.0.0.1}:5050/login") == 200 ]]; then
+      printf '%s\n' 'PostgreSQL en pgAdmin zijn gereed.'
+      return 0
+    fi
+    sleep 2
+  done
+  printf '%s\n' 'PostgreSQL of pgAdmin is niet op tijd beschikbaar.' >&2
+  return 1
+}
+
 if [[ -n $pgadmin_lan_ip ]] && docker container inspect olympra-pgadmin >/dev/null 2>&1; then
   [[ $(docker inspect --format '{{index .Config.Labels "nl.olympra.profile"}}' olympra-pgadmin) == database-test ]]
   bindings=$(docker inspect --format '{{range (index .HostConfig.PortBindings "80/tcp")}}{{println .HostIp .HostPort}}{{end}}' olympra-pgadmin)
   if ! grep -Fxq "$pgadmin_lan_ip 5050" <<< "$bindings"; then
     docker rename olympra-pgadmin olympra-pgadmin-previous
     docker stop olympra-pgadmin-previous >/dev/null
-    if ! start_pgadmin; then
+    if ! start_pgadmin || ! wait_for_services; then
       docker rm -f olympra-pgadmin >/dev/null 2>&1 || true
       docker rename olympra-pgadmin-previous olympra-pgadmin
       docker start olympra-pgadmin >/dev/null
       exit 1
     fi
     docker rm olympra-pgadmin-previous >/dev/null
+    exit 0
   fi
 fi
 start_pgadmin
 
-for ((attempt=0; attempt<60; attempt++)); do
-  if docker exec olympra-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 &&
-     curl --fail --silent --max-time 2 http://127.0.0.1:5050/misc/ping >/dev/null &&
-     { [[ -z $pgadmin_lan_ip ]] || curl --fail --silent --max-time 2 "http://$pgadmin_lan_ip:5050/misc/ping" >/dev/null; }; then
-    printf '%s\n' 'PostgreSQL en pgAdmin zijn gereed.'
-    exit 0
-  fi
-  sleep 2
-done
-printf '%s\n' 'PostgreSQL of pgAdmin is niet op tijd beschikbaar.' >&2
-exit 1
+wait_for_services
 DATABASE_HOST

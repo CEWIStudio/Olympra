@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\TestDatabaseAccess;
 use App\Models\User;
@@ -13,61 +14,115 @@ class TestDatabaseAccessService
 {
     public function __construct(private TestDatabaseHost $host) {}
 
+    public static function selfServiceQuota(array $setup, ?ManagedServer $host): int
+    {
+        return ! empty($setup['checked']) && TestDatabaseHost::pgAdminUrl($setup, $host) !== ''
+            ? (int) ($setup['defaultQuota'] ?? 1) : 0;
+    }
+
     public function change(User $user, int $quota): void
     {
+        if ($quota === 0) {
+            DB::transaction(function () use ($user): void {
+                $current = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                $current->forceFill(['test_database_quota' => 0])->save();
+                $this->markRevoked($current->id);
+            });
+
+            return;
+        }
+
         Cache::lock('test-database-setup', 120)->block(5, function () use ($user, $quota): void {
             $configuration = Setting::current();
             $setup = $configuration['databaseHostSetup'] ?? [];
-            $access = TestDatabaseAccess::find($user->id);
-            if ($quota === 0 && ! $access) {
-                return;
-            }
-
-            if ($quota > 0) {
-                abort_unless($user->fresh()?->is_active && ! empty($setup['checked']) && ! empty($setup['routeConfirmed']),
-                    422, 'Rond de database-installatie af en kies een actief account.');
-                $this->host->provision($configuration, $setup['hostId'] ?? '');
-            }
-
-            if ($quota > 0) {
-                $access = DB::transaction(function () use ($user, $access, $setup, $quota): TestDatabaseAccess {
-                    abort_unless(User::whereKey($user->id)->lockForUpdate()->first()?->is_active, 422, 'Dit account is niet actief.');
-                    $record = $access ?? new TestDatabaseAccess([
-                        'user_id' => $user->id, 'host_id' => $setup['hostId'],
-                        'enabled' => false, 'credentials' => [
-                            'pgadmin' => 'dse-'.bin2hex(random_bytes(10)).'@example.com',
-                            'pgadminPassword' => Str::password(32, symbols: false), 'databases' => [],
-                        ],
-                    ]);
-                    $record->quota = $quota;
-                    $record->save();
-
-                    return $record;
-                });
-            }
-            if ($quota > 0 && $access->enabled) {
-                return;
-            }
-
-            $access->update(['enabled' => false]);
-            if ($quota > 0) {
-                $this->host->verify($configuration, $access->host_id);
-            }
-            $this->setRemoteAccess($configuration, $access, $quota > 0);
-            $access->update(['quota' => $quota, 'enabled' => $quota > 0]);
+            $host = ManagedServer::find($setup['hostId'] ?? '');
+            abort_unless(self::selfServiceQuota($setup, $host) > 0, 422, 'Rond de database-installatie af.');
+            $this->activate($configuration, $user, $setup['hostId'], $quota, explicitGrant: true);
         });
+    }
+
+    public static function accessQuota(User $user, ?TestDatabaseAccess $access, int $default): int
+    {
+        return $access?->quota === 0 ? 0 : ($user->test_database_quota ?? $default);
+    }
+
+    // The caller holds the user row lock in the same transaction as the account change.
+    public function markRevoked(int $userId): void
+    {
+        TestDatabaseAccess::whereKey($userId)->where('quota', '>', 0)->update([
+            'enabled' => false, 'quota' => 0, 'revocation_pending' => true,
+        ]);
+    }
+
+    public function retryRevocations(): void
+    {
+        foreach (TestDatabaseAccess::where('revocation_pending', true)->lazyById(100, 'user_id') as $record) {
+            try {
+                Cache::lock('test-database-setup', 120)->block(5, function () use ($record): void {
+                    $access = TestDatabaseAccess::whereKey($record->user_id)->where('revocation_pending', true)->first();
+                    if ($access) {
+                        $this->setRemoteAccess(Setting::current(), $access, false);
+                        $access->update(['revocation_pending' => false]);
+                    }
+                });
+            } catch (\Throwable $error) {
+                report($error);
+            }
+        }
+    }
+
+    private function activate(array $configuration, User $user, string $hostId, int $quota, bool $explicitGrant = false): TestDatabaseAccess
+    {
+        $this->host->provision($configuration, $hostId);
+        $record = DB::transaction(function () use ($user, $hostId, $quota, $explicitGrant): TestDatabaseAccess {
+            $current = User::whereKey($user->id)->lockForUpdate()->first();
+            abort_unless($current?->is_active, 403);
+            $access = TestDatabaseAccess::find($user->id);
+            abort_if($access && $access->host_id !== $hostId, 409, 'Je toegang hoort bij een andere databasehost.');
+            $effectiveQuota = $explicitGrant ? $quota : self::accessQuota($current, $access, $quota);
+            abort_unless($effectiveQuota > 0, 403, 'Je persoonlijke databasetoegang is ingetrokken.');
+            $record = $access ?? new TestDatabaseAccess([
+                'user_id' => $user->id, 'host_id' => $hostId, 'enabled' => false,
+                'credentials' => ['pgadmin' => 'dse-'.bin2hex(random_bytes(10)).'@example.com',
+                    'pgadminPassword' => Str::password(32, symbols: false), 'databases' => []],
+            ]);
+            $record->quota = $effectiveQuota;
+            $record->save();
+            if ($explicitGrant) {
+                $current->forceFill(['test_database_quota' => $effectiveQuota])->save();
+            }
+
+            return $record;
+        });
+        if (! $record->enabled) {
+            $this->host->verify($configuration, $record->host_id);
+            $this->setRemoteAccess($configuration, $record, true);
+            abort_unless(TestDatabaseAccess::whereKey($record->user_id)->where('quota', '>', 0)
+                ->update(['enabled' => true, 'revocation_pending' => false]), 403, 'Je persoonlijke databasetoegang is ingetrokken.');
+        }
+
+        return $record;
     }
 
     public function create(User $user, string $label): void
     {
         Cache::lock('test-database-setup', 120)->block(5, function () use ($user, $label): void {
             $access = TestDatabaseAccess::find($user->id);
-            abort_unless($user->fresh()?->is_active && $access?->enabled, 403);
+            $user = $user->fresh();
+            abort_unless($user?->is_active, 403);
             $configuration = Setting::current();
+            $setup = $configuration['databaseHostSetup'] ?? [];
+            $host = ManagedServer::find($setup['hostId'] ?? '');
+            $quota = self::selfServiceQuota($setup, $host);
+            abort_unless($quota > 0, 409, 'Databasezelfservice is nog niet ingericht.');
+            $quota = self::accessQuota($user, $access, $quota);
+            abort_unless($quota > 0, 403, 'Je persoonlijke databasetoegang is ingetrokken.');
+            abort_if($access && $access->host_id !== $host->id, 409, 'Je toegang hoort bij een andere databasehost.');
+            $access = $access?->enabled ? $access : $this->activate($configuration, $user, $host->id, $quota);
             $credentials = $access->credentials;
             $existing = collect($credentials['databases'])->firstWhere('label', $label);
             abort_if($existing && $existing['ready'], 422, 'Je hebt al een database met deze naam.');
-            abort_if(! $existing && count($credentials['databases']) >= $access->quota, 422, 'Je databaselimiet is bereikt.');
+            abort_if(! $existing && count($credentials['databases']) >= $quota, 422, 'Je databaselimiet is bereikt.');
             $record = $existing ?? [
                 'label' => $label, 'name' => 'dse_db_'.bin2hex(random_bytes(10)),
                 'password' => Str::password(32, symbols: false),

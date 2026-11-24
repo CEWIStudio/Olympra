@@ -36,6 +36,7 @@ class User extends Authenticatable implements FilamentUser
             'password' => 'hashed',
             'is_active' => 'boolean', 'local_login_enabled' => 'boolean', 'managed_locally' => 'boolean',
             'groups' => 'array',
+            'test_database_quota' => 'integer',
             'authentik_token' => 'encrypted',
             'authentik_refresh_token' => 'encrypted',
             'identity_expires_at' => 'datetime',

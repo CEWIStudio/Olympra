@@ -13,3 +13,9 @@ Schedule::command('olympra:inventory-collect')->everyMinute()->withoutOverlappin
 Schedule::command('olympra:monitoring-poll')->everyMinute()->withoutOverlapping(10);
 Schedule::command('olympra:ssh-reconcile')->everyMinute()->withoutOverlapping(10);
 Schedule::command('olympra:coolify-poll')->everyMinute()->withoutOverlapping(10);
+
+Artisan::command('olympra:database-revocations', function () {
+    app(\App\Services\TestDatabaseAccessService::class)->retryRevocations();
+})->purpose('Trek openstaande persoonlijke databasetoegang in');
+
+Schedule::command('olympra:database-revocations')->everyMinute()->withoutOverlapping()->runInBackground();

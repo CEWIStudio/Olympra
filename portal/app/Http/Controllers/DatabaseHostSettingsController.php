@@ -28,14 +28,10 @@ class DatabaseHostSettingsController extends Controller
         $hosts = ManagedServer::whereKey($ids)->where('database_host', true)->whereNull('retiring_at')
             ->orderBy('name')->get(['id', 'name', 'host']);
 
-        $grants = TestDatabaseAccess::all()->keyBy('user_id');
-        $users = User::orderBy('name')->get(['id', 'name', 'is_active'])->map(fn ($user) => [
-            'id' => $user->id, 'name' => $user->name, 'active' => $user->is_active,
-            'quota' => $grants->get($user->id)?->quota ?? 0, 'enabled' => $grants->get($user->id)?->enabled ?? false,
-        ]);
         return response()->json(['hostId' => $settings['hostId'] ?? null, 'url' => $settings['url'] ?? '',
             'checked' => $settings['checked'] ?? false, 'routeConfirmed' => $settings['routeConfirmed'] ?? false,
-            'hosts' => $hosts, 'users' => $users]);
+            'defaultQuota' => $settings['defaultQuota'] ?? 1,
+            'hosts' => $hosts->map(fn ($row) => [...$row->only(['id', 'name', 'host']), 'lanUrl' => TestDatabaseHost::lanUrl($row->host)])]);
     }
 
     public function save(Request $request, TestDatabaseHost $host): JsonResponse
@@ -45,6 +41,7 @@ class DatabaseHostSettingsController extends Controller
             'hostId' => 'required|uuid',
             'url' => ['nullable', 'string', 'max:255', 'url:https', 'regex:~\Ahttps://[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]{1,5})?/?\z~'],
             'routeConfirmed' => 'sometimes|boolean',
+            'defaultQuota' => 'sometimes|integer|min:1|max:10',
         ]);
         abort_if(! empty($data['url']) && parse_url($data['url']) === false, 422, 'Vul een geldige HTTPS-URL in.');
         Cache::lock('test-database-setup', 120)->block(5, function () use ($data, $host): void {
@@ -54,9 +51,12 @@ class DatabaseHostSettingsController extends Controller
                 $host->provision($configuration, $data['hostId']);
                 abort_if(TestDatabaseAccess::where('host_id', '!=', $data['hostId'])->exists(), 409, 'Deze installatie heeft nog gebruikersgegevens op de vorige databasehost.');
                 $url = rtrim($data['url'] ?? '', '/');
+                $availableUrl = $url ?: TestDatabaseHost::lanUrl(ManagedServer::findOrFail($data['hostId'])->host);
                 $configuration['databaseHostSetup'] = ['hostId' => $data['hostId'], 'url' => $url,
-                    'checked' => $data['hostId'] === ($previous['hostId'] ?? null) && ! empty($previous['checked']),
-                    'routeConfirmed' => $url !== '' && (bool) ($data['routeConfirmed'] ?? false)];
+                    'defaultQuota' => (int) ($data['defaultQuota'] ?? $previous['defaultQuota'] ?? 1),
+                    'checked' => $data['hostId'] === ($previous['hostId'] ?? null) && ! empty($previous['checked'])
+                        && (empty($previous['url']) === ($url === '')),
+                    'routeConfirmed' => $availableUrl !== '' && (bool) ($data['routeConfirmed'] ?? false)];
                 Setting::saveCurrent($configuration);
             });
         });

@@ -8,6 +8,22 @@ use Illuminate\Support\Str;
 
 class TestDatabaseHost
 {
+    public static function lanUrl(string $ip): string
+    {
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && preg_match('/\A(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/', $ip)
+            ? 'http://'.$ip.':5050' : '';
+    }
+
+    public static function pgAdminUrl(array $setup, ?ManagedServer $server): string
+    {
+        if (! $server || $server->retiring_at || ($setup['hostId'] ?? null) !== $server->id || empty($setup['routeConfirmed'])) {
+            return '';
+        }
+
+        return ($setup['url'] ?? '') ?: self::lanUrl($server->host);
+    }
+
     public function provision(array $configuration, string $hostId): VmProvision
     {
         abort_unless(Str::isUuid($hostId) && ManagedServer::whereKey($hostId)->where('database_host', true)->whereNull('retiring_at')->exists(),
@@ -19,7 +35,7 @@ class TestDatabaseHost
         return $row;
     }
 
-    public function execute(array $configuration, string $hostId, string $script): void
+    public function execute(array $configuration, string $hostId, string $script, int $timeout = 30): void
     {
         $provision = $this->provision($configuration, $hostId);
         $api = new Proxmox($configuration['proxmox'] ?? []);
@@ -34,15 +50,29 @@ docker_guest() { runuser -u olympra-apps -- env DOCKER_HOST="unix:///run/user/$u
 sql() { docker_guest exec -i olympra-postgres psql -X -q -U postgres -d "$1" -v ON_ERROR_STOP=1 >/dev/null; }
 BASH;
         $process = $api->request('POST', $base.'/agent/exec', [
-            'command' => ['/usr/bin/timeout', '30', '/bin/bash', '-s'], 'input-data' => $preamble."\n".$script."\n",
+            'command' => ['/usr/bin/timeout', (string) $timeout, '/bin/bash', '-s'], 'input-data' => $preamble."\n".$script."\n",
         ]);
-        $api->waitExec($base, (int) $process['pid'], 35);
+        $api->waitExec($base, (int) $process['pid'], $timeout + 5);
     }
 
     public function verify(array $configuration, string $hostId): void
     {
-        $this->execute($configuration, $hostId, <<<'BASH'
-curl --fail --silent --max-time 4 http://127.0.0.1:5050/misc/ping >/dev/null
+        $setup = $configuration['databaseHostSetup'] ?? [];
+        $lanAddress = '';
+        if (($setup['hostId'] ?? null) === $hostId && empty($setup['url'])) {
+            $server = ManagedServer::findOrFail($hostId);
+            abort_if(self::lanUrl($server->host) === '', 422, 'Gebruik een interne HTTPS-URL voor deze databasehost.');
+            $lanAddress = $server->host.':5050';
+        }
+        $this->execute($configuration, $hostId, 'expected_address='.escapeshellarg($lanAddress)."\n".<<<'BASH'
+bindings=$(docker_guest port olympra-pgadmin 80/tcp)
+if [[ -n $expected_address ]]; then
+  pgadmin_address=$(grep -Fx -- "$expected_address" <<< "$bindings")
+else
+  pgadmin_address=${bindings%%$'\n'*}
+fi
+[[ $pgadmin_address =~ ^[0-9.]+:5050$ ]]
+curl --fail --silent --max-time 4 "http://$pgadmin_address/misc/ping" >/dev/null
 sql postgres <<'SQL'
 DO $policy$
 BEGIN
