@@ -82,7 +82,7 @@ class PersonalSshAccessTest extends TestCase
         $user->forceFill(['ssh_download_expires_at' => now()->subSecond()])->save();
         $this->actingAs($user)->postJson('https://localhost/api/me/ssh-key/download', ['password' => self::PASSWORD])->assertGone();
         touch(app(PersonalSshKeys::class)->path($user->ssh_download_id), now()->subDays(8)->timestamp);
-        app(PersonalSshKeys::class)->prune();
+        $this->artisan('olympra:ssh-keys-prune')->assertSuccessful();
         $this->assertSame([], glob($this->directory.'/*'));
         $user->update(['is_active' => false]);
         $this->postJson('https://localhost/api/me/ssh-key/download', ['password' => self::PASSWORD])->assertForbidden();

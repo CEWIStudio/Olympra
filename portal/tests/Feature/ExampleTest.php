@@ -2,18 +2,15 @@
 
 namespace Tests\Feature;
 
-// use Illuminate\Foundation\Testing\RefreshDatabase;
+use App\Services\PersonalSshKeys;
 use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    /**
-     * A basic test example.
-     */
-    public function test_the_application_returns_a_successful_response(): void
+    public function test_health_returns_status_without_pruning_ssh_keys(): void
     {
-        $response = $this->get('/health');
+        $this->mock(PersonalSshKeys::class)->shouldNotReceive('prune');
 
-        $response->assertStatus(200);
+        $this->getJson('/health')->assertOk()->assertExactJson(['status' => 'ok']);
     }
 }

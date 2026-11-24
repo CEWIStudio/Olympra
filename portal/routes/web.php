@@ -25,7 +25,6 @@ use App\Http\Controllers\WelcomeMailController;
 use App\Http\Controllers\ZabbixCertificateController;
 use App\Http\Controllers\ZabbixSettingsController;
 use App\Http\Middleware\RefreshIdentity;
-use App\Services\PersonalSshKeys;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/auth/authentik/redirect', [AuthentikController::class, 'redirect'])->middleware('throttle:20,1')->name('authentik.redirect');
@@ -37,11 +36,7 @@ Route::post('/wachtwoord-vergeten', [LocalPasswordResetController::class, 'send'
 Route::get('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'show'])->where('token', '[a-f0-9]{64}')->name('local-password.reset');
 Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'reset'])->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1,local-password-reset:');
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
-Route::get('/health', function () {
-    app(PersonalSshKeys::class)->prune();
-
-    return response()->json(['status' => 'ok']);
-});
+Route::get('/health', fn () => response()->json(['status' => 'ok']));
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
 Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,1'])->group(function (): void {

@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\PersonalSshKeys;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -7,6 +8,10 @@ use Illuminate\Support\Facades\Schedule;
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+Artisan::command('olympra:ssh-keys-prune', function (PersonalSshKeys $keys) {
+    $keys->prune();
+})->purpose('Ruim verlopen tijdelijke SSH-sleutels op');
 
 Schedule::command('olympra:inventory-collect')->everyMinute()->withoutOverlapping(10);
 

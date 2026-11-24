@@ -285,6 +285,31 @@ docker compose up -d --wait --wait-timeout 300
 portal_cutover=ready
 systemctl start olympra-docker-inventory.service || echo 'Systeem-Docker-inventaris nog niet beschikbaar; de timer probeert het opnieuw.' >&2
 
+# Only the app container can access its private SSH-key tmpfs.
+cat >/etc/systemd/system/olympra-ssh-keys-prune.service <<'UNIT'
+[Unit]
+Description=Clean up temporary Olympra SSH keys
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/olympra
+ExecStart=/usr/bin/docker compose exec -T app php artisan olympra:ssh-keys-prune
+UNIT
+cat >/etc/systemd/system/olympra-ssh-keys-prune.timer <<'UNIT'
+[Unit]
+Description=Schedule cleanup of temporary Olympra SSH keys
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now olympra-ssh-keys-prune.timer
+
 mkdir -p "$stage/apache"
 for entry in "${ingress_configs[@]}"; do
   if [[ -e "/etc/apache2/$entry" || -L "/etc/apache2/$entry" ]]; then
