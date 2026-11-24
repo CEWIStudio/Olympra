@@ -1,6 +1,6 @@
 # Olympra
 
-De naam **Olympra** combineert **Olympus**, de berg waar volgens de Griekse mythologie de goden woonden, met **infra**, kort voor infrastructuur.
+**Olympra** combineert **Olympus**, de berg waar volgens de Griekse mythologie de goden woonden, met **infra**, kort voor infrastructuur. De naam verwijst naar wat de hub biedt: één plek vanwaar je je servers, applicaties en databases overziet en beheert.
 
 Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit één hub rol je VM’s uit op Proxmox, beheer je Linux-servers en deploy je applicaties vanuit GitLab.
 
