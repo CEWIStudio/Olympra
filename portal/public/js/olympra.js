@@ -317,13 +317,9 @@ async function serverPage(id, tab = null) {
   const data = await api(`/servers/${id}`);
   const inventoryTime=data.snapshot?.observedAt?new Date(data.snapshot.observedAt).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'nog niet opgehaald';
   clear(data.server.name, `${data.server.host} · Inventaris ${inventoryTime}`, 'servers');
-  if (data.existingVm) {
-    await existingServerPage(id, data);
-    return;
-  }
   const heading=root.querySelector('.page-heading');heading.classList.add('server-heading');
   let refreshInventory,inventoryButton;
-  if (data.deploy){inventoryButton=button('Inventaris vernieuwen',()=>refreshInventory(true));inventoryButton.disabled=true;}
+  if (data.canInventory ?? data.deploy){inventoryButton=button('Inventaris vernieuwen',()=>refreshInventory(true));inventoryButton.disabled=true;}
   const inventoryStatus=node('small',undefined,'server-inventory-status');heading.firstElementChild.append(inventoryStatus);
   const summary=node('p',data.snapshot?.observedAt ? `${data.snapshot.containers?.length || 0} applicatiecontainers · ${data.snapshot.packages?.length || 0} ${(data.snapshot.packages?.length===1) ? 'pakket' : 'pakketten'} · ${data.snapshot.services?.length || 0} ${(data.snapshot.services?.length===1) ? 'service' : 'services'}` : 'Inventaris nog niet beschikbaar; aantallen volgen na het ophalen.', 'muted'); summary.hidden=true;root.append(summary);
   const stacks = data.apps.filter(app => app.engine === 'coolify');
@@ -348,7 +344,7 @@ async function serverPage(id, tab = null) {
     } else {
       health.append(node('p', 'Open pgAdmin via een SSH-tunnel naar poort 5050 op deze VM.', 'muted'));
     }
-  } else {
+  } else if (!data.existingVm) {
     health.append(stackShortcut);
     if (data.server.environment) health.append(node('p', vmEnvironmentLabels[data.server.environment], 'tag'));
   }
@@ -430,14 +426,22 @@ async function serverPage(id, tab = null) {
     renderHubZabbix(data.snapshot);
     root.append(ansible, zabbix);
   }
-  await serverCoolifyPanel(id, stacks, data.deploy, data.server.isHub);
+  if (!data.existingVm) await serverCoolifyPanel(id, stacks, data.deploy, data.server.isHub);
+  if (data.existingVm && me.actor.role === 'admin') {
+    const inventorySettings = panel('SSH-inventarisatie');
+    inventorySettings.classList.add('server-tab-panel');
+    inventorySettings.dataset.panel = 'existing-inventory';
+    inventorySettings.append(existingInventorySettings(id, data));
+    root.append(inventorySettings);
+  }
   const canOpenInfrastructure = !data.server.isHub && (data.deploy || (data.retiring && me.actor.role === 'admin'));
   if (data.retiring && canOpenInfrastructure && !data.deploy) retirementAction = await serverInfrastructurePanel(id);
   const groups = [
     ['Status', [['overview', 'Overzicht'], ['jobs', 'Taken']]],
-    ['Workloads', [['coolify', 'Stacks'], ['containers', 'Containers'], ['apps', 'Applicaties']]],
+    ['Workloads', [...(data.existingVm ? [] : [['coolify', 'Stacks']]), ['containers', 'Containers'], ['apps', 'Applicaties']]],
     ['Systeem', [
       ['software', 'Software & services'],
+      ...(data.existingVm && me.actor.role === 'admin' ? [['existing-inventory', 'SSH-inventarisatie']] : []),
       ...(canOpenInfrastructure ? [['infrastructure', 'VM-beheer']] : []),
       ...(renderHubZabbix || (data.deploy && !data.server.isHub) ? [['management', 'Ansible'], ['zabbix', 'Zabbix']] : []),
     ]],
@@ -649,10 +653,14 @@ function startServerInventory(id,initial,anchor,status,apply) {
     inFlight=true;clearTimeout(serverInventoryTimer);
     try{
       let response=null;
-      if(manual && current.deploy){
+      if(manual && (current.canInventory ?? current.deploy)){
         response=await api('/servers/'+id+'/refresh','POST',{automatic:false});if(!anchor.isConnected)return;
       }
       const latest=await api('/servers/'+id);if(!anchor.isConnected)return;current=latest;apply(latest);
+      if (latest.existingVm && !latest.externalInventory) {
+        describe('SSH-inventarisatie is uitgeschakeld.');
+        return;
+      }
       const active=latest.jobs.find(job=>job.value.action==='inventory' && ['queued','running'].includes(job.state));
       const last=latest.jobs.find(job=>job.value.action==='inventory');
       const failed=['failed','interrupted'].includes(last?.state) && (!latest.snapshot?.observedAt || Date.parse(last.created)>Date.parse(latest.snapshot.observedAt));
@@ -2188,58 +2196,18 @@ function renderKumaChart(container,monitor,hours,generatedAt) {
   container.append(svg);if(!valid.length)container.append(node('p','Geen geslaagde responstijdmetingen in deze periode.'));
 }
 
-async function existingServerPage(id, data) {
-  clear(data.server.name, data.server.host+' · Bestaande Proxmox-VM', 'servers');
-  const resources = panel('Proxmox-status');
-  const summary = node('div');
-  resources.append(summary);
-  root.append(routeLink('servers', '← Alle servers', 'text-link'), resources);
-  const gib = value => value == null ? '—' : (value / (1024 ** 3)).toLocaleString('nl-NL', {maximumFractionDigits:1})+' GiB';
-  const refresh = async () => {
-    const vm = await api('/servers/'+id+'/resources');
-    summary.replaceChildren(table(['Eigenschap', 'Waarde'], [
-      ['VM', vm.node+' · VMID '+vm.vmid],
-      ['Status', ({running:'Draaiend', stopped:'Gestopt', paused:'Gepauzeerd'})[vm.status] || 'Onbekend'],
-      ['vCPU', vm.cpus ?? '—'], ['RAM in gebruik', gib(vm.memory)], ['RAM toegewezen', gib(vm.maxMemory)],
-    ]));
-  };
-  resources.append(button('Status vernieuwen', refresh));
-  const inventory = panel('Inventarisatie');
-  if (me.actor.role === 'admin') {
-    const settings = append(node('details'), node('summary', 'SSH-inventarisatie instellen'));
-    const enabled = field(settings, 'SSH-inventarisatie inschakelen', '', 'checkbox');
-    enabled.checked = data.externalInventory;
-    const user = field(settings, 'Beperkt technisch SSH-account', data.server.sshUser || 'olympra-apps');
-    const port = field(settings, 'SSH-poort', data.server.port || 22, 'number');
-    settings.append(node('p', 'Gebruik een al ingerichte targethelper en vertrouwde SSH-hostsleutel.', 'muted'),
-      button('Opslaan', async () => {
-        await api('/servers/'+id+'/existing-inventory', 'PUT', {enabled:enabled.checked, sshUser:user.value.trim(), port:Number(port.value)});
-        await serverPage(id);
-      }));
-    inventory.append(settings);
-  }
-  if (data.canInventory) {
-    inventory.append(button('Inventaris ophalen', async () => {
-      await api('/servers/'+id+'/refresh', 'POST', {automatic:false});
-      notice('Inventarisatie ingepland.');
+function existingInventorySettings(id, data) {
+  const settings = append(node('details'), node('summary', 'SSH-inventarisatie instellen'));
+  const enabled = field(settings, 'SSH-inventarisatie inschakelen', '', 'checkbox');
+  enabled.checked = data.externalInventory;
+  const user = field(settings, 'Beperkt technisch SSH-account', data.server.sshUser || 'olympra-apps');
+  const port = field(settings, 'SSH-poort', data.server.port || 22, 'number');
+  settings.append(node('p', 'Richt op de VM eerst het technische account en de targethelper in. Verifieer de SSH-hostsleutel op de VM en registreer die op de Olympra-hub. Vernieuw de inventaris daarna via Acties.', 'muted'),
+    button('Opslaan', async () => {
+      await api('/servers/'+id+'/existing-inventory', 'PUT', {enabled:enabled.checked, sshUser:user.value.trim(), port:Number(port.value)});
       await serverPage(id);
     }));
-  }
-  if (data.snapshot?.observedAt) {
-    inventory.append(node('p', 'Laatst opgehaald: '+new Date(data.snapshot.observedAt).toLocaleString('nl-NL')),
-      table(['Onderdeel', 'Aantal'], [['Containers', data.snapshot.containers?.length ?? 0],
-        ['Softwarepakketten', data.snapshot.packages?.length ?? 0], ['Services', data.snapshot.services?.length ?? 0]]));
-  } else {
-    inventory.append(node('p', 'Er is nog geen SSH-inventaris beschikbaar.', 'muted'));
-  }
-  if (data.jobs.length) inventory.append(table(['Tijd','Status','Melding'], data.jobs.map(job => [
-    new Date(job.created).toLocaleString('nl-NL'), statusTag(job.state), job.value.error || '',
-  ])));
-  if (data.canInventory) inventory.append(button('Taakstatus vernieuwen', () => serverPage(id)));
-  root.append(inventory);
-  try { await refresh(); } catch (error) {
-    if (error.name !== 'AbortError') summary.replaceChildren(node('p', error.message, 'monitoring-warning'));
-  }
+  return settings;
 }
 
 async function proxmoxGuestPage(id) {
@@ -2263,7 +2231,7 @@ async function proxmoxGuestPage(id) {
     recovery.append(button('Taakstatus vernieuwen',()=>proxmoxGuestPage(id)));
   } else if (vm.type === 'qemu') {
     const registration = panel('Bestaande VM registreren');
-    registration.append(node('p', 'Registreer deze VM voor Proxmox-status. Je kunt een ingerichte SSH-verbinding ook inschakelen voor inventarisatie.', 'muted'));
+    registration.append(node('p', 'Controleer het IPv4-adres op de VM en registreer haar om status, CPU en RAM te bekijken. Je kunt SSH-inventarisatie later inschakelen via het servermenu.', 'muted'));
     const name = field(registration, 'Naam in Olympra', vm.name);
     const host = field(registration, 'IPv4-adres van de VM', '');
     const inventory = field(registration, 'SSH-inventarisatie inschakelen', '', 'checkbox');
