@@ -48,6 +48,15 @@ class DirectStack
             && count($compose['services']) <= 8, 422, 'Gebruik 1 tot 8 services en optionele benoemde volumes.');
 
         $discovery = (bool) ($data['dockerDiscovery'] ?? false);
+        if (isset($data['automaticPort'])) {
+            $mapping = $data['automaticPort'];
+            abort_if($discovery || array_filter(array_column($compose['services'], 'ports')), 422,
+                'Automatische hostpoort is beschikbaar voor een app zonder bestaande poortkoppelingen.');
+            $service = $mapping['service'] ?? (count($compose['services']) === 1 ? array_key_first($compose['services']) : null);
+            abort_unless(is_string($service) && is_array($compose['services'][$service] ?? null), 422,
+                'Kies de Compose-service die de containerpoort gebruikt.');
+            $compose['services'][$service]['ports'] = [$mapping['host'].':'.$mapping['container']];
+        }
         if ($discovery) {
             abort_unless($data['source'] === 'compose', 422, 'Docker-detectie is alleen beschikbaar voor Compose.');
             $this->prepareTraefik($compose);

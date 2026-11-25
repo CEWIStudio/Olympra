@@ -2415,6 +2415,12 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   volumes.placeholder = 'data: {}';
   const composeFields = node('div', undefined, 'direct-stack-compose');
   const compose = field(composeFields, 'Compose-configuratie', '', 'textarea');
+  const publication = node('div', undefined, 'grid');
+  const automaticContainer = field(publication, 'Containerpoort voor webapp (optioneel)', '', 'number');
+  automaticContainer.min = '1';
+  automaticContainer.max = '65535';
+  automaticContainer.placeholder = 'Bijvoorbeeld 80';
+  const automaticService = field(publication, 'Compose-service (bij meerdere services)', '');
   compose.placeholder = 'services:\n  proxy:\n    image: traefik:<versie>\n    ports:\n      - "80:80"';
   const secretsSection = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Compose-geheimen'));
   const secretRows = node('div', undefined, 'direct-stack-entry-group');
@@ -2440,7 +2446,8 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   composeFields.append(node('p', 'Gebruik hiervoor een aparte VM. Traefik kan containergegevens op deze VM lezen.'));
   const limits = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Resourcegrenzen'));
   const budget = stackResourceFields(limits, {memoryMiB:1536, cpus:2, pids:384});
-  details.append(basics, composeFields, imageFields, limits);
+  details.append(basics, composeFields, imageFields, publication,
+    node('p', 'Bij een ingevulde containerpoort kiest Olympra automatisch een vrije hostpoort vanaf 20000. Laat leeg voor een stack zonder automatische koppeling.', 'muted'), limits);
   const review = node('div', undefined, 'direct-stack-review');
   let editRevision = 0;
   const reviewButton = button('Stack controleren', async () => {
@@ -2452,11 +2459,16 @@ function directStackForm(servers, {fixedHost = false} = {}) {
           const [key, value] = row.querySelectorAll('input');
           return {key:key.value.trim(), value:value.value};
         })})};
+    if (!automaticContainer.disabled && automaticContainer.value) {
+      payload.automaticPort = {container:Number(automaticContainer.value),
+        ...(source.value === 'compose' && automaticService.value.trim() ? {service:automaticService.value.trim()} : {})};
+    }
     const plan = await api('/stacks/direct-preview', 'POST', payload);
     if (revision !== editRevision || !details.isConnected) return;
     review.replaceChildren(node('h3', plan.name+' op '+plan.server),
       table(['Service', 'Image'], plan.images.map(item => [item.service, item.reference])),
-      node('p', Object.entries(plan.ports).map(([host, guest]) => host+' → '+guest).join(' · ') || 'Geen hostpoorten'),
+      node('p', (payload.automaticPort ? 'Voorlopige hostpoort · ' : '')+
+        (Object.entries(plan.ports).map(([host, guest]) => host+' → '+guest).join(' · ') || 'Geen hostpoorten')),
       node('p', plan.volumes.length ? 'Volumes: '+plan.volumes.join(', ') : 'Geen permanente volumes'),
       button('Stack aanmaken en uitrollen', async () => {
         const result = await api('/stacks', 'POST', payload);
@@ -2468,6 +2480,9 @@ function directStackForm(servers, {fixedHost = false} = {}) {
     imageFields.hidden = source.value !== 'image';
     image.closest('.field').hidden = source.value !== 'image';
     composeFields.hidden = source.value !== 'compose';
+    automaticService.closest('.field').hidden = source.value !== 'compose';
+    automaticContainer.disabled = source.value === 'compose' && dockerDiscovery.checked;
+    automaticService.disabled = automaticContainer.disabled;
     review.replaceChildren();
   };
   details.addEventListener('input', update);
@@ -2498,7 +2513,7 @@ async function stacksPage() {
   const project=selectInput(grid,'GitLab-project',[],'');const branch=field(grid,'Branch','main');const buildPack=selectInput(grid,'Buildmethode',[['dockerfile','Dockerfile'],['dockercompose','Docker Compose']],'dockerfile');
   const recipe=selectInput(grid,'Stackcatalogus',[['','Eigen configuratie'],...catalog.profiles.map(item=>[item.id,item.name])],'');
   const databaseMode=selectInput(grid,'Database',[['none','Geen database'],['stack','Database binnen de stack'],['central','Account op centrale database']],'none');
-  const path=field(grid,'Bestand in repository','/Dockerfile');const port=field(grid,'Gereserveerde hostpoort',20080,'number');const container=field(grid,'Containerpoort',8080,'number');
+  const path=field(grid,'Bestand in repository','/Dockerfile');const container=field(grid,'Containerpoort',8080,'number');
   const domain=field(grid,'Domein (optioneel)','');domain.placeholder='app.'+(options.routing?.baseDomain || 'apps.jouwdomein.nl');domain.disabled=!options.routing?.enabled;const exposure=selectInput(grid,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(form,'Externe publicatie bevestigen','','checkbox');
   const budget=stackResourceFields(form,{memoryMiB:Math.min(1536,catalog.maximum.memoryMiB),cpus:Math.min(2,catalog.maximum.cpus),pids:Math.min(384,catalog.maximum.pids)});
   const instructions=node('p','Kies een profiel of gebruik je eigen GitLab-configuratie. Iedere container krijgt een eindige resourcegrens.','muted');form.append(instructions);
@@ -2508,7 +2523,7 @@ async function stacksPage() {
   form.append(button('Repositories ophalen',async()=>{const projects=await api('/stack-projects?ownerId='+owner.value);project.replaceChildren();projects.forEach(item=>{const option=node('option',item.name);option.value=String(item.id);project.append(option);});}));
   profile.addEventListener('change',()=>{const selected=options.profiles.find(item=>item.id===profile.value);for(const input of [project,branch,buildPack,path])input.disabled=Boolean(selected);if(selected){project.replaceChildren();const option=node('option','Standaardprofiel · project '+selected.project);option.value=String(selected.project);project.append(option);branch.value=selected.branch;buildPack.value=selected.buildPack;path.value=selected.path;}});
   buildPack.addEventListener('change',()=>{path.value=buildPack.value==='dockercompose'?'/docker-compose.yml':'/Dockerfile';});
-  form.append(button('Stack aanmaken',async()=>{const result=await api('/stacks','POST',{serverId:server.value,ownerId:Number(owner.value),name:name.value,project:Number(project.value),branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,domain:domain.value.trim()||null,exposure:exposure.value,publish:publish.checked,catalog:recipe.value || null,databaseMode:databaseMode.value,resources:budget(),port:Number(port.value),containerPort:Number(container.value)});await navigate('stack/'+result.id);},'primary'));
+  form.append(button('Stack aanmaken',async()=>{const result=await api('/stacks','POST',{serverId:server.value,ownerId:Number(owner.value),name:name.value,project:Number(project.value),branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,domain:domain.value.trim()||null,exposure:exposure.value,publish:publish.checked,catalog:recipe.value || null,databaseMode:databaseMode.value,resources:budget(),containerPort:Number(container.value)});await navigate('stack/'+result.id);},'primary'));
 }
 function appendStackUpdatePanel(list, environment, stacks) {
   const updates = append(node('details'), node('summary', 'Stackupdates'));
