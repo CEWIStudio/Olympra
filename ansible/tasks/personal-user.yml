@@ -70,12 +70,17 @@
 - name: Detect sudo access configured outside Olympra
   ansible.builtin.command:
     argv: ['/usr/bin/sudo', '-n', '-l', '-U', '{{ olympra_person.name }}']
+  environment:
+    LC_ALL: C
   register: olympra_external_sudo
   changed_when: false
   failed_when: false
   when: not (olympra_person.sudo | bool)
 - name: Refuse to claim sudo is revoked while external sudo rules remain
   ansible.builtin.assert:
-    that: olympra_external_sudo.rc != 0
+    that: >-
+      ((olympra_external_sudo.stdout_lines + olympra_external_sudo.stderr_lines)
+      | select('match', '^User ' ~ olympra_person.name ~ ' is not allowed to run sudo on [^\r\n]+\.$')
+      | list | length) == 1
     fail_msg: External sudoers rules still grant this account access; Olympra did not remove external rules.
   when: not (olympra_person.sudo | bool)

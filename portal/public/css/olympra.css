@@ -294,6 +294,19 @@ body{margin:0;background:#080f16}
 #olympra-workspace .server-actions summary{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--panel);cursor:pointer}
 #olympra-workspace .server-action-list{position:absolute;z-index:5;right:0;top:calc(100% + 6px);display:grid;gap:6px;padding:8px;background:#101c26;border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 24px #0005}
 #olympra-workspace .server-action-list button{margin:0;white-space:nowrap;text-align:left}
+
+#olympra-workspace .direct-stack-form > summary,
+#olympra-workspace .stack-settings > summary{font-size:14px;font-weight:600}
+#olympra-workspace .direct-stack-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:0 16px}
+#olympra-workspace .direct-stack-grid > [hidden],
+#olympra-workspace .direct-stack-options[hidden],
+#olympra-workspace .direct-stack-compose[hidden]{display:none}
+#olympra-workspace .direct-stack-options,
+#olympra-workspace .stack-settings{margin:10px 0}
+#olympra-workspace .direct-stack-options textarea,
+#olympra-workspace .direct-stack-compose textarea{font-family:ui-monospace,Consolas,monospace;min-height:115px}
+#olympra-workspace .direct-stack-compose textarea{min-height:200px}
+#olympra-workspace .direct-stack-review:not(:empty){margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
 #olympra-workspace .server-activity{margin:0}
 #olympra-workspace .server-activity summary{cursor:pointer;font-weight:600}
 #olympra-workspace .server-activity > section{margin-top:16px}
