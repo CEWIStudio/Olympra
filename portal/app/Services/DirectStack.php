@@ -17,6 +17,26 @@ class DirectStack
                 if (! empty($data['volumes'])) {
                     $compose['volumes'] = Yaml::parse($data['volumes'], Yaml::PARSE_EXCEPTION_ON_ALIAS);
                 }
+                $form = $data['imageConfig'] ?? [];
+                $service = &$compose['services']['app'];
+                if (! empty($form['ports'])) {
+                    abort_if(array_key_exists('ports', $service), 422, 'Vul poorten in via de velden of via YAML.');
+                    $service['ports'] = array_map(fn ($row) => $row['host'].':'.$row['container'], $form['ports']);
+                }
+                if (! empty($form['mounts'])) {
+                    abort_if(array_key_exists('volumes', $service) || array_key_exists('volumes', $compose), 422, 'Vul volumes in via de velden of via YAML.');
+                    foreach ($form['mounts'] as $mount) {
+                        $compose['volumes'][$mount['name']] = [];
+                        $service['volumes'][] = $mount['name'].':'.$mount['path'].($mount['readOnly'] ? ':ro' : '');
+                    }
+                }
+                if (! empty($form['variables'])) {
+                    abort_if(array_key_exists('environment', $service), 422, 'Vul variabelen in via de velden of via YAML.');
+                    foreach ($form['variables'] as $variable) {
+                        $service['environment'][$variable['name']] = $variable['value'] ?? '';
+                    }
+                }
+                unset($service);
             } else {
                 $compose = Yaml::parse($data['compose'], Yaml::PARSE_EXCEPTION_ON_ALIAS);
             }

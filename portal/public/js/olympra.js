@@ -2352,17 +2352,63 @@ async function serverCoolifyPanel(id, stacks, canManageServer, isHub) {
     const poll=async()=>{if(!section.isConnected)return;try{const latest=await api('/servers/'+id+'/coolify');status.textContent='Koppeling: '+latest.state;if(['ready','failed'].includes(latest.state)){section.append(button('Resultaat bekijken',()=>serverPage(id,'coolify')));return;}}catch(error){if(error.name!=='AbortError')status.textContent='Status tijdelijk niet bereikbaar.';}setTimeout(poll,8000);};setTimeout(poll,8000);
   }
 }
+function normalizeStackName(input) {
+  input.addEventListener('input', () => {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const normalized = input.value.toLowerCase();
+    if (normalized === input.value) return;
+    input.value = normalized;
+    input.setSelectionRange(start, end);
+  });
+}
+
 function directStackForm(servers, {fixedHost = false} = {}) {
   const details = append(node('details', undefined, 'direct-stack-form'), node('summary', 'Nieuwe stack'));
   const basics = node('div', undefined, 'direct-stack-grid');
   const name = field(basics, 'Stacknaam', '');
+  normalizeStackName(name);
   const server = fixedHost ? null : selectInput(basics, 'Deploymenthost', servers.map(item => [item.id, item.name]), servers[0].id);
   const source = selectInput(basics, 'Bron', [['image', 'Docker-image'], ['compose', 'Docker Compose']], 'image');
   const image = field(basics, 'Image met tag of digest', '');
   image.placeholder = 'traefik:<versie>';
   const imageFields = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Poorten, volumes en variabelen'));
+  function rows(label, addLabel, specs, limit) {
+    const group = append(node('div', undefined, 'direct-stack-entry-group'), node('h3', label));
+    const entries = [];
+    const add = button(addLabel, () => {
+      const row = node('div', undefined, 'direct-stack-entry-row');
+      const inputs = specs.map(([key, caption, type, example]) => {
+        const input = field(row, caption, '', type);
+        if (example) input.placeholder = example;
+        return [key, input];
+      });
+      const entry = {row, inputs};
+      entries.push(entry);
+      row.append(button('Verwijderen', () => {
+        entries.splice(entries.indexOf(entry), 1);
+        row.remove();
+        add.hidden = false;
+        add.focus();
+        update();
+      }, 'text-link'));
+      group.insertBefore(row, add);
+      add.hidden = entries.length >= limit;
+      inputs[0][1].focus();
+      update();
+    });
+    group.append(add);
+    imageFields.append(group);
+    return () => entries.map(({inputs}) => Object.fromEntries(inputs.map(([key, input]) =>
+      [key, input.type === 'checkbox' ? input.checked : input.value])));
+  }
+  const ports = rows('TCP-poorten', 'Poort toevoegen', [['host','Hostpoort','number','80'], ['container','Containerpoort','number','80']], 8);
+  const mounts = rows('Volumes', 'Volume toevoegen', [['name','Volumenaam','text','data'], ['path','Containerpad','text','/data'], ['readOnly','Alleen lezen','checkbox']], 16);
+  const variables = rows('Omgevingsvariabelen', 'Variabele toevoegen', [['name','Naam','text','TZ'], ['value','Waarde','text','Europe/Amsterdam']], 40);
+  const advanced = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Geavanceerde YAML'));
   const yaml = node('div', undefined, 'direct-stack-grid');
-  imageFields.append(yaml);
+  advanced.append(yaml);
+  imageFields.append(advanced);
   const options = field(yaml, 'Containerinstellingen (YAML)', '', 'textarea');
   options.placeholder = 'ports:\n  - "80:80"\n  - "443:443"\nrestart: unless-stopped';
   const volumes = field(yaml, 'Benoemde volumes (YAML)', '', 'textarea');
@@ -2378,7 +2424,8 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   const reviewButton = button('Stack controleren', async () => {
     const revision = editRevision;
     const payload = {name:name.value.trim(), serverId:server?.value ?? servers[0].id, source:source.value, resources:budget(),
-      ...(source.value === 'image' ? {image:image.value.trim(), options:options.value, volumes:volumes.value} : {compose:compose.value})};
+      ...(source.value === 'image' ? {image:image.value.trim(), options:options.value, volumes:volumes.value,
+        imageConfig:{ports:ports(), mounts:mounts(), variables:variables()}} : {compose:compose.value})};
     const plan = await api('/stacks/direct-preview', 'POST', payload);
     if (revision !== editRevision || !details.isConnected) return;
     review.replaceChildren(node('h3', plan.name+' op '+plan.server),
@@ -2417,7 +2464,9 @@ async function stacksPage() {
   }
   if (me.actor.role === 'admin') root.append(directStackForm(options.servers));
   const create=append(node('details'),node('summary','Nieuwe stack uit GitLab'));root.append(create);const form=panel('Stack aanmaken');create.append(form);const grid=node('div',undefined,'grid');form.append(grid);
-  const name=field(grid,'Stacknaam','');const server=selectInput(grid,'Deploymenthost',options.servers.map(item=>[item.id,item.name+' · '+item.environment]),options.servers[0].id);
+  const name=field(grid,'Stacknaam','');
+  normalizeStackName(name);
+  const server=selectInput(grid,'Deploymenthost',options.servers.map(item=>[item.id,item.name+' · '+item.environment]),options.servers[0].id);
   const owner=selectInput(grid,'Eigenaar',options.owners.map(item=>[String(item.id),item.name]),String(me.actor.id));
   const profile=selectInput(grid,'Standaardprofiel',[['','Eigen GitLab-applicatie'],...options.profiles.map(item=>[item.id,item.name])],'');
   const project=selectInput(grid,'GitLab-project',[],'');const branch=field(grid,'Branch','main');const buildPack=selectInput(grid,'Buildmethode',[['dockerfile','Dockerfile'],['dockercompose','Docker Compose']],'dockerfile');

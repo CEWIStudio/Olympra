@@ -307,6 +307,9 @@ body{margin:0;background:#080f16}
 #olympra-workspace .direct-stack-compose textarea{font-family:ui-monospace,Consolas,monospace;min-height:115px}
 #olympra-workspace .direct-stack-compose textarea{min-height:200px}
 #olympra-workspace .direct-stack-review:not(:empty){margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+#olympra-workspace .direct-stack-entry-group{padding:10px 0;border-bottom:1px solid var(--line)}
+#olympra-workspace .direct-stack-entry-group h3{font-size:14px;margin:0 0 8px}
+#olympra-workspace .direct-stack-entry-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));align-items:center;gap:0 12px}
 #olympra-workspace .server-activity{margin:0}
 #olympra-workspace .server-activity summary{cursor:pointer;font-weight:600}
 #olympra-workspace .server-activity > section{margin-top:16px}
