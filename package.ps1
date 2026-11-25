@@ -22,6 +22,7 @@ foreach ($relative in @('ansible','ops','samples','portal/app','portal/bootstrap
 foreach ($relative in @('portal/artisan','portal/composer.json','portal/composer.lock','portal/phpunit.xml','portal/Dockerfile','portal/.dockerignore','portal/compose.yaml','portal/public/favicon.svg','portal/public/index.php','portal/public/css/brand.css','portal/public/css/olympra.css','portal/public/js/olympra.js')) {
     [void]$included.Add((Join-Path $taskRoot $relative))
 }
+[void]$included.Add((Join-Path $taskRoot 'portal/resources/css/pgadmin-login.css'))
 
 foreach ($file in $included) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Bestand ontbreekt: $file" }

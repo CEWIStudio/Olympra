@@ -203,6 +203,7 @@ class CoolifyController extends Controller
         $move = $user->isSuperUser() ? StackMove::where('application_id', $app->id)->latest()->first() : null;
 
         return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'environment' => $server->coolify['environment'] ?? 'test',
+            'source' => $config['source'] ?? 'gitlab', 'ports' => $config['ports'] ?? [], 'images' => $config['images'] ?? [],
             'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
             'path' => $config['path'] ?? '/Dockerfile', 'profile' => $config['profile'] ?? null, 'owner' => User::find($app->user_id)?->name ?? 'Verwijderde eigenaar',
             'stage' => $config['stage'] ?? 'new', 'canManage' => ! $server->isHub() && $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
@@ -228,7 +229,7 @@ class CoolifyController extends Controller
             }
         }
         $jobs = Deployment::where('application_id', $app->id)->latest()->limit(15)->get()->map(fn ($job) => ['id' => $job->id, 'state' => $job->state,
-            'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null, 'routingError' => $job->result['routingError'] ?? null,
+            'sha' => $job->sha, 'action' => $job->action, 'created' => $job->created_at->toIso8601String(), 'error' => $job->result['error'] ?? null, 'message' => $job->result['message'] ?? null, 'routingError' => $job->result['routingError'] ?? null,
             'observedAt' => $job->result['observedAt'] ?? null]);
 
         $release = $this->latestRelease($app);
@@ -248,6 +249,7 @@ class CoolifyController extends Controller
 
     private function assertActiveStack(Application $app): void
     {
+        abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor GitLab-stacks.');
         $status = $app->provider_data;
         abort_unless(str_starts_with($status['status'] ?? '', 'running') && ! empty($status['statusObservedAt'])
             && \Carbon\CarbonImmutable::parse($status['statusObservedAt'])->gt(now()->subMinutes(2)), 409, 'Deze stack heeft geen recente actieve status.');
@@ -268,6 +270,9 @@ class CoolifyController extends Controller
 
     public function create(Request $request, CoolifyClient $client): JsonResponse
     {
+        if (in_array($request->input('source'), ['image', 'compose'], true)) {
+            return $this->createDirect($request, $client);
+        }
         $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required|integer|min:1',
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
             'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
@@ -334,6 +339,62 @@ class CoolifyController extends Controller
         return response()->json(['id' => $app->id], 201);
     }
 
+    private function directPlan(Request $request, CoolifyClient $client): array
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $data = $request->validate([
+            'source' => 'required|in:image,compose', 'serverId' => 'required|uuid',
+            'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'],
+            'image' => 'required_if:source,image|string|max:255',
+            'options' => 'nullable|string|max:16384', 'volumes' => 'nullable|string|max:4096',
+            'compose' => 'required_if:source,compose|string|max:32768',
+            'resources' => 'sometimes|array:memoryMiB,cpus,pids',
+        ]);
+        $config = app(\App\Services\DirectStack::class)->prepare($data);
+        $server = ManagedServer::findOrFail($data['serverId']);
+        abort_unless($server->acceptsStacksFrom($request->user()) && ! $server->retiring_at, 403);
+        abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
+        $client->assertOrigin($server->coolify);
+        abort_if(Application::where('server_id', $server->id)->where('slug', $data['name'])->exists(), 409, 'De stacknaam is al in gebruik.');
+        foreach (array_keys($config['ports']) as $port) {
+            app(StackReservations::class)->assertFree($server->id, $port);
+        }
+
+        return [$data, $config, $server];
+    }
+
+    public function previewDirect(Request $request, CoolifyClient $client): JsonResponse
+    {
+        [$data, $config, $server] = $this->directPlan($request, $client);
+
+        return response()->json(['name' => $data['name'], 'server' => $server->name,
+            'ports' => $config['ports'], 'images' => $config['images'], 'volumes' => $config['volumes'], 'resources' => $config['resources']]);
+    }
+
+    private function createDirect(Request $request, CoolifyClient $client): JsonResponse
+    {
+        [$app, $job] = Cache::lock('stack-reservation', 10)->block(2, function () use ($request, $client): array {
+            [$data, $config, $server] = $this->directPlan($request, $client);
+            $port = array_key_first($config['ports']);
+
+            return DB::transaction(function () use ($data, $config, $server, $request, $client, $port): array {
+                $app = Application::create([
+                    'server_id' => $server->id, 'user_id' => $request->user()->id, 'slug' => $data['name'],
+                    'port' => $port, 'container_port' => $port === null ? null : $config['ports'][$port], 'engine' => 'coolify',
+                    'provider_data' => [...$config, 'source' => $data['source'], 'origin' => $client->origin(), 'stage' => 'new', 'access' => []],
+                ]);
+                $job = Deployment::create(['server_id' => $server->id, 'application_id' => $app->id,
+                    'user_id' => $request->user()->id, 'action' => 'deploy', 'state' => 'queued']);
+
+                return [$app, $job];
+            });
+        });
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($request->user()->subject, 'coolify.stack.created', $app->id);
+
+        return response()->json(['id' => $app->id], 201);
+    }
+
     public function action(Request $request, string $id): JsonResponse
     {
         $app = $this->stack($request, $id, true);
@@ -341,7 +402,8 @@ class CoolifyController extends Controller
         $data = $request->validate(['action' => 'required|in:deploy,start,stop,restart',
             'expectedCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'], 'environment' => 'required_with:expectedCommit|in:test,acceptatie,productie']);
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
-        $sha = $data['action'] === 'deploy' ? GitLab::forUser(User::findOrFail($app->user_id))->commit($app->project, $app->provider_data['branch']) : null;
+        abort_if($app->isDirectStack() && (! $request->user()->isSuperUser() || isset($data['expectedCommit'])), 403);
+        $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forUser(User::findOrFail($app->user_id))->commit($app->project, $app->provider_data['branch']) : null;
         if (isset($data['expectedCommit'])) {
             $this->assertActiveStack($app);
             $server = ManagedServer::findOrFail($app->server_id);
@@ -385,6 +447,7 @@ class CoolifyController extends Controller
     public function logs(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
     {
         $app = $this->stack($request, $id, true);
+        abort_if($app->isDirectStack(), 422);
         $integration->remote($app);
         $logs = $client->request('GET', '/applications/'.$client->id($app->provider_uuid).'/logs', ['lines' => 100]);
 
@@ -409,6 +472,7 @@ class CoolifyController extends Controller
     public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
     {
         $app = $this->stack($request, $id, true);
+        abort_if($app->isDirectStack(), 422);
         $data = $request->validate(['variables' => 'required|array|max:100', 'variables.*' => 'array:key,value',
             'variables.*.key' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'], 'variables.*.value' => 'present|nullable|string|max:8192']);
         foreach ($data['variables'] as &$variable) {

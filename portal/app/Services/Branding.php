@@ -41,6 +41,18 @@ class Branding
         return config('olympra.branding_directory');
     }
 
+    public static function pgAdminOrigin(): string
+    {
+        $url = (Setting::current()['publicUrl'] ?? '') ?: config('app.url');
+        $parts = parse_url($url);
+        $host = $parts['host'] ?? '';
+        if (($parts['scheme'] ?? '') !== 'https' || ! preg_match('/\A[a-z0-9.-]+\z/i', $host)) {
+            return '';
+        }
+
+        return 'https://'.$host.(isset($parts['port']) ? ':'.$parts['port'] : '');
+    }
+
     private static function foreground(string $color): string
     {
         $rgb = array_map(fn ($value) => hexdec($value) / 255, str_split(substr($color, 1), 2));

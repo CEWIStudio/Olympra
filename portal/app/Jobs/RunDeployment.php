@@ -69,6 +69,7 @@ class RunDeployment implements ShouldQueue
                 abort_unless($app->server_id === $server->id, 403);
                 abort_if($app->engine === 'coolify' && StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'De stack wordt verhuisd.');
                 abort_unless($app->engine === 'coolify' ? $app->manageableBy($user) : ($app->user_id === $user->id || $user->isSuperUser()), 403);
+                abort_if($app->isDirectStack() && (! $user->isSuperUser() || $job->automatic), 403);
                 if ($app->engine === 'coolify' && str_starts_with($job->action, 'coolify:')) {
                     $result = app(CoolifyIntegration::class)->action($app, substr($job->action, 8));
                     $job->update(['state' => 'succeeded', 'result' => $result]);
@@ -77,6 +78,14 @@ class RunDeployment implements ShouldQueue
                     return;
                 }
                 abort_unless($job->action === 'deploy', 422);
+                if ($app->isDirectStack()) {
+                    abort_unless(User::find($app->user_id)?->is_active, 403);
+                    $result = app(CoolifyIntegration::class)->deployDirect($app);
+                    $job->update(['state' => 'succeeded', 'result' => $result]);
+                    AuditEvent::record($actorSubject, 'coolify.action.accepted', $job->id);
+
+                    return;
+                }
                 if ($job->automatic) {
                     $delivery = $job->webhook_delivery ?? $job->sha;
                     abort_unless($app->auto_deploy && $job->webhook_key === hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$delivery), 403);

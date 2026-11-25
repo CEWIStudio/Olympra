@@ -22,6 +22,7 @@ class AutoDeployController extends Controller
     public function configure(Request $request, string $id): JsonResponse
     {
         $app = Application::findOrFail($id);
+        abort_if($app->isDirectStack(), 404);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : ($app->user_id === $request->user()->id || $request->user()->isSuperUser()), 404);
         $server = ManagedServer::findOrFail($app->server_id);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->manageableBy($request->user()), 403);
@@ -61,6 +62,7 @@ class AutoDeployController extends Controller
     {
         abort_if(strlen($request->getContent()) > 1048576, 413);
         $app = Application::findOrFail($id);
+        abort_if($app->isDirectStack(), 404);
         abort_if(ManagedServer::findOrFail($app->server_id)->isHub(), 403);
         $token = (string) $request->header('X-Gitlab-Token', '');
         abort_unless($app->auto_deploy && $app->webhook_secret_hash && strlen($token) <= 256 && hash_equals($app->webhook_secret_hash, hash('sha256', $token)), 403);

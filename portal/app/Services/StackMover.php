@@ -48,6 +48,7 @@ class StackMover
 
     public function plan(Application $app, ManagedServer $target, User $actor): StackMove
     {
+        abort_if($app->isDirectStack(), 422, 'Verhuizen is beschikbaar voor stacks uit GitLab.');
         abort_unless($actor->isSuperUser() && $app->engine === 'coolify' && $app->provider_uuid && $app->server_id !== $target->id, 403);
         abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Deploy gewijzigde resourcegrenzen eerst voordat je een verhuisplan maakt.');
         if ($route = StackRoute::find($app->id)) {

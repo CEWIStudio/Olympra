@@ -36,6 +36,7 @@ Route::post('/wachtwoord-vergeten', [LocalPasswordResetController::class, 'send'
 Route::get('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'show'])->where('token', '[a-f0-9]{64}')->name('local-password.reset');
 Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'reset'])->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1,local-password-reset:');
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
+Route::get('/branding/pgadmin.css', [BrandingController::class, 'pgAdminCss']);
 Route::get('/health', fn () => response()->json(['status' => 'ok']));
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
@@ -82,6 +83,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stack-options', [CoolifyController::class, 'options']);
     Route::get('/stack-projects', [CoolifyController::class, 'projects']);
     Route::post('/stacks', [CoolifyController::class, 'create'])->middleware('throttle:10,1,stack-create:');
+    Route::post('/stacks/direct-preview', [CoolifyController::class, 'previewDirect'])->middleware('throttle:20,1,stack-direct-preview:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');

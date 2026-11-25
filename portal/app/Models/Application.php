@@ -18,6 +18,11 @@ class Application extends Model
         return ['provider_data' => 'encrypted:array', 'port' => 'integer', 'container_port' => 'integer', 'project' => 'integer', 'auto_deploy' => 'boolean'];
     }
 
+    public function isDirectStack(): bool
+    {
+        return in_array($this->provider_data['source'] ?? null, ['image', 'compose'], true);
+    }
+
     public function visibleTo(User $user): bool
     {
         if (! $user->is_active || ! in_array($user->role, ['admin', 'operator', 'viewer'], true)) {

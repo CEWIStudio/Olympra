@@ -11,6 +11,7 @@ use App\Models\VmProvision;
 use App\Models\ZabbixHostRegistration;
 use App\Services\AnsibleRunner;
 use App\Services\AutomaticSshAccess;
+use App\Services\Branding;
 use App\Services\GuestBootstrap;
 use App\Services\Identity;
 use App\Services\KumaMonitoring;
@@ -133,7 +134,7 @@ class ProvisionVm implements ShouldQueue
                 $row->update(['stage' => 'database_setup']);
                 $script = file_get_contents(resource_path('provisioning/database-host.sh'));
                 abort_unless(is_string($script) && $script !== '', 503, 'Database-installatiescript ontbreekt.');
-                $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s', '--', $row->environment() ?? 'test', $host], 'input-data' => $script]);
+                $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s', '--', $row->environment() ?? 'test', $host, Branding::pgAdminOrigin()], 'input-data' => $script]);
                 $api->waitExec($base, (int) $process['pid']);
             }
             $row->update(['stage' => 'registering']);

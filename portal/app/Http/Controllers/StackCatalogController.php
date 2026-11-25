@@ -49,6 +49,7 @@ class StackCatalogController extends Controller
     public function resources(Request $request, string $id, StackResources $resources, StackCatalog $catalog): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_if($app->isDirectStack(), 422);
         abort_unless($app->manageableBy($request->user()), 404);
         abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
             || StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Wacht tot de stacktaak of verhuizing afgerond is.');
