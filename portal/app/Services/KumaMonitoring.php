@@ -149,11 +149,13 @@ class KumaMonitoring
                 }
                 $hub = $server->isHub();
                 if (! $hub) {
-                    abort_unless(VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists(), 422);
-                    abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22, 422);
+                    abort_unless($server->external_vmid !== null || VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists(), 422);
+                    abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4), 422);
+                    abort_unless($server->external_vmid !== null || $server->port === 22, 422);
                 }
+                $port = $server->external_vmid !== null ? $server->port : 22;
                 $type = $hub ? 'http' : 'port';
-                $target = $hub ? ['url' => self::HUB_HEALTH_URL, 'method' => 'GET', 'maxredirects' => 0] : ['hostname' => $server->host, 'port' => 22];
+                $target = $hub ? ['url' => self::HUB_HEALTH_URL, 'method' => 'GET', 'maxredirects' => 0] : ['hostname' => $server->host, 'port' => $port];
                 $displayName = $hub ? ManagedServer::HUB_NAME : mb_substr('Olympra · '.$server->name, 0, 100);
                 $server->update(['kuma_registration_state' => 'running']);
                 $socket->authenticate($config['controlToken']);
@@ -162,7 +164,7 @@ class KumaMonitoring
                 $existing = collect($socket->monitors)->first(fn ($monitor) => str_ends_with($monitor['name'] ?? '', $marker) || (int) ($monitor['id'] ?? 0) === (int) $server->kuma_monitor_id);
                 if ($existing) {
                     $matchesTarget = $hub ? ($existing['url'] ?? '') === self::HUB_HEALTH_URL
-                        : ($existing['hostname'] ?? '') === $server->host && (int) ($existing['port'] ?? 0) === 22;
+                        : ($existing['hostname'] ?? '') === $server->host && (int) ($existing['port'] ?? 0) === $port;
                     abort_unless(($existing['type'] ?? '') === $type && $matchesTarget, 409);
                     $id = (int) $existing['id'];
                 } else {

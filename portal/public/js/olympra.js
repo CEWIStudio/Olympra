@@ -571,9 +571,9 @@ function renderServerDocker(section, data) {
   const snapshot = data.snapshot;
   section.replaceChildren(node('h2', 'Docker-containers'));
   section.classList.add('docker-inventory');
-  if (data.server.isHub) {
+  if (data.server.isHub || (data.existingVm && snapshot?.systemDocker)) {
     const system = snapshot?.systemDocker;
-    section.append(dockerInventoryGroup('Systeem-Docker op de hub', system?.containers, system?.observedAt, system?.stale));
+    section.append(dockerInventoryGroup(data.server.isHub ? 'Systeem-Docker op de hub' : 'Systeem-Docker', system?.containers, system?.observedAt, system?.stale));
   }
   section.append(dockerInventoryGroup('Rootless Docker', snapshot?.containers, snapshot?.observedAt, snapshot?.rootlessDockerStale));
 }
@@ -712,7 +712,7 @@ function serverOverview(id,data,openTab) {
   const stats=node('div',undefined,'stats-grid');section.append(stats);const snapshot=data.snapshot;
   const services=snapshot?.services || [];const failed=services.filter(service=>service.active==='failed');
   const metrics = [
-    [data.server.isHub ? 'Docker-containers' : 'Applicatiecontainers', serverContainerCount(data), 'containers'],
+    [data.server.isHub || data.existingVm ? 'Docker-containers' : 'Applicatiecontainers', serverContainerCount(data), 'containers'],
     ['Applicaties', data.apps.length, 'apps'],
     ['Softwarepakketten', snapshot?.observedAt ? (snapshot.packages?.length || 0) : '—', 'software'],
     ['Services met fouten', snapshot?.observedAt ? failed.length : '—', 'software'],
