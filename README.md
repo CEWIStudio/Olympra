@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.68 · Ontwikkel- en testversie**
+**Pakketversie 0.22.69 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.68.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.69.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.68.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.69.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -354,9 +354,19 @@ Een VM kan in Proxmox zichtbaar zijn zonder een gecontroleerde Olympra-beheerver
 
 Er is geen automatische OpenTofu-import van bestaande VM’s. Alleen aanwezigheid in het serveroverzicht geeft Olympra geen infrastructuureigenaarschap.
 
-Open een bestaande QEMU-VM in het Proxmox-overzicht en kies **Bestaande VM registreren**. Bevestig het IPv4-adres van de gast. Olympra registreert de VM-identiteit en haalt status en resources op via Proxmox. De gast en schijven worden bij registratie niet aangepast.
+#### Een bestaande VM registreren
 
-Optioneel kun je **SSH-inventarisatie** inschakelen zodra de targethelper, technische SSH-sleutel en vertrouwde hostsleutel op hun plaats staan. Een bestaande VM krijgt via deze registratie geen OpenTofu-, Ansible- of Coolify-beheer.
+1. Meld je aan als Super user en open **Servers → VM’s op Proxmox**. Zoek de bestaande QEMU-VM op naam of VMID.
+2. Open de VM, kies **Bestaande VM registreren** en vul haar IPv4-adres in. Controleer het adres op de gast zelf. Laat **SSH-inventarisatie inschakelen** uit als de beheerverbinding nog niet is voorbereid.
+3. Klik op **Registreren**. Olympra slaat de VM-identiteit op en toont status, CPU en RAM via Proxmox. De gast en schijven worden bij registratie niet aangepast. De registratie geeft geen OpenTofu-, Ansible- of Coolify-beheer.
+
+#### SSH-inventarisatie toevoegen
+
+1. Richt op de gast een afzonderlijk, beperkt SSH-account in, bijvoorbeeld `olympra-apps`. Installeer [de targethelper](ops/target.py) als uitvoerbaar bestand van `root` op `/usr/local/libexec/olympra-target`. Laat een root-owned wrapper uitsluitend `{"action":"inventory"}` aan de helper doorgeven. Autoriseer alleen de publieke Olympra-sleutel voor die wrapper met `restrict,command="…"`. Het inventarisatieaccount heeft geen sudo of lidmaatschap van de Docker-groep nodig.
+2. Lees de ED25519-vingerafdruk uit op de console van de VM met `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Vergelijk die met de sleutel die de gast via SSH aanbiedt. Registreer de geverifieerde sleutel in `/var/lib/olympra/.ssh/known_hosts` op de hub.
+3. Open in Olympra de server en kies **Onderdeel → SSH-inventarisatie**. Schakel inventarisatie in, vul het technische account en de SSH-poort in en sla op. Kies **Acties → Inventaris vernieuwen**. Volg de uitvoering onder **Taken**.
+
+Na een geslaagde inventarisatie zie je de softwarepakketten en services. Het aantal containers blijft onbekend zolang er via het beperkte account geen Docker-inventaris beschikbaar is.
 
 ### VM-beheer met OpenTofu
 
@@ -908,7 +918,9 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.68</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.69</summary>
+
+**0.22.69** · Bestaande VM’s gebruiken het gewone serveroverzicht. De handleiding beschrijft SSH-inventarisatie en de foutmelding vermeldt het concrete verbindingsprobleem.
 
 **0.22.68** · Bestaande Proxmox-VM’s registreren met status en resources. SSH-inventarisatie is optioneel.
 
@@ -1056,7 +1068,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.68.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.69.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

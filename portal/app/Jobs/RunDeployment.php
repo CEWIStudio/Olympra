@@ -108,7 +108,10 @@ class RunDeployment implements ShouldQueue
             $job->update(['state' => ($result['provider'] ?? '') === 'coolify' ? 'submitted' : 'succeeded', 'result' => $result]);
             AuditEvent::record($actorSubject, 'job.succeeded', $job->id);
         } catch (\Throwable $error) {
-            $message = $error instanceof HttpExceptionInterface && $error->getMessage() !== '' ? mb_substr($error->getMessage(), 0, 500) : 'Controleer actuele rechten, verbinding, GitLab-toegang, Dockerfile en targetstatus. Geen automatische rollback.';
+            $message = $error instanceof HttpExceptionInterface && $error->getMessage() !== '' ? mb_substr($error->getMessage(), 0, 500)
+                : ($job->action === 'inventory'
+                    ? 'De SSH-inventarisatie kon niet worden opgehaald. Controleer de verbinding en de Olympra-targethelper.'
+                    : 'Controleer actuele rechten, verbinding, GitLab-toegang, Dockerfile en targetstatus. Geen automatische rollback.');
             $job->update(['state' => 'failed', 'result' => ['error' => $message]]);
             AuditEvent::record($job->background_inventory ? 'system:inventory' : (string) $job->user_id, 'job.failed', $job->id);
         } finally {
