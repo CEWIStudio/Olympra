@@ -30,6 +30,29 @@ class DirectStackTest extends TestCase
         $this->assertSame(['data'], $plan['volumes']);
     }
 
+    public function test_compose_keeps_required_secret_values_out_of_the_definition(): void
+    {
+        $plan = app(DirectStack::class)->prepare([
+            'source' => 'compose',
+            'compose' => <<<'YAML'
+                services:
+                  cloudflared:
+                    image: cloudflare/cloudflared:2026.11.2
+                    environment:
+                      TUNNEL_TOKEN: "${CLOUDFLARED_TUNNEL_TOKEN:?Vul het token in}"
+                    networks: [proxy]
+                networks:
+                  proxy: {}
+                YAML,
+            'composeSecrets' => [['key' => 'CLOUDFLARED_TUNNEL_TOKEN', 'value' => 'test-token-value']],
+        ]);
+
+        $compose = json_decode($plan['compose'], true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('${CLOUDFLARED_TUNNEL_TOKEN:?}', $compose['services']['cloudflared']['environment']['TUNNEL_TOKEN']);
+        $this->assertStringNotContainsString('test-token-value', $plan['compose']);
+        $this->assertSame(['CLOUDFLARED_TUNNEL_TOKEN' => 'test-token-value'], $plan['composeSecrets']);
+    }
+
     public function test_compose_rejects_host_path_mounts(): void
     {
         $this->expectException(HttpException::class);
@@ -39,6 +62,40 @@ class DirectStackTest extends TestCase
             'source' => 'compose',
             'compose' => "services:\n  app:\n    image: registry.example.org/example:1\n    volumes:\n      - /opt/example:/data",
         ]);
+    }
+
+    public function test_traefik_discovery_routes_through_a_proxy_with_no_published_ports(): void
+    {
+        $plan = app(DirectStack::class)->prepare([
+            'source' => 'compose', 'dockerDiscovery' => true,
+            'compose' => <<<'YAML'
+                services:
+                  traefik:
+                    image: traefik:v3.6
+                    command:
+                      - --providers.docker.network=traefik-proxy
+                    volumes:
+                      - /var/run/docker.sock:/var/run/docker.sock:ro
+                    networks: [proxy]
+                  cloudflared:
+                    image: cloudflare/cloudflared:2026.11.2
+                    networks: [proxy]
+                networks:
+                  proxy:
+                    name: traefik-proxy
+                YAML,
+        ]);
+
+        $compose = json_decode($plan['compose'], true, flags: JSON_THROW_ON_ERROR);
+        $traefik = $compose['services']['traefik'];
+        $proxy = $compose['services']['olympra-docker-api'];
+        $this->assertSame(['olympra-docker-api:/run/olympra-docker:ro'], $traefik['volumes']);
+        $this->assertContains('--providers.docker.endpoint=unix:///run/olympra-docker/docker.sock', $traefik['command']);
+        $this->assertContains('/var/run/docker.sock:/var/run/docker.sock:ro', $proxy['volumes']);
+        $this->assertArrayNotHasKey('ports', $proxy);
+        $this->assertStringContainsString('http-request deny unless read_method discovery_path', $proxy['command'][0]);
+        $this->assertSame([], $plan['ports']);
+        $this->assertSame([], $compose['networks']['proxy']);
     }
 
     public function test_secondary_host_ports_are_reserved_for_other_stacks(): void

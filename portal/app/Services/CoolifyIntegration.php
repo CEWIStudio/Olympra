@@ -261,6 +261,18 @@ class CoolifyIntegration
             $this->saveApplication($app, [...$config, 'stage' => 'ready'], $this->client->id($remote['uuid'] ?? null));
         }
 
+        if (! empty($config['composeSecrets'])) {
+            $remote = $this->remote($app);
+            abort_unless(trim((string) ($remote['docker_compose_raw'] ?? '')) === $config['compose'],
+                409, 'De Compose-configuratie is buiten Olympra gewijzigd.');
+            $variables = [];
+            foreach ($config['composeSecrets'] as $key => $value) {
+                $variables[] = ['key' => $key, 'value' => $value, 'is_preview' => false, 'is_literal' => true,
+                    'is_shown_once' => true, 'is_runtime' => true, 'is_buildtime' => false];
+            }
+            $this->client->request('PATCH', '/services/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
+        }
+
         return $this->action($app, 'start');
     }
 
