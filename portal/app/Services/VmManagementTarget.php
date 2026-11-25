@@ -10,13 +10,23 @@ class VmManagementTarget
 {
     public function inspect(ManagedServer $server, bool $verifyGuestAgent = false): array
     {
-        $row = VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->firstOrFail();
         $settings = Setting::current()['proxmox'] ?? [];
-        abort_unless(hash('sha256', $settings['url'] ?? '') === $row->cluster_key, 409, 'Proxmox-koppeling gewijzigd.');
+        $cluster = hash('sha256', $settings['url'] ?? '');
         $api = new Proxmox($settings);
-        $resource = collect($api->resources())->first(fn ($item) => ($item['type'] ?? '') === 'qemu' && (int) ($item['vmid'] ?? 0) === $row->vmid);
-        abort_unless($resource && empty($resource['template']) && ($resource['node'] ?? '') === $row->plan['node'] && ($resource['name'] ?? '') === $row->plan['name'] && ($resource['status'] ?? '') === 'running', 409, 'De VM ontbreekt, is verplaatst, gewijzigd of staat uit.');
-        $base = '/nodes/'.rawurlencode($resource['node']).'/qemu/'.$row->vmid;
+        if ($server->external_vmid !== null) {
+            $vmid = $server->external_vmid;
+            abort_unless($server->external_cluster === $cluster, 409, 'Proxmox-koppeling gewijzigd.');
+            [$resource, $identity] = app(ExistingProxmoxVm::class)->read($api, $vmid);
+            abort_unless(hash_equals($server->external_identity, $identity) && ($resource['status'] ?? '') === 'running',
+                409, 'De bestaande VM is gewijzigd of staat uit.');
+        } else {
+            $row = VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->firstOrFail();
+            abort_unless($row->cluster_key === $cluster, 409, 'Proxmox-koppeling gewijzigd.');
+            $vmid = $row->vmid;
+            $resource = collect($api->resources())->first(fn ($item) => ($item['type'] ?? '') === 'qemu' && (int) ($item['vmid'] ?? 0) === $vmid);
+            abort_unless($resource && empty($resource['template']) && ($resource['node'] ?? '') === $row->plan['node'] && ($resource['name'] ?? '') === $row->plan['name'] && ($resource['status'] ?? '') === 'running', 409, 'De VM ontbreekt, is verplaatst, gewijzigd of staat uit.');
+        }
+        $base = '/nodes/'.rawurlencode($resource['node']).'/qemu/'.$vmid;
         if (! $verifyGuestAgent) {
             return [$api, $base];
         }

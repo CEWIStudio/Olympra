@@ -95,9 +95,9 @@ class UserManagementController extends Controller
     {
         $this->admin($request);
         $user = User::findOrFail($id);
-        $servers = ManagedServer::all()->filter(fn ($server) => ($server->manageableBy($user) && $user->ssh_public_key) || collect($server->ssh_access ?? [])->contains(fn ($grant) => (int) $grant['userId'] === $user->id))
+        $servers = ManagedServer::all()->filter(fn ($server) => ($server->sshManageableBy($user) && $user->ssh_public_key) || collect($server->ssh_access ?? [])->contains(fn ($grant) => (int) $grant['userId'] === $user->id))
             ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'host' => $server->host, 'state' => $server->ssh_sync_state,
-                'sudo' => $server->manageableBy($user) && (bool) $user->ssh_public_key])->values();
+                'sudo' => $server->external_vmid === null && $server->sshManageableBy($user) && (bool) $user->ssh_public_key])->values();
 
         return response()->json([...$this->shape($user), 'servers' => $servers]);
     }

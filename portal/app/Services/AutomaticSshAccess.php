@@ -27,8 +27,8 @@ class AutomaticSshAccess
             } catch (\Throwable) {
                 continue;
             }
-            if ($server->manageableBy($user)) {
-                $grants[] = ['userId' => $user->id, 'sudo' => true];
+            if ($server->sshManageableBy($user)) {
+                $grants[] = ['userId' => $user->id, 'sudo' => $server->external_vmid === null];
             }
         }
 
@@ -44,7 +44,8 @@ class AutomaticSshAccess
     {
         $count = 0;
         $ids = VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id');
-        foreach (ManagedServer::whereIn('id', $ids)->where('ansible_ready', true)->get() as $server) {
+        foreach (ManagedServer::where(fn ($query) => $query->whereIn('id', $ids)->orWhereNotNull('external_vmid'))
+            ->whereNull('retiring_at')->where('ansible_ready', true)->get() as $server) {
             $count += $this->synchronize($server) ? 1 : 0;
         }
 
