@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.69 · Ontwikkel- en testversie**
+**Pakketversie 0.22.70 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.69.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.70.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.69.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.70.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -367,6 +367,10 @@ Er is geen automatische OpenTofu-import van bestaande VM’s. Alleen aanwezighei
 3. Open in Olympra de server en kies **Onderdeel → SSH-inventarisatie**. Schakel inventarisatie in, vul het technische account en de SSH-poort in en sla op. Kies **Acties → Inventaris vernieuwen**. Volg de uitvoering onder **Taken**.
 
 Na een geslaagde inventarisatie zie je de softwarepakketten en services. Het aantal containers blijft onbekend zolang er via het beperkte account geen Docker-inventaris beschikbaar is.
+
+Voor systeem-Docker kan een lokale, door root uitgevoerde collector periodiek alleen naam, image, status en poorten publiceren naar `/run/olympra-docker-inventory/inventory.json`. De [bestaande collector](ops/hub-docker-inventory.py) schrijft dit overzicht atomair. Geef het inventarisatieaccount leesrecht op dit bestand. Het account krijgt geen toegang tot de Docker-socket.
+
+Registreer een bereikbaarheidsmonitor via **Instellingen → Uptime Kuma**. Voor een bestaande VM maakt Olympra een TCP-monitor voor de ingestelde SSH-poort. Voor een specifieke webservice kun je in Kuma een HTTP(S)-monitor maken en die via **Monitors koppelen** aan de VM verbinden.
 
 ### VM-beheer met OpenTofu
 
@@ -918,7 +922,9 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.69</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.70</summary>
+
+**0.22.70** · Bestaande VM’s tonen systeem-Docker-inventaris en kunnen vanuit Olympra een Uptime Kuma-monitor krijgen.
 
 **0.22.69** · Bestaande VM’s gebruiken het gewone serveroverzicht. De handleiding beschrijft SSH-inventarisatie en de foutmelding vermeldt het concrete verbindingsprobleem.
 
@@ -1068,7 +1074,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.69.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.70.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

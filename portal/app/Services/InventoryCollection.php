@@ -46,7 +46,8 @@ class InventoryCollection
         if ($snapshot['containers'] !== null) {
             $snapshot['rootlessDockerStale'] = $rootless['stale'] ?? true;
         }
-        $system = $server->isHub() ? $this->dockerMeasurement($server, $intervalMinutes, true) : null;
+        $system = $server->isHub() || ($server->external_vmid !== null && $server->external_inventory)
+            ? $this->dockerMeasurement($server, $intervalMinutes, true) : null;
         unset($snapshot['systemDocker']);
         if ($system !== null) {
             $snapshot['systemDocker'] = [...$system, 'containers' => $rows($system['containers'])];
@@ -58,6 +59,9 @@ class InventoryCollection
     public function containerCount(ManagedServer $server, int $intervalMinutes): ?int
     {
         $measurement = $this->dockerMeasurement($server, $intervalMinutes, $server->isHub());
+        if ($server->external_vmid !== null && $server->external_inventory && ($measurement === null || $measurement['stale'])) {
+            $measurement = $this->dockerMeasurement($server, $intervalMinutes, true);
+        }
         if ($measurement === null || $measurement['stale']) {
             return null;
         }

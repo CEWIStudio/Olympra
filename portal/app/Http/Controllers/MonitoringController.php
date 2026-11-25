@@ -31,7 +31,8 @@ class MonitoringController extends Controller
         $config = $kuma->settings();
 
         return response()->json(['enabled' => (bool) $config['enabled'], 'autoRegister' => (bool) $config['autoRegister'], 'connected' => (bool) $config['controlToken'],
-            'vmServerIds' => VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id')->unique()->values(),
+            'vmServerIds' => VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id')
+                ->merge(ManagedServer::whereNotNull('external_vmid')->whereNull('retiring_at')->pluck('id'))->unique()->values(),
             'monitors' => KumaMonitor::with('server')->orderBy('name')->get()->map(fn ($monitor) => ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $monitor->server_id, 'groups' => $monitor->groups ?? [], 'present' => $monitor->present]),
             'servers' => ManagedServer::orderBy('name')->get()->map(fn ($server) => ['id' => $server->id, 'name' => $server->displayName(), 'isHub' => $server->isHub(), 'registrationState' => $server->kuma_registration_state, 'monitorId' => $server->kuma_monitor_id]),
             'dashboard' => $kuma->dashboard($request->user())]);
@@ -96,7 +97,8 @@ class MonitoringController extends Controller
     {
         $this->admin($request);
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->isHub() || VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze VM is niet succesvol in Olympra geregistreerd.');
+        abort_unless($server->isHub() || $server->external_vmid !== null
+            || VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze VM is niet succesvol in Olympra geregistreerd.');
         $config = $kuma->settings();
         abort_unless($config['enabled'] && $config['controlToken'], 422, 'Koppel eerst Kuma.');
         DB::transaction(function () use ($server): void {
