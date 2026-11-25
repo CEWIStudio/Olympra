@@ -105,6 +105,7 @@ class RoutingController extends Controller
     public function apply(Request $request, string $id, StackRouting $routing): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_if($app->isDirectStack(), 422, 'Domeinroutering voor deze stack configureer je op de proxy.');
         abort_unless($app->manageableBy($request->user()), 404);
         abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
             || StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Wacht tot de deployment of verhuizing afgerond is.');
@@ -120,6 +121,7 @@ class RoutingController extends Controller
     public function assign(Request $request, string $id, StackRouting $routing): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_if($app->isDirectStack(), 422, 'Domeinroutering voor deze stack configureer je op de proxy.');
         abort_unless($app->manageableBy($request->user()), 404);
         $data = $request->validate(['domain' => 'required|string|max:253', 'exposure' => 'required|in:internal,external', 'publish' => 'sometimes|boolean']);
         abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()

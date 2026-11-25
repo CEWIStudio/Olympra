@@ -13,6 +13,11 @@ Artisan::command('olympra:ssh-keys-prune', function (PersonalSshKeys $keys) {
     $keys->prune();
 })->purpose('Ruim verlopen tijdelijke SSH-sleutels op');
 
+Artisan::command('olympra:pgadmin-branding {host : Olympra server-ID van de Test-databasehost}', function () {
+    app(\App\Services\TestDatabaseHost::class)->enableBranding(\App\Models\Setting::current(), $this->argument('host'));
+    $this->info('Olympra-branding is gekoppeld aan pgAdmin.');
+})->purpose('Koppel een bestaande Test-databasehost aan de Olympra-branding');
+
 Schedule::command('olympra:inventory-collect')->everyMinute()->withoutOverlapping(10);
 
 Schedule::command('olympra:monitoring-poll')->everyMinute()->withoutOverlapping(10);

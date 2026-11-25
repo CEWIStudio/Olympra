@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.53 · Ontwikkel- en testversie**
+**Pakketversie 0.22.67 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.53.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.67.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.53.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.67.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -473,7 +473,7 @@ Kies bij **Nieuwe VM → VM en omgeving** het profiel **Databasehost** en de omg
 
 Bij nieuwe Test-databasehosts met een privé-IPv4-adres is pgAdmin rechtstreeks bereikbaar op `http://<vm-ip>:5050/`. Beperk toegang tot poort 5050 met de firewall of ACL van het testnetwerk. Bestaande Test-hosts kunnen dezelfde binding krijgen door het bijgewerkte script `portal/resources/provisioning/database-host.sh` op de VM als root uit te voeren met `test` en het primaire privé-IPv4-adres als argumenten. pgAdmin wordt daarbij kort herstart met behoud van het datavolume.
 
-Voor toegang via loopback kun je vanaf je werkstation een SSH-tunnel maken. Gebruik je eigen SSH-gebruikersnaam en het interne IP van de VM.
+Voor een SSH-tunnel gebruik je als doel het adres waarop pgAdmin is gebonden. Het voorbeeld hieronder gebruikt loopback. Vervang op een Test-host met LAN-binding het tweede adres door het privé-IP van de VM.
 
 ```bash
 ssh -N -L 127.0.0.1:5050:127.0.0.1:5050 beheerder@192.0.2.50
@@ -487,6 +487,10 @@ sudo -Hu olympra-apps cat ~olympra-apps/.olympra/database-host/postgres-password
 ```
 
 Kies in pgAdmin **PostgreSQL · Test** en gebruik het PostgreSQL-wachtwoord om te verbinden. Draai bijvoorbeeld `SELECT version();`. PostgreSQL is beschikbaar binnen het Docker-netwerk van de VM.
+
+### Branding op pgAdmin
+
+Nieuwe databasehosts gebruiken de ingestelde HTTPS-URL van Olympra om de actuele branding op te halen bij het openen van het pgAdmin-inlogscherm. Het eigen pgAdmin-account blijft in gebruik. Activeer de koppeling op een bestaande Test-databasehost eenmalig met `php artisan olympra:pgadmin-branding <server-ID>` in de Olympra-appcontainer. De pgAdmin-container herstart kort en behoudt zijn datavolume.
 
 ### Inrichting van persoonlijke databasetoegang
 
@@ -900,9 +904,35 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen sinds 0.22.1</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.67</summary>
 
-**Onderhoud op main** · Accountblokkering werkt ook bij een onbereikbare databasehost. Databasezelfservice respecteert een expliciete intrekking. VM-registratie wordt atomair opgeslagen. Bij een mislukte pgAdmin-wijziging wordt de vorige container hersteld.
+**0.22.67** · Super users kunnen een Docker-image of Compose-configuratie controleren en via Coolify uitrollen. Deze versie bevat ook de P2-fixes, de aangepaste healthcheck en de vernieuwde README.
+
+**0.22.66** · De takenlijst gebruikt meer verticale schermruimte.
+
+**0.22.65** · Het dashboard toont servers en taken links en beschikbaarheid en Proxmox rechts.
+
+**0.22.64** · Instellingen staan in één uitgelijnde lijst met sectiekoppen en zoekfunctie.
+
+**0.22.63** · Rustiger overzicht, doorzoekbare instellingen en een vaste plek om een VM uit te rollen.
+
+**0.22.62** · De MOTD-installatie stopt de Ubuntu-nieuwstimer voordat het bijbehorende script wordt uitgeschakeld.
+
+**0.22.61** · Alle actieve gebruikers kunnen eigen Test-databases aanmaken met één centrale limiet per gebruiker. SSH-rechten worden afzonderlijk beheerd.
+
+**0.22.60** · Mijn account heeft aparte onderdelen voor profiel, beveiliging, SSH en databases.
+
+**0.22.59** · De database-instellingen ondersteunen bevestigde LAN-toegang via het privé-IP en tonen per onderdeel welke actie nog nodig is.
+
+**0.22.58** · Het pgAdmin-inlogscherm toont de kop Aanmelden bij pgAdmin in de Olympra-stijl.
+
+**0.22.57** · Mijn SSH-sleutel bevat een korte Windows-uitleg met een OpenSSH-configuratie per VM.
+
+**0.22.56** · pgAdmin neemt het logo, de achtergrond en de accentkleur over uit Instellingen → Branding.
+
+**0.22.55** · De knop pgAdmin openen staat naast de servertabs op Test-databasehosts met LAN-toegang.
+
+**0.22.54** · pgAdmin gebruikt één binding voor poort 5050 op rootless Docker. De dienstcontrole volgt het ingestelde adres.
 
 **0.22.53** · Na afronding van de shutdown vraagt Olympra de actuele VM-status opnieuw op.
 
@@ -1020,7 +1050,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.53.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.67.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

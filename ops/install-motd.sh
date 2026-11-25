@@ -7,6 +7,14 @@ install_olympra_motd() {
     return 1
   fi
 
+  if [[ -d /run/systemd/system ]] && [[ $(systemctl show --property=LoadState --value motd-news.timer) == loaded ]]; then
+    systemctl disable --now motd-news.timer || return
+    systemctl stop motd-news.service || return
+    if systemctl is-failed --quiet motd-news.service; then
+      systemctl reset-failed motd-news.service || return
+    fi
+  fi
+
   for hook in 00-header 10-help-text 10-uname 50-landscape-sysinfo 50-motd-news \
     80-esm 88-esm-announce 90-updates-available 91-release-upgrade 98-reboot-required; do
     path="/etc/update-motd.d/$hook"

@@ -114,6 +114,7 @@ class CoolifyIntegration
         $remote = $this->client->request('GET', '/servers/'.$this->client->id($data['uuid']));
         abort_unless(($remote['ip'] ?? '') === $server->host && ($remote['user'] ?? '') === 'olympra-coolify', 409, 'De Coolify-serveridentiteit is gewijzigd.');
         abort_unless(($remote['settings']['is_reachable'] ?? false) === true && ($remote['settings']['is_usable'] ?? false) === true && empty($remote['settings']['force_disabled']), 409, 'Coolify heeft deze VM niet als bereikbaar en bruikbaar bevestigd.');
+
     }
 
     public function unlink(ManagedServer $server, bool $removeGuestSshKey = true, bool $checkOnly = false): void
@@ -207,15 +208,60 @@ class CoolifyIntegration
 
     public function remote(Application $app): array
     {
-        $this->assertServer(ManagedServer::findOrFail($app->server_id));
+        $server = ManagedServer::findOrFail($app->server_id);
+        $this->assertServer($server);
         $this->client->assertOrigin($app->provider_data);
         abort_unless($app->provider_uuid, 409, 'De applicatie is nog niet bij Coolify aangemaakt. Start de eerste deployment.');
+        if ($app->isDirectStack()) {
+            $remote = $this->client->request('GET', '/services/'.$this->client->id($app->provider_uuid));
+            abort_unless(($remote['destination']['server']['uuid'] ?? null) === $server->coolify['uuid']
+                && ($remote['description'] ?? '') === 'Olympra managed '.$app->id, 409, 'De Coolify-service is buiten Olympra gewijzigd.');
+
+            $statuses = collect([...($remote['applications'] ?? []), ...($remote['databases'] ?? [])])
+                ->pluck('status')->filter(fn ($status) => is_string($status));
+            $remote['status'] ??= $statuses->isEmpty() ? 'unknown'
+                : ($statuses->every(fn ($status) => str_starts_with($status, 'running')) ? 'running'
+                    : ($statuses->contains(fn ($status) => str_starts_with($status, 'running')) ? 'degraded' : 'exited'));
+
+            return $remote;
+        }
         $remote = $this->client->request('GET', '/applications/'.$this->client->id($app->provider_uuid));
         // The provider resource must still belong to the originally selected VM project and server.
-        abort_unless(($remote['destination']['server']['uuid'] ?? '') === ManagedServer::findOrFail($app->server_id)->coolify['uuid']
+        abort_unless(($remote['destination']['server']['uuid'] ?? '') === $server->coolify['uuid']
             && ($remote['description'] ?? '') === 'Olympra managed '.$app->id, 409, 'De applicatie is buiten Olympra verplaatst.');
 
         return $remote;
+    }
+
+    public function deployDirect(Application $app): array
+    {
+        $server = ManagedServer::findOrFail($app->server_id);
+        $this->assertServer($server);
+        $config = $app->provider_data;
+        $this->client->assertOrigin($config);
+        app(StackResources::class)->validate($config['resources']);
+        if (! $app->provider_uuid) {
+            abort_unless(in_array($config['stage'], ['new', 'destination_ready'], true), 409, 'De aanmaak is nog niet bevestigd. Controleer Coolify voordat je opnieuw probeert.');
+            if (empty($config['destination'])) {
+                $this->saveApplication($app, [...$config, 'stage' => 'creating_destination']);
+                $destination = $this->client->request('POST', '/servers/'.$this->client->id($server->coolify['uuid']).'/destinations', [
+                    'name' => $app->slug, 'network' => 'olympra-'.str_replace('-', '', $app->id), 'type' => 'standalone',
+                ]);
+                $config['destination'] = $this->client->id($destination['uuid'] ?? null);
+                $this->saveApplication($app, [...$config, 'stage' => 'destination_ready']);
+            }
+            $this->saveApplication($app, [...$config, 'stage' => 'creating_service']);
+            $remote = $this->client->request('POST', '/services', [
+                'name' => $app->slug, 'description' => 'Olympra managed '.$app->id,
+                'server_uuid' => $server->coolify['uuid'], 'project_uuid' => $server->coolify['project'],
+                'environment_name' => 'production', 'destination_uuid' => $config['destination'],
+                'docker_compose_raw' => base64_encode($config['compose']),
+                'instant_deploy' => false, 'redact_all_env_values_in_logs' => true,
+            ]);
+            $this->saveApplication($app, [...$config, 'stage' => 'ready'], $this->client->id($remote['uuid'] ?? null));
+        }
+
+        return $this->action($app, 'start');
     }
 
     public function deploy(Application $app, string $sha): array
@@ -245,6 +291,14 @@ class CoolifyIntegration
     {
         abort_unless(in_array($action, ['start', 'stop', 'restart'], true), 422);
         $remote = $this->remote($app);
+        if ($app->isDirectStack()) {
+            abort_if($action !== 'stop' && trim((string) ($remote['docker_compose_raw'] ?? '')) !== $app->provider_data['compose'],
+                409, 'De Compose-configuratie is buiten Olympra gewijzigd.');
+            $suffix = $action === 'stop' ? '?docker_cleanup=false' : '';
+            $this->client->request('POST', '/services/'.$this->client->id($app->provider_uuid).'/'.$action.$suffix);
+
+            return ['message' => 'Coolify heeft de serviceopdracht ontvangen.'];
+        }
         if ($action !== 'stop') {
             abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Resourcegrenzen zijn gewijzigd. Voer eerst een volledige deployment uit.');
             abort_unless(preg_match('/^[a-f0-9]{40}$/D', $app->provider_data['verifiedSha'] ?? '') && ($remote['git_commit_sha'] ?? '') === $app->provider_data['verifiedSha'], 409, 'De buildconfiguratie is niet als gecontroleerde commit vastgelegd. Voer eerst een gecontroleerde deployment uit.');

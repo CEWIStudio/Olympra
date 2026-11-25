@@ -55,6 +55,17 @@ BASH;
         $api->waitExec($base, (int) $process['pid'], $timeout + 5);
     }
 
+    public function enableBranding(array $configuration, string $hostId): void
+    {
+        $origin = Branding::pgAdminOrigin();
+        abort_if($origin === '', 422, 'Stel eerst de HTTPS-URL van Olympra in.');
+        $this->provision($configuration, $hostId);
+        $server = ManagedServer::findOrFail($hostId);
+        $script = file_get_contents(resource_path('provisioning/database-host.sh'));
+        $this->execute($configuration, $hostId,
+            'set -- test '.escapeshellarg($server->host).' '.escapeshellarg($origin)."\n".$script, 180);
+    }
+
     public function verify(array $configuration, string $hostId): void
     {
         $setup = $configuration['databaseHostSetup'] ?? [];

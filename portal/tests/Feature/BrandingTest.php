@@ -67,6 +67,11 @@ class BrandingTest extends TestCase
         $this->getJson('/api/me')->assertJsonPath('branding.logoUrl', $logoUrl)->assertDontSee('tokenSecret');
         $this->get('/workspace')->assertOk()->assertDontSee('sidebar-account');
         auth()->logout();
+        $this->get('/branding/pgadmin.css')->assertOk()
+            ->assertHeader('Content-Type', 'text/css; charset=UTF-8')
+            ->assertSee('--olympra-accent: #aabbcc', false)
+            ->assertSee('media/'.basename($logoUrl), false)
+            ->assertSee('media/'.basename($backgroundUrl), false);
         $this->get($logoUrl)->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff');
         $this->get($backgroundUrl)->assertOk();
         $this->get('/login')->assertOk()->assertSee($logoUrl, false)->assertSee($backgroundUrl, false)->assertSee('#234abc');

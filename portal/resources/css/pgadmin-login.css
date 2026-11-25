@@ -1,0 +1,58 @@
+#root > div:has(.BasePage-pageContent) {
+    background: linear-gradient(120deg, #08131ee8, #122a4077), var(--olympra-background) center / cover;
+    min-height: 100%;
+}
+
+#root div:has(> .BasePage-pageContent) {
+    justify-content: flex-end;
+    padding-inline: clamp(1rem, 6vw, 7rem);
+}
+
+#root div:has(> .BasePage-pageContent) > div:not(.BasePage-pageContent) {
+    display: none;
+}
+
+#root .BasePage-pageContent {
+    background: #101d29f5;
+    border: 1px solid color-mix(in srgb, var(--olympra-accent), #101d29 65%);
+    border-radius: 1rem;
+    box-shadow: 0 16px 46px #03070e80;
+    max-width: 100%;
+}
+
+#root .BasePage-logo {
+    background-image: var(--olympra-logo);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: contain;
+    width: 100%;
+}
+
+#root .BasePage-item:has(> .BasePage-logo) + .BasePage-item {
+    font-size: 0;
+    text-align: center;
+}
+
+#root .BasePage-item:has(> .BasePage-logo) + .BasePage-item::before {
+    content: "Aanmelden bij pgAdmin" / "";
+    color: #f3f7fa;
+    font-size: 1.25rem;
+    font-weight: 650;
+    line-height: 1.35;
+}
+
+#root :is(.BasePage-button, .BasePage-pageContent a) {
+    color: var(--olympra-accent);
+}
+
+#root .BasePage-button:not(:disabled),
+#root .Mui-focused .MuiOutlinedInput-notchedOutline {
+    border-color: var(--olympra-accent);
+}
+
+@media (max-width: 640px) {
+    #root div:has(> .BasePage-pageContent) {
+        justify-content: center;
+        padding-inline: 1rem;
+    }
+}
