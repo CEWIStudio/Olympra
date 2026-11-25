@@ -2416,6 +2416,28 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   const composeFields = node('div', undefined, 'direct-stack-compose');
   const compose = field(composeFields, 'Compose-configuratie', '', 'textarea');
   compose.placeholder = 'services:\n  proxy:\n    image: traefik:<versie>\n    ports:\n      - "80:80"';
+  const secretsSection = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Compose-geheimen'));
+  const secretRows = node('div', undefined, 'direct-stack-entry-group');
+  const addSecret = button('Geheim toevoegen', () => {
+    const row = node('div', undefined, 'direct-stack-entry-row');
+    const key = field(row, 'Variabelenaam', '');
+    const value = field(row, 'Waarde', '', 'password');
+    value.autocomplete = 'new-password';
+    row.append(button('Verwijderen', () => {
+      row.remove();
+      update();
+    }));
+    secretRows.append(row);
+    key.focus();
+    update();
+  });
+  secretsSection.append(node('p', 'Gebruik ${NAAM:?} onder environment in Compose en vul de waarde hier in.'), secretRows, addSecret);
+  composeFields.append(secretsSection);
+  const dockerDiscovery = node('input');
+  dockerDiscovery.type = 'checkbox';
+  composeFields.append(append(node('label', undefined, 'inline-check'), dockerDiscovery,
+    node('span', 'Traefik Docker-detectie via afgeschermde socketproxy')));
+  composeFields.append(node('p', 'Gebruik hiervoor een aparte VM. Traefik kan containergegevens op deze VM lezen.'));
   const limits = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Resourcegrenzen'));
   const budget = stackResourceFields(limits, {memoryMiB:1536, cpus:2, pids:384});
   details.append(basics, composeFields, imageFields, limits);
@@ -2425,7 +2447,11 @@ function directStackForm(servers, {fixedHost = false} = {}) {
     const revision = editRevision;
     const payload = {name:name.value.trim(), serverId:server?.value ?? servers[0].id, source:source.value, resources:budget(),
       ...(source.value === 'image' ? {image:image.value.trim(), options:options.value, volumes:volumes.value,
-        imageConfig:{ports:ports(), mounts:mounts(), variables:variables()}} : {compose:compose.value})};
+        imageConfig:{ports:ports(), mounts:mounts(), variables:variables()}} : {compose:compose.value,
+        dockerDiscovery:dockerDiscovery.checked, composeSecrets:[...secretRows.children].map(row => {
+          const [key, value] = row.querySelectorAll('input');
+          return {key:key.value.trim(), value:value.value};
+        })})};
     const plan = await api('/stacks/direct-preview', 'POST', payload);
     if (revision !== editRevision || !details.isConnected) return;
     review.replaceChildren(node('h3', plan.name+' op '+plan.server),

@@ -368,6 +368,11 @@ class CoolifyController extends Controller
             'imageConfig.variables.*' => 'required|array:name,value',
             'imageConfig.variables.*.name' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'],
             'imageConfig.variables.*.value' => 'present|nullable|string|max:2048',
+            'composeSecrets' => 'sometimes|list|max:40',
+            'composeSecrets.*' => 'required|array:key,value',
+            'composeSecrets.*.key' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'],
+            'composeSecrets.*.value' => ['required', 'string', 'max:8192', 'regex:/^[^\x00-\x1F\x7F]+$/D'],
+            'dockerDiscovery' => 'sometimes|boolean',
             'resources' => 'sometimes|array:memoryMiB,cpus,pids',
         ]);
         $config = app(\App\Services\DirectStack::class)->prepare($data);
