@@ -405,6 +405,7 @@ async function serverPage(id, tab = null) {
   if (me.actor.role === 'admin') { const details = serverForm(data.server); details.classList.add('server-tab-panel'); details.dataset.panel = 'access'; root.append(details); }
   let retirementAction;
   if (data.deploy && !data.server.isHub) { root.querySelectorAll('.server-tab-panel').forEach(item=>item.hidden=true); await serverSshPanel(id); await serverManagementPanel(id); retirementAction = await serverInfrastructurePanel(id); }
+  if (data.existingVm && data.canOpenSsh) await serverSshPanel(id);
   let renderHubZabbix;
   if (data.server.isHub && me.actor.role === 'admin') {
     const ansible = panel('Ansible vanaf de hub');
@@ -446,8 +447,8 @@ async function serverPage(id, tab = null) {
       ...(renderHubZabbix || (data.deploy && !data.server.isHub) ? [['management', 'Ansible'], ['zabbix', 'Zabbix']] : []),
     ]],
     ['Toegang', [
-      ...(data.deploy && me.actor.role === 'admin' ? [['access', 'Toegang & verbinding']] : []),
-      ...(data.deploy && !data.server.isHub ? [['ssh', 'SSH & sudo']] : []),
+      ...((data.deploy || data.existingVm) && me.actor.role === 'admin' ? [['access', 'Toegang & verbinding']] : []),
+      ...((data.canOpenSsh ?? data.deploy) && !data.server.isHub ? [['ssh', data.existingVm ? 'Persoonlijke SSH' : 'SSH & sudo']] : []),
     ]],
   ];
   const menu = node('select');
@@ -1823,11 +1824,23 @@ async function serverSshPanel(id) {
   const section=panel('SSH & sudo');section.classList.add('server-tab-panel');section.dataset.panel='ssh';section.hidden=true;root.append(section);
   let timer;
   function draw(data){
-    section.replaceChildren(node('h2','SSH & sudo'),node('p','Automatisch via rol en servertoewijzing. Super user en toegewezen Beheerder: persoonlijke SSH-toegang met sudo. Gebruiker: alleen bekijken in de hub, geen SSH.','muted'));
+    section.replaceChildren(node('h2', data.existingVm ? 'Persoonlijke SSH' : 'SSH & sudo'), node('p', data.existingVm
+      ? 'Super users en toegewezen Beheerders krijgen via hun persoonlijke sleutel SSH-toegang zonder sudo. Gebruikers kunnen een toegewezen server in Olympra bekijken.'
+      : 'Automatisch via rol en servertoewijzing. Super user en toegewezen Beheerder: persoonlijke SSH-toegang met sudo. Gebruiker: alleen bekijken in de hub, geen SSH.', 'muted'));
     if(!data.supported){section.append(node('p','Automatisch SSH-beheer is beschikbaar voor succesvol via Olympra uitgerolde VM’s.'));return;}
     section.append(node('p','Ansible-status: '+(({queued:'Ingepland',running:'Wordt toegepast',applied:'Toegepast',failed:'Mislukt — controleer Ansible'})[data.state] || 'Nog niet toegepast'),'tag'));
     section.append(table(['Gebruiker','Rol','Linux-account','SSH','Sudo','Toelichting'],(data.users || []).map(user=>[user.name,roleLabels[user.role] || user.role,user.username || 'Nog geen account',user.ssh?'Ja':'Nee',user.sudo?'Ja':'Nee',user.reason])));
-    if(!data.ready)section.append(node('p','Initialiseer eerst Ansible via het tabblad Ansible.','muted'));
+    if (data.canPrepare) {
+      const state = data.prepareState?.state;
+      if (state) section.append(node('p', ({queued:'SSH-beheer is ingepland.', running:'SSH-beheer wordt voorbereid.', failed:'SSH-beheer is nog niet ingericht.'})[state] || 'Controleer de laatste voorbereidingstaak.', 'muted'));
+      if (data.prepareState?.result?.error) section.append(node('p', data.prepareState.result.error, 'monitoring-warning'));
+      section.append(node('p', 'Vereist een werkende QEMU Guest Agent en een geverifieerde hostsleutel. Olympra gebruikt een apart technisch Ansible-account.', 'muted'));
+      if (!['queued','running'].includes(state)) section.append(button('SSH-beheer inschakelen', async () => {
+        if (!confirm('Persoonlijke SSH-toegang voor deze VM inschakelen? Olympra richt een technisch Ansible-account met sudo in. Persoonlijke accounts krijgen SSH zonder sudo.')) return;
+        await api('/servers/'+id+'/management','POST',{action:'prepare',confirm:true});
+        await refresh();
+      }, 'primary'));
+    } else if(!data.ready)section.append(node('p','Initialiseer eerst Ansible via het tabblad Ansible.','muted'));
     else section.append(button('Automatische SSH-rechten opnieuw toepassen',async()=>{await api('/servers/'+id+'/ssh-access','PUT',{});notice('Automatische SSH-rechtencontrole ingepland.');await refresh();},'primary'));
     if(me.actor.role==='admin')section.append(routeLink('users','Rollen en servertoewijzingen beheren →','text-link'));
     section.append(node('p','Gewenste rechten gelden op de VM zodra Ansible is geslaagd. Bij intrekken verdwijnen beheerde keys en sudo en worden accounts geblokkeerd. Bestaande bestanden blijven behouden; eerder verkregen root-processen of zelf aangebrachte toegang kunnen niet volledig worden teruggedraaid.','muted'));

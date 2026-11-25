@@ -64,6 +64,18 @@ class ManagedServer extends Model
             : (bool) $this->external_inventory && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
     }
 
+    public function sshManageableBy(User $user): bool
+    {
+        return $this->external_vmid === null ? $this->manageableBy($user)
+            : $this->ansible_ready && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
+    }
+
+    public function canPrepareExistingSsh(User $user): bool
+    {
+        return $this->external_vmid !== null && ! $this->ansible_ready && ! $this->retiring_at
+            && $this->port === 22 && $user->isSuperUser();
+    }
+
     public function acceptsStacksFrom(User $user): bool
     {
         return ! $this->isHub() && ! $this->database_host && ! $this->retiring_at && ($this->coolify['state'] ?? '') === 'ready'

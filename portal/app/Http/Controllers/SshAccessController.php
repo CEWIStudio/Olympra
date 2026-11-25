@@ -20,9 +20,10 @@ class SshAccessController extends Controller
     {
         $user = $request->user();
         $ids = VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id');
-        $servers = ManagedServer::whereIn('id', $ids)->where('ansible_ready', true)->get()->filter(fn ($server) => $server->manageableBy($user) && $user->ssh_public_key)
+        $servers = ManagedServer::where(fn ($query) => $query->whereIn('id', $ids)->orWhereNotNull('external_vmid'))
+            ->where('ansible_ready', true)->get()->filter(fn ($server) => $server->sshManageableBy($user) && $user->ssh_public_key)
             ->map(fn ($server) => ['name' => $server->name, 'host' => $server->host, 'state' => $server->ssh_sync_state,
-                'sudo' => true])->values();
+                'sudo' => $server->external_vmid === null])->values();
 
         return response()->json([...$keys->status($user), 'servers' => $servers])->header('Cache-Control', 'no-store');
     }
@@ -67,23 +68,27 @@ class SshAccessController extends Controller
     public function access(Request $request, string $id): JsonResponse
     {
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->manageableBy($request->user()), 403);
+        abort_unless($server->sshManageableBy($request->user()) || $server->canPrepareExistingSsh($request->user()), 403);
         $provision = VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->first();
 
         $users = User::where('is_active', true)->orderBy('name')->get()->filter(fn ($user) => $server->visibleTo($user));
 
-        return response()->json(['automatic' => true, 'ready' => $server->ansible_ready, 'supported' => (bool) $provision, 'grants' => $server->ssh_access ?? [], 'state' => $server->ssh_sync_state ?? 'Nog niet toegepast',
+        return response()->json(['automatic' => true, 'ready' => $server->ansible_ready, 'supported' => (bool) $provision || $server->external_vmid !== null,
+            'existingVm' => $server->external_vmid !== null,
+            'canPrepare' => $server->canPrepareExistingSsh($request->user()), 'prepareState' => $server->external_vmid !== null
+                ? \App\Models\ManagementRun::where('server_id', $id)->where('action', 'prepare')->latest()->first()?->only(['state','result']) : null,
+            'grants' => $server->ssh_access ?? [], 'state' => $server->ssh_sync_state ?? 'Nog niet toegepast',
             'users' => $users->map(fn ($user) => ['name' => $user->name, 'username' => $user->ssh_username, 'role' => $user->role,
-                'ssh' => $server->manageableBy($user) && (bool) $user->ssh_public_key, 'sudo' => $server->manageableBy($user) && (bool) $user->ssh_public_key,
-                'reason' => ! $server->manageableBy($user) ? 'Alleen bekijken' : (! $user->ssh_public_key ? 'Wacht op persoonlijke SSH-sleutel' : 'Via rol en servertoewijzing')])->values()]);
+                'ssh' => $server->sshManageableBy($user) && (bool) $user->ssh_public_key, 'sudo' => $server->external_vmid === null && $server->sshManageableBy($user) && (bool) $user->ssh_public_key,
+                'reason' => ! $server->sshManageableBy($user) ? 'Alleen bekijken' : (! $user->ssh_public_key ? 'Wacht op persoonlijke SSH-sleutel' : 'Via rol en servertoewijzing')])->values()]);
     }
 
     public function saveAccess(Request $request, string $id, PersonalSshKeys $keys): JsonResponse
     {
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->manageableBy($request->user()), 403);
+        abort_unless($server->sshManageableBy($request->user()), 403);
         abort_if($request->exists('grants'), 422, 'SSH en sudo worden automatisch bepaald door de rol en servertoewijzing.');
-        abort_unless(VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen via Olympra uitgerolde VM’s kunnen hier beheerd worden.');
+        abort_unless($server->external_vmid !== null || VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze VM ondersteunt geen SSH-beheer.');
         $state = app(VmSshAccess::class)->queue($server, $request->user()->id);
         AuditEvent::record($request->user()->subject, 'ssh.acl.queued', $id);
 

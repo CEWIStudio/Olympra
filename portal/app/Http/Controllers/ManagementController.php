@@ -106,9 +106,15 @@ class ManagementController extends Controller
     public function store(Request $request, string $id, PlaybookSource $source): JsonResponse
     {
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->manageableBy($request->user()), 403);
-        abort_unless(VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze server heeft geen succesvolle Olympra-VM-uitrol.');
         $data = $request->validate(['action' => 'required|in:prepare,software,update', 'reboot' => 'sometimes|boolean', 'component' => 'sometimes|in:packages,zabbix']);
+        $existing = $server->external_vmid !== null;
+        if ($existing) {
+            abort_unless($data['action'] === 'prepare' && $server->canPrepareExistingSsh($request->user()), 403);
+            $request->validate(['confirm' => 'required|accepted']);
+        } else {
+            abort_unless($server->manageableBy($request->user()), 403);
+            abort_unless(VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze server heeft geen succesvolle Olympra-VM-uitrol.');
+        }
         abort_unless($data['action'] === 'prepare' || $server->ansible_ready, 422, 'Initialiseer eerst Ansible op deze VM.');
         $profile = [];
         if ($data['action'] === 'software') {
@@ -119,9 +125,13 @@ class ManagementController extends Controller
             $profile = $request->validate($rules);
         }
         $snapshot = $data['action'] === 'prepare' ? ['source' => 'bundled', 'playbook' => 'connection.yml', 'commit' => 'bundled-0.12.0'] : $source->snapshot($data['action']);
-        $run = DB::transaction(function () use ($server, $request, $data, $snapshot, $profile): ManagementRun {
+        $run = DB::transaction(function () use ($server, $request, $data, $snapshot, $profile, $existing): ManagementRun {
             $current = ManagedServer::query()->lockForUpdate()->findOrFail($server->id);
-            abort_unless($current->manageableBy($request->user()), 403);
+            abort_unless($existing ? $current->canPrepareExistingSsh($request->user()) : $current->manageableBy($request->user()), 403);
+            if ($existing) {
+                abort_if(ManagementRun::where('server_id', $current->id)->where('action', 'prepare')
+                    ->whereIn('state', ['queued', 'running'])->exists(), 409, 'SSH-beheer wordt al voorbereid.');
+            }
             if ($data['action'] === 'software') {
                 $previous = $current->software_profile ?? app(PlaybookSource::class)->settings()['defaults'];
                 if (($data['component'] ?? null) === 'packages') {

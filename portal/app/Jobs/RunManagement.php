@@ -59,7 +59,8 @@ class RunManagement implements ShouldQueue
             } else {
                 $actor = User::findOrFail($run->user_id);
                 app(Identity::class)->refresh($actor, true);
-                abort_unless($server->manageableBy($actor), 403, 'Serverbeheerrechten zijn ingetrokken.');
+                abort_unless($server->external_vmid === null ? $server->manageableBy($actor)
+                    : ($run->action === 'prepare' && $server->canPrepareExistingSsh($actor)), 403, 'Serverbeheerrechten zijn ingetrokken.');
                 $actorSubject = $actor->subject;
                 if ($run->action === 'access') {
                     $run->update(['state' => 'superseded']);
@@ -80,6 +81,7 @@ class RunManagement implements ShouldQueue
                 return;
             }
             $run->update(['state' => 'running']);
+            abort_if($server->external_vmid !== null && ! in_array($run->action, ['prepare', 'access'], true), 403);
             if ($run->action === 'prepare') {
                 $target->prepare($server);
             } else {

@@ -25,11 +25,20 @@ class ExistingProxmoxVmTest extends TestCase
         $this->assertTrue($server->visibleTo($admin));
         $this->assertFalse($server->deployableBy($admin));
         $this->assertFalse($server->inventoryableBy($admin));
+        $this->assertFalse($server->sshManageableBy($admin));
+        $this->assertTrue($server->canPrepareExistingSsh($admin));
         $this->assertSame('disabled', app(InventoryCollection::class)->request($server, null, true)['state']);
         Queue::assertNothingPushed();
 
         $server->update(['external_inventory' => true]);
         $this->assertTrue($server->inventoryableBy($admin));
         $this->assertFalse($server->deployableBy($admin));
+
+        $operator = User::factory()->create(['subject' => 'local:existing-vm-operator', 'role' => 'operator']);
+        $server->update(['ansible_ready' => true]);
+        $this->assertFalse($server->sshManageableBy($operator));
+        $server->update(['subjects' => [$operator->subject]]);
+        $this->assertTrue($server->sshManageableBy($operator));
+        $this->assertFalse($server->deployableBy($operator));
     }
 }
