@@ -14,11 +14,12 @@ class ManagedServer extends Model
 
     protected $guarded = [];
 
-    protected $hidden = ['software_profile', 'coolify'];
+    protected $hidden = ['software_profile', 'coolify', 'external_cluster', 'external_identity'];
 
     protected function casts(): array
     {
-        return ['coolify' => 'encrypted:array', 'software_revision' => 'integer', 'ansible_ready' => 'boolean', 'software_profile' => 'encrypted:array', 'ssh_sync_revision' => 'integer', 'ssh_access' => 'array', 'groups' => 'array', 'subjects' => 'array', 'snapshot' => 'array', 'port' => 'integer'];
+        return ['coolify' => 'encrypted:array', 'software_revision' => 'integer', 'ansible_ready' => 'boolean', 'software_profile' => 'encrypted:array', 'ssh_sync_revision' => 'integer', 'ssh_access' => 'array', 'groups' => 'array', 'subjects' => 'array', 'snapshot' => 'array', 'port' => 'integer',
+            'external_vmid' => 'integer', 'external_inventory' => 'boolean'];
     }
 
     public function visibleTo(User $user): bool
@@ -54,7 +55,13 @@ class ManagedServer extends Model
 
     public function manageableBy(User $user): bool
     {
-        return ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
+        return $this->external_vmid === null && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
+    }
+
+    public function inventoryableBy(User $user): bool
+    {
+        return $this->external_vmid === null ? $this->manageableBy($user)
+            : (bool) $this->external_inventory && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
     }
 
     public function acceptsStacksFrom(User $user): bool

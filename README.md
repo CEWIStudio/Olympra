@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.67 · Ontwikkel- en testversie**
+**Pakketversie 0.22.68 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.67.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.68.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.67.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.68.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -353,6 +353,10 @@ Een mislukte taak verwijdert de VM niet automatisch en hergebruikt het VMID niet
 Een VM kan in Proxmox zichtbaar zijn zonder een gecontroleerde Olympra-beheerverbinding. Resourcegegevens kunnen dan beschikbaar zijn, maar nog geen Docker-/software-inventaris, Ansible of persoonlijke SSH-policy. Dat onderscheid wordt op de serverpagina getoond.
 
 Er is geen automatische OpenTofu-import van bestaande VM’s. Alleen aanwezigheid in het serveroverzicht geeft Olympra geen infrastructuureigenaarschap.
+
+Open een bestaande QEMU-VM in het Proxmox-overzicht en kies **Bestaande VM registreren**. Bevestig het IPv4-adres van de gast. Olympra registreert de VM-identiteit en haalt status en resources op via Proxmox. De gast en schijven worden bij registratie niet aangepast.
+
+Optioneel kun je **SSH-inventarisatie** inschakelen zodra de targethelper, technische SSH-sleutel en vertrouwde hostsleutel op hun plaats staan. Een bestaande VM krijgt via deze registratie geen OpenTofu-, Ansible- of Coolify-beheer.
 
 ### VM-beheer met OpenTofu
 
@@ -904,7 +908,9 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.67</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.68</summary>
+
+**0.22.68** · Bestaande Proxmox-VM’s registreren met status en resources. SSH-inventarisatie is optioneel.
 
 **0.22.67** · Super users kunnen een Docker-image of Compose-configuratie controleren en via Coolify uitrollen. Deze versie bevat ook de P2-fixes, de aangepaste healthcheck en de vernieuwde README.
 
@@ -1050,7 +1056,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.67.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.68.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

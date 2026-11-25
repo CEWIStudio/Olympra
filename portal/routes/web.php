@@ -146,6 +146,8 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::delete('/proxmox/ca', [ProxmoxCertificateController::class, 'destroy'])->middleware('throttle:10,1,proxmox-ca:');
     Route::post('/proxmox/test', [PortalController::class, 'testProxmox'])->middleware('throttle:10,1,proxmox-test:');
     Route::get('/proxmox/inventory', [ProvisionController::class, 'inventory']);
+    Route::post('/proxmox/guests/{id}/register', [ProvisionController::class, 'registerExisting'])
+        ->where('id', '[1-9][0-9]{2,8}')->middleware('throttle:5,1,proxmox-existing:');
     Route::get('/proxmox/node-options', [ProvisionController::class, 'nodeOptions']);
     Route::get('/proxmox/catalog', [ProvisionController::class, 'catalog']);
     Route::get('/proxmox/pools', [ProvisionController::class, 'pools']);
@@ -162,6 +164,8 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/servers/{id}', [PortalController::class, 'detail']);
     Route::put('/servers/{id}', [PortalController::class, 'saveServer']);
     Route::post('/servers/{id}/refresh', [PortalController::class, 'refresh']);
+    Route::put('/servers/{id}/existing-inventory', [PortalController::class, 'existingInventory'])
+        ->middleware('throttle:10,1,existing-inventory:');
     Route::get('/gitlab', [PortalController::class, 'gitlab']);
     Route::post('/gitlab', [PortalController::class, 'connectGitlab'])->middleware('throttle:10,1,gitlab:');
     Route::delete('/gitlab', [PortalController::class, 'disconnectGitlab']);

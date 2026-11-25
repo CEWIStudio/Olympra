@@ -45,6 +45,8 @@ class RunDeployment implements ShouldQueue
             $job->update(['state' => 'running']);
             $server = ManagedServer::findOrFail($job->server_id);
             abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
+            abort_if($server->external_vmid !== null && ($job->action !== 'inventory' || ! $server->external_inventory),
+                403, 'Voor deze bestaande VM is alleen expliciet ingeschakelde inventarisatie beschikbaar.');
             abort_if($job->action !== 'inventory' && $server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
             if ($job->background_inventory) {
                 abort_unless($job->action === 'inventory' && $job->user_id === null, 403, 'Ongeldige systeemtaak.');
@@ -58,7 +60,9 @@ class RunDeployment implements ShouldQueue
                 $user = User::findOrFail($job->user_id);
                 $identity->refresh($user, true);
                 $candidate = $job->application_id ? Application::find($job->application_id) : null;
-                abort_unless($candidate?->engine === 'coolify' ? $candidate->manageableBy($user) : $server->manageableBy($user), 403);
+                $allowed = $job->action === 'inventory' ? $server->inventoryableBy($user)
+                    : ($candidate?->engine === 'coolify' ? $candidate->manageableBy($user) : $server->manageableBy($user));
+                abort_unless($allowed, 403);
                 $actorSubject = $user->subject;
             }
             if ($job->action === 'inventory') {

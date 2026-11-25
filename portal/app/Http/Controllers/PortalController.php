@@ -225,6 +225,9 @@ class PortalController extends Controller
             'groups' => 'present|array|max:100', 'groups.*' => 'string|max:200', 'subjects' => 'present|array|max:100', 'subjects.*' => 'string|max:200']);
         $server = $id ? $this->server($request, $id) : new ManagedServer;
         abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
+        abort_if($server->external_vmid !== null && ($data['host'] !== $server->host
+            || (int) $data['port'] !== $server->port || $data['sshUser'] !== $server->ssh_user),
+            422, 'Wijzig de SSH-verbinding via de inventarisinstellingen van deze bestaande VM.');
         abort_if($id && $server->isHub() && $data['host'] !== $server->host, 422, 'Wijzig het hostadres van de Olympra-hub niet.');
         $data['ssh_user'] = $data['sshUser'];
         unset($data['sshUser']);
@@ -240,14 +243,21 @@ class PortalController extends Controller
         $server = $this->server($request, $id);
         $settings = Setting::current()['proxmox'] ?? [];
         $row = VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->first();
-        if (! $row) {
+        if ($server->external_vmid !== null) {
+            abort_unless($server->external_cluster === hash('sha256', $settings['url'] ?? ''), 409, 'Proxmox-koppeling gewijzigd.');
+            $vmid = (int) $server->external_vmid;
+            [$vm, $identity] = app(\App\Services\ExistingProxmoxVm::class)->read(new Proxmox($settings), $vmid);
+            abort_unless(hash_equals($server->external_identity, $identity), 409, 'Dit VMID verwijst naar een andere Proxmox-VM.');
+        } elseif ($row) {
+            $vmid = $row->vmid;
+            abort_unless($row->cluster_key === hash('sha256', $settings['url'] ?? ''), 409, 'Proxmox-koppeling gewijzigd.');
+            $vm = collect((new Proxmox($settings))->resources())->first(fn ($item) => ($item['type'] ?? '') === 'qemu' && (int) ($item['vmid'] ?? 0) === $vmid && empty($item['template']) && ($item['node'] ?? '') === $row->plan['node'] && ($item['name'] ?? '') === $row->plan['name']);
+            abort_unless($vm, 409, 'De oorspronkelijke VM is niet zichtbaar of gewijzigd.');
+        } else {
             return response()->json(['supported' => false]);
         }
-        abort_unless($row->cluster_key === hash('sha256', $settings['url'] ?? ''), 409, 'Proxmox-koppeling gewijzigd.');
-        $vm = collect((new Proxmox($settings))->resources())->first(fn ($item) => ($item['type'] ?? '') === 'qemu' && (int) ($item['vmid'] ?? 0) === $row->vmid && empty($item['template']) && ($item['node'] ?? '') === $row->plan['node'] && ($item['name'] ?? '') === $row->plan['name']);
-        abort_unless($vm, 409, 'De oorspronkelijke VM is niet zichtbaar of gewijzigd.');
 
-        return response()->json(['supported' => true, 'vmid' => $row->vmid, 'node' => $vm['node'], 'status' => $vm['status'] ?? 'unknown',
+        return response()->json(['supported' => true, 'vmid' => $vmid, 'node' => $vm['node'], 'status' => $vm['status'] ?? 'unknown',
             'cpu' => isset($vm['cpu']) ? (float) $vm['cpu'] : null, 'cpus' => isset($vm['maxcpu']) ? (int) $vm['maxcpu'] : null,
             'memory' => isset($vm['mem']) ? (int) $vm['mem'] : null, 'maxMemory' => isset($vm['maxmem']) ? (int) $vm['maxmem'] : null,
             'observedAt' => now()->toIso8601String()]);
@@ -266,7 +276,9 @@ class PortalController extends Controller
         $snapshot = $inventory->publicSnapshot($server, $inventorySettings['intervalMinutes']);
         $provision = VmProvision::where('server_id', $id)->where('state', 'succeeded')->latest()->first();
 
-        return response()->json(['vmPaths' => app(VmLayout::class)->forServer($server), 'server' => [...$this->shape($server), 'environment' => $provision?->environment()], 'snapshot' => $snapshot,
+        return response()->json(['existingVm' => $server->external_vmid !== null, 'externalInventory' => $server->external_inventory,
+            'canInventory' => $server->inventoryableBy($user),
+            'vmPaths' => app(VmLayout::class)->forServer($server), 'server' => [...$this->shape($server), 'environment' => $provision?->environment()], 'snapshot' => $snapshot,
             'containerCount' => $inventory->containerCount($server, $inventorySettings['intervalMinutes']), 'deploy' => $server->manageableBy($user), 'canDeployApps' => $server->deployableBy($user), 'retiring' => (bool) $server->retiring_at, 'jobs' => $jobs, 'inventory' => $inventorySettings,
             'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,
                 'ownerDeleted' => ! User::whereKey($app->user_id)->exists(),
@@ -293,10 +305,23 @@ class PortalController extends Controller
     {
         $data = $request->validate(['automatic' => 'sometimes|boolean']);
         $server = $this->server($request, $id);
-        abort_unless($server->manageableBy($request->user()), 403);
+        abort_unless($server->inventoryableBy($request->user()), 403);
         $result = app(InventoryCollection::class)->request($server, $request->user(), (bool) ($data['automatic'] ?? false));
 
         return response()->json($result, in_array($result['state'], ['queued', 'running'], true) ? 202 : 200);
+    }
+
+    public function existingInventory(Request $request, string $id): JsonResponse
+    {
+        $this->admin($request);
+        $server = $this->server($request, $id);
+        abort_unless($server->external_vmid !== null && ! $server->retiring_at, 404);
+        $data = $request->validate(['enabled' => 'required|boolean', 'port' => 'required|integer|min:1|max:65535',
+            'sshUser' => ['required', 'regex:/^[a-z_][a-z0-9_-]{0,30}$/D', 'not_in:root']]);
+        $server->update(['external_inventory' => $data['enabled'], 'port' => $data['port'], 'ssh_user' => $data['sshUser']]);
+        $this->audit($request, 'server.existing_inventory.updated', $server->id);
+
+        return response()->json(['ok' => true]);
     }
 
     public function gitlab(Request $request): JsonResponse
