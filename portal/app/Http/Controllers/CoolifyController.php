@@ -280,7 +280,7 @@ class CoolifyController extends Controller
         $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required|integer|min:1',
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
             'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
-            'port' => 'required|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
+            'port' => 'sometimes|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
             'profile' => 'nullable|string|max:40', 'ownerId' => 'nullable|integer|min:1',
             'exposure' => 'sometimes|in:internal,external', 'domain' => 'nullable|string|max:253', 'publish' => 'sometimes|boolean', 'catalog' => 'nullable|string|max:40', 'databaseMode' => 'sometimes|in:none,stack,central', 'resources' => 'sometimes|array:memoryMiB,cpus,pids']);
         $data['exposure'] = $data['exposure'] ?? 'internal';
@@ -322,7 +322,9 @@ class CoolifyController extends Controller
             abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
             abort_unless(($server->coolify['state'] ?? '') === 'ready', 409, 'De Coolify-koppeling is gewijzigd.');
             abort_unless($server->acceptsStacksFrom($request->user()), 403);
-            app(StackReservations::class)->assertFree($server->id, (int) $data['port']);
+            $reservations = app(StackReservations::class);
+            $data['port'] ??= $reservations->nextPort($server);
+            $reservations->assertFree($server->id, (int) $data['port']);
             abort_if(Application::where('server_id', $server->id)->where(fn ($query) => $query->where('slug', $data['name'])->orWhere('port', $data['port']))->exists(), 409, 'Naam of hostpoort is al in gebruik.');
 
             return DB::transaction(function () use ($server, $data, $owner, $client): Application {
@@ -374,16 +376,23 @@ class CoolifyController extends Controller
             'composeSecrets.*.key' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'],
             'composeSecrets.*.value' => ['required', 'string', 'max:8192', 'regex:/^[^\x00-\x1F\x7F]+$/D'],
             'dockerDiscovery' => 'sometimes|boolean',
+            'automaticPort' => 'sometimes|array:container,service|required_array_keys:container',
+            'automaticPort.container' => 'required_with:automaticPort|integer|min:1|max:65535',
+            'automaticPort.service' => ['nullable', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/D'],
             'resources' => 'sometimes|array:memoryMiB,cpus,pids',
         ]);
-        $config = app(\App\Services\DirectStack::class)->prepare($data);
         $server = ManagedServer::findOrFail($data['serverId']);
         abort_unless($server->acceptsStacksFrom($request->user()) && ! $server->retiring_at, 403);
         abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
         $client->assertOrigin($server->coolify);
         abort_if(Application::where('server_id', $server->id)->where('slug', $data['name'])->exists(), 409, 'De stacknaam is al in gebruik.');
+        $reservations = app(StackReservations::class);
+        if (isset($data['automaticPort'])) {
+            $data['automaticPort']['host'] = $reservations->nextPort($server);
+        }
+        $config = app(\App\Services\DirectStack::class)->prepare($data);
         foreach (array_keys($config['ports']) as $port) {
-            app(StackReservations::class)->assertFree($server->id, $port);
+            $reservations->assertFree($server->id, $port);
         }
 
         return [$data, $config, $server];

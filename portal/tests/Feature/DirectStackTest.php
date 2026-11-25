@@ -111,4 +111,23 @@ class DirectStackTest extends TestCase
         $this->expectExceptionMessage('Deze hostpoort is al gereserveerd.');
         app(StackReservations::class)->assertFree($server->id, 443);
     }
+
+    public function test_automatic_host_port_skips_secondary_and_observed_container_ports(): void
+    {
+        $user = User::factory()->create(['subject' => 'local:test']);
+        $server = ManagedServer::create(['name' => 'Test', 'host' => '192.0.2.10', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $server->forceFill(['snapshot' => ['containers' => [['Ports' => '0.0.0.0:20002-20003->80-81/tcp']]]])->save();
+        Application::create(['server_id' => $server->id, 'user_id' => $user->id, 'slug' => 'example',
+            'port' => 20000, 'container_port' => 80, 'engine' => 'coolify',
+            'provider_data' => ['source' => 'image', 'ports' => [20000 => 80, 20001 => 81]]]);
+
+        $port = app(StackReservations::class)->nextPort($server);
+        $this->assertSame(20004, $port);
+
+        $plan = app(DirectStack::class)->prepare([
+            'source' => 'image', 'image' => 'nginx:1', 'automaticPort' => ['host' => $port, 'container' => 80],
+        ]);
+        $this->assertSame([20004 => 80], $plan['ports']);
+    }
 }
