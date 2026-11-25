@@ -2322,25 +2322,27 @@ async function serverCoolifyPanel(id, stacks, canManageServer, isHub) {
   if (data.state === 'ready' && me.actor.role === 'admin' && !isHub) {
     const options = await api('/stack-options');
     const server = options.servers.find(item => item.id === id);
-    if (server) section.append(directStackForm([server]));
+    if (server) section.append(directStackForm([server], {fixedHost:true}));
   }
+  const management = append(node('details', undefined, 'stack-settings'), node('summary', 'Coolify-instellingen'));
   if (data.canSetSelfService) {
-    const enabled = field(section, 'Gebruikers met toegang tot deze VM mogen eigen stacks uitrollen', '', 'checkbox');
+    const enabled = field(management, 'Gebruikers met toegang tot deze VM mogen eigen stacks uitrollen', '', 'checkbox');
     enabled.checked = data.selfService;
-    section.append(button('Stacktoegang opslaan', async () => {
+    management.append(button('Stacktoegang opslaan', async () => {
       await api('/servers/'+id+'/coolify/self-service', 'PUT', {enabled: enabled.checked});
       notice('Stacktoegang opgeslagen.');
     }));
   }
   if(data.error)section.append(node('p',data.error,'monitoring-warning'));
   if(data.canUnlink && !stacks.length) {
-    section.append(button('Lege VM ontkoppelen van Coolify', async () => {
+    management.append(button('Lege VM ontkoppelen van Coolify', async () => {
       if (!confirm('Het lege Coolify-project, de serverregistratie en bijbehorende Coolify-sleutel opruimen? De VM blijft bestaan.')) return;
       await api('/servers/'+id+'/coolify', 'DELETE', {confirm: true});
       await serverPage(id, 'coolify');
       notice('Coolify-koppeling opgeruimd.');
     }));
   }
+  if (data.canSetSelfService || (data.canUnlink && !stacks.length)) section.append(management);
   if(data.canLink && !['ready','queued','running','unlinking'].includes(data.state)){
     const environment=selectInput(section,'Omgeving',[['test','Test'],['acceptatie','Acceptatie / semi-productie'],['productie','Productie']],data.environment);
     section.append(node('p','Koppelen richt een apart technisch account met sudo en een systeem-Dockeromgeving in. Remote root-login blijft uit; bestaande rootless applicaties blijven behouden.','muted'));
@@ -2350,28 +2352,32 @@ async function serverCoolifyPanel(id, stacks, canManageServer, isHub) {
     const poll=async()=>{if(!section.isConnected)return;try{const latest=await api('/servers/'+id+'/coolify');status.textContent='Koppeling: '+latest.state;if(['ready','failed'].includes(latest.state)){section.append(button('Resultaat bekijken',()=>serverPage(id,'coolify')));return;}}catch(error){if(error.name!=='AbortError')status.textContent='Status tijdelijk niet bereikbaar.';}setTimeout(poll,8000);};setTimeout(poll,8000);
   }
 }
-function directStackForm(servers) {
-  const details = append(node('details'), node('summary', 'Nieuwe stack uit image of Compose'));
-  const name = field(details, 'Stacknaam', '');
-  const server = selectInput(details, 'Deploymenthost', servers.map(item => [item.id, item.name]), servers[0].id);
-  const source = selectInput(details, 'Bron', [['image', 'Docker-image'], ['compose', 'Docker Compose plakken']], 'image');
-  const imageFields = node('div');
-  const image = field(imageFields, 'Image met tag of digest', '');
+function directStackForm(servers, {fixedHost = false} = {}) {
+  const details = append(node('details', undefined, 'direct-stack-form'), node('summary', 'Nieuwe stack'));
+  const basics = node('div', undefined, 'direct-stack-grid');
+  const name = field(basics, 'Stacknaam', '');
+  const server = fixedHost ? null : selectInput(basics, 'Deploymenthost', servers.map(item => [item.id, item.name]), servers[0].id);
+  const source = selectInput(basics, 'Bron', [['image', 'Docker-image'], ['compose', 'Docker Compose']], 'image');
+  const image = field(basics, 'Image met tag of digest', '');
   image.placeholder = 'traefik:<versie>';
-  const options = field(imageFields, 'Containerinstellingen (optionele YAML)', '', 'textarea');
+  const imageFields = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Poorten, volumes en variabelen'));
+  const yaml = node('div', undefined, 'direct-stack-grid');
+  imageFields.append(yaml);
+  const options = field(yaml, 'Containerinstellingen (YAML)', '', 'textarea');
   options.placeholder = 'ports:\n  - "80:80"\n  - "443:443"\nrestart: unless-stopped';
-  const volumes = field(imageFields, 'Benoemde volumes (optionele YAML)', '', 'textarea');
+  const volumes = field(yaml, 'Benoemde volumes (YAML)', '', 'textarea');
   volumes.placeholder = 'data: {}';
-  const composeFields = node('div');
+  const composeFields = node('div', undefined, 'direct-stack-compose');
   const compose = field(composeFields, 'Compose-configuratie', '', 'textarea');
   compose.placeholder = 'services:\n  proxy:\n    image: traefik:<versie>\n    ports:\n      - "80:80"';
-  details.append(imageFields, composeFields);
-  const budget = stackResourceFields(details, {memoryMiB:1536, cpus:2, pids:384});
-  const review = node('div');
+  const limits = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Resourcegrenzen'));
+  const budget = stackResourceFields(limits, {memoryMiB:1536, cpus:2, pids:384});
+  details.append(basics, composeFields, imageFields, limits);
+  const review = node('div', undefined, 'direct-stack-review');
   let editRevision = 0;
-  const reviewButton = button('Controleren', async () => {
+  const reviewButton = button('Stack controleren', async () => {
     const revision = editRevision;
-    const payload = {name:name.value.trim(), serverId:server.value, source:source.value, resources:budget(),
+    const payload = {name:name.value.trim(), serverId:server?.value ?? servers[0].id, source:source.value, resources:budget(),
       ...(source.value === 'image' ? {image:image.value.trim(), options:options.value, volumes:volumes.value} : {compose:compose.value})};
     const plan = await api('/stacks/direct-preview', 'POST', payload);
     if (revision !== editRevision || !details.isConnected) return;
@@ -2383,10 +2389,11 @@ function directStackForm(servers) {
         const result = await api('/stacks', 'POST', payload);
         await navigate('stack/'+result.id);
       }, 'primary'));
-  });
+  }, 'primary');
   const update = () => {
     editRevision++;
     imageFields.hidden = source.value !== 'image';
+    image.closest('.field').hidden = source.value !== 'image';
     composeFields.hidden = source.value !== 'compose';
     review.replaceChildren();
   };
