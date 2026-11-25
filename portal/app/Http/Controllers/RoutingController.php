@@ -105,8 +105,8 @@ class RoutingController extends Controller
     public function apply(Request $request, string $id, StackRouting $routing): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
-        abort_if($app->isDirectStack(), 422, 'Domeinroutering voor deze stack configureer je op de proxy.');
         abort_unless($app->manageableBy($request->user()), 404);
+        $this->authorizeDirectRouting($request, $app, $routing);
         abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
             || StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Wacht tot de deployment of verhuizing afgerond is.');
         abort_unless(StackRoute::find($id), 422, 'Leg eerst een domein vast.');
@@ -121,8 +121,8 @@ class RoutingController extends Controller
     public function assign(Request $request, string $id, StackRouting $routing): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
-        abort_if($app->isDirectStack(), 422, 'Domeinroutering voor deze stack configureer je op de proxy.');
         abort_unless($app->manageableBy($request->user()), 404);
+        $this->authorizeDirectRouting($request, $app, $routing);
         $data = $request->validate(['domain' => 'required|string|max:253', 'exposure' => 'required|in:internal,external', 'publish' => 'sometimes|boolean']);
         abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
             || StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Wacht tot de deployment of verhuizing afgerond is.');
@@ -134,5 +134,13 @@ class RoutingController extends Controller
         AuditEvent::record($request->user()->subject, 'stack.domain.assigned', $id);
 
         return response()->json($routing->shape($app));
+    }
+
+    private function authorizeDirectRouting(Request $request, Application $app, StackRouting $routing): void
+    {
+        if ($app->isDirectStack()) {
+            abort_unless($request->user()->isSuperUser(), 403);
+            abort_unless($routing->supportsDirectStack($app), 422, 'Gebruik voor domeinroutering één HTTP-hostpoort tussen 20000 en 40000.');
+        }
     }
 }

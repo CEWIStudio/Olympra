@@ -212,6 +212,7 @@ class CoolifyController extends Controller
             'catalog' => $config['catalog'] ?? null, 'databaseMode' => $config['databaseMode'] ?? 'none', 'resources' => $config['resources'] ?? null,
             'database' => app(StackCatalog::class)->connection($app),
             'routing' => app(StackRouting::class)->shape($app), 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
+            'canRouteDirect' => $app->isDirectStack() && app(StackRouting::class)->supportsDirectStack($app),
             'url' => app(StackRouting::class)->shape($app)['url'] ?? (($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null)];
     }
 
