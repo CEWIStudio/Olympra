@@ -43,6 +43,13 @@ class StackRouting
         return $domain;
     }
 
+    public function supportsDirectStack(Application $app): bool
+    {
+        $ports = $app->provider_data['ports'] ?? [];
+
+        return count($ports) === 1 && isset($ports[$app->port]) && $app->port >= 20000 && $app->port <= 40000;
+    }
+
     public function reserve(Application $app, string $domain, string $exposure = 'internal'): StackRoute
     {
         $domain = $this->domain($domain, $exposure);

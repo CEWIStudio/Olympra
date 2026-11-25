@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.76 · Ontwikkel- en testversie**
+**Pakketversie 0.22.77 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.76.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.77.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.76.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.77.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -564,6 +564,8 @@ Vanaf 0.22.0 beheert Olympra domeinen via jullie afzonderlijke centrale Traefik/
 
 ## Domeinroutering voor stacks
 
+Voor een stack uit **Docker-image** of **Compose** rolt een superuser de applicatie uit met één HTTP-hostpoort tussen 20000 en 40000, bijvoorbeeld `20080:80`. Open de stack, leg onder **Domeinroutering** het domein vast en kies **Route toepassen** zodra de stack draait. De Traefik-VM moet de gekozen hostpoort kunnen bereiken.
+
 **Instellingen → Domeinroutering** koppelt jullie bestaande aparte Docker-VM met Traefik en cloudflared. Olympra blijft op de hub draaien. Per stack kies je **Alleen intern** (standaard) of **Extern via Cloudflare**, met een eigen domein binnen de ingestelde namespace. Een geslaagde Coolify-deployment laat de scheduler de route schrijven. Een gecontroleerde stackverhuizing wijzigt het doeladres vóór afronding; herstel zet de route terug naar de bron.
 
 Dit is beheer van routeconfiguratie, geen algemene DNS-/firewall- of Cloudflare Access-beheerder. Er wordt geen tweede Traefik geïnstalleerd. Jullie bestaande Docker Compose-project wordt niet automatisch herschreven, omdat de bestaande mount-, netwerk- en command-instellingen onbekend zijn. Eenmalig voeg je de onderstaande mount en twee interne entrypoints toe; daarna beheert Olympra alleen zijn eigen routebestanden.
@@ -924,7 +926,9 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.76</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.77</summary>
+
+**0.22.77** · Docker-image- en Compose-stacks met één HTTP-hostpoort tussen 20000 en 40000 kunnen een domein krijgen.
 
 **0.22.76** · De YAML-parser wordt meegeïnstalleerd op de hub, zodat Stack controleren ook in productie werkt.
 
@@ -1088,7 +1092,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.76.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.77.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.
