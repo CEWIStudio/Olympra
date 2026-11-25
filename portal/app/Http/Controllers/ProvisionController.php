@@ -4,10 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Jobs\ProvisionVm;
 use App\Models\AuditEvent;
+use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\GuestBootstrap;
+use App\Services\ExistingProxmoxVm;
 use App\Services\OpenTofuConfiguration;
 use App\Services\PlaybookSource;
 use App\Services\ProvisionRecovery;
@@ -41,9 +43,10 @@ class ProvisionController extends Controller
         }
         $resources = collect((new Proxmox($config))->resources())->filter(fn ($row) => is_array($row));
         $registered = VmProvision::where('cluster_key', hash('sha256', $config['url']))->where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id', 'vmid');
+        $existing = ManagedServer::where('external_cluster', hash('sha256', $config['url']))->whereNotNull('external_vmid')->pluck('id', 'external_vmid');
         $guests = $resources->filter(fn ($row) => in_array($row['type'] ?? '', ['qemu', 'lxc'], true) && empty($row['template']) && isset($row['vmid']))
             ->map(fn ($row) => ['vmid' => (int) $row['vmid'], 'name' => (string) ($row['name'] ?? ('VM '.$row['vmid'])),
-                'serverId' => ($row['type'] ?? '') === 'qemu' ? ($registered[(int) $row['vmid']] ?? null) : null, 'type' => $row['type'], 'node' => (string) ($row['node'] ?? ''), 'status' => (string) ($row['status'] ?? 'unknown'),
+                'serverId' => ($row['type'] ?? '') === 'qemu' ? ($registered[(int) $row['vmid']] ?? $existing[(int) $row['vmid']] ?? null) : null, 'type' => $row['type'], 'node' => (string) ($row['node'] ?? ''), 'status' => (string) ($row['status'] ?? 'unknown'),
                 'cpu' => isset($row['cpu']) ? (float) $row['cpu'] : null, 'cpus' => isset($row['maxcpu']) ? (int) $row['maxcpu'] : null,
                 'memory' => isset($row['mem']) ? (int) $row['mem'] : null, 'maxMemory' => isset($row['maxmem']) ? (int) $row['maxmem'] : null])
             ->sort(fn ($a, $b) => strnatcasecmp($a['node'], $b['node']) ?: $a['vmid'] <=> $b['vmid'])->values();
@@ -53,6 +56,43 @@ class ProvisionController extends Controller
             'counts' => ['vms' => $guests->where('type', 'qemu')->count(), 'containers' => $guests->where('type', 'lxc')->count(),
                 'running' => $guests->where('status', 'running')->count(), 'stopped' => $guests->where('status', 'stopped')->count(),
                 'templates' => $resources->filter(fn ($row) => in_array($row['type'] ?? '', ['qemu', 'lxc'], true) && ! empty($row['template']))->count()]]);
+    }
+
+    public function registerExisting(Request $request, string $id, ExistingProxmoxVm $existing): JsonResponse
+    {
+        $this->admin($request);
+        $data = $request->validate([
+            'name' => 'required|string|max:100', 'node' => 'required|string|max:63', 'guestName' => 'required|string|max:255',
+            'host' => 'required|ipv4', 'port' => 'required|integer|min:1|max:65535',
+            'sshUser' => ['required', 'regex:/^[a-z_][a-z0-9_-]{0,30}$/D', 'not_in:root'],
+            'inventory' => 'required|boolean', 'confirm' => 'required|accepted',
+        ]);
+        $vmid = (int) $id;
+        $settings = Setting::current()['proxmox'] ?? [];
+        $cluster = hash('sha256', $settings['url'] ?? '');
+        [$vm, $identity] = $existing->read(new Proxmox($settings), $vmid);
+        abort_unless($vm['node'] === $data['node'] && ($vm['name'] ?? '') === $data['guestName'], 409, 'De Proxmox-VM is gewijzigd. Open haar opnieuw.');
+
+        try {
+            $server = DB::transaction(function () use ($data, $cluster, $vmid, $identity, $request): ManagedServer {
+                abort_if(VmProvision::where('cluster_key', $cluster)->where('vmid', $vmid)
+                    ->whereNotIn('state', ['retired', 'cancelled'])->exists(), 409, 'Voor dit VMID bestaat al een Olympra-uitrol.');
+                abort_if(ManagedServer::where('host', $data['host'])->exists(), 409, 'Dit IP-adres is al geregistreerd in Olympra.');
+                $server = ManagedServer::create([
+                    'name' => $data['name'], 'host' => $data['host'], 'port' => $data['port'], 'ssh_user' => $data['sshUser'],
+                    'groups' => [], 'subjects' => [], 'ansible_ready' => false,
+                    'external_cluster' => $cluster, 'external_vmid' => $vmid, 'external_identity' => $identity,
+                    'external_inventory' => $data['inventory'],
+                ]);
+                AuditEvent::record($request->user()->subject, 'server.existing_registered', $server->id);
+
+                return $server;
+            });
+        } catch (UniqueConstraintViolationException) {
+            abort(409, 'Deze VM is al geregistreerd.');
+        }
+
+        return response()->json(['id' => $server->id], 201);
     }
 
     public function recover(Request $request, string $id): JsonResponse

@@ -97,10 +97,13 @@ class InventoryCollection
 
     public function request(ManagedServer $server, ?User $actor, bool $automatic): array
     {
-        abort_unless($actor ? $server->manageableBy($actor) : $automatic, 403);
+        abort_unless($actor ? $server->inventoryableBy($actor) : $automatic, 403);
 
         return DB::transaction(function () use ($server, $actor, $automatic): array {
             $current = ManagedServer::whereKey($server->id)->lockForUpdate()->firstOrFail();
+            if ($current->external_vmid !== null && ! $current->external_inventory) {
+                return ['id' => null, 'state' => 'disabled', 'nextRefreshSeconds' => 300];
+            }
             if ($current->retiring_at) {
                 return ['id' => null, 'state' => 'busy', 'nextRefreshSeconds' => 60];
             }
