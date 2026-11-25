@@ -270,6 +270,9 @@ class CoolifyController extends Controller
 
     public function create(Request $request, CoolifyClient $client): JsonResponse
     {
+        if (is_string($request->input('name'))) {
+            $request->merge(['name' => strtolower(trim($request->input('name')))]);
+        }
         if (in_array($request->input('source'), ['image', 'compose'], true)) {
             return $this->createDirect($request, $client);
         }
@@ -342,12 +345,29 @@ class CoolifyController extends Controller
     private function directPlan(Request $request, CoolifyClient $client): array
     {
         abort_unless($request->user()->isSuperUser(), 403);
+        if (is_string($request->input('name'))) {
+            $request->merge(['name' => strtolower(trim($request->input('name')))]);
+        }
         $data = $request->validate([
             'source' => 'required|in:image,compose', 'serverId' => 'required|uuid',
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'],
             'image' => 'required_if:source,image|string|max:255',
             'options' => 'nullable|string|max:16384', 'volumes' => 'nullable|string|max:4096',
             'compose' => 'required_if:source,compose|string|max:32768',
+            'imageConfig' => 'sometimes|array:ports,mounts,variables',
+            'imageConfig.ports' => 'sometimes|array|max:8',
+            'imageConfig.ports.*' => 'required|array:host,container',
+            'imageConfig.ports.*.host' => 'required|integer|min:1|max:65535|distinct',
+            'imageConfig.ports.*.container' => 'required|integer|min:1|max:65535',
+            'imageConfig.mounts' => 'sometimes|array|max:16',
+            'imageConfig.mounts.*' => 'required|array:name,path,readOnly',
+            'imageConfig.mounts.*.name' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/D'],
+            'imageConfig.mounts.*.path' => ['required', 'string', 'max:255', 'distinct', 'regex:~^/[A-Za-z0-9_./-]+$~D'],
+            'imageConfig.mounts.*.readOnly' => 'required|boolean',
+            'imageConfig.variables' => 'sometimes|array|max:40',
+            'imageConfig.variables.*' => 'required|array:name,value',
+            'imageConfig.variables.*.name' => ['required', 'distinct', 'regex:/^[A-Za-z_][A-Za-z0-9_]{0,99}$/D'],
+            'imageConfig.variables.*.value' => 'present|nullable|string|max:2048',
             'resources' => 'sometimes|array:memoryMiB,cpus,pids',
         ]);
         $config = app(\App\Services\DirectStack::class)->prepare($data);
