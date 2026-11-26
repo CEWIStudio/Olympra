@@ -165,6 +165,7 @@ class ProvisionController extends Controller
         }
 
         return response()->json(['nextId' => $nextId, 'templates' => $templates, 'databaseResources' => self::DATABASE_RESOURCES,
+            'vmNetworkDefaults' => $settings['vmNetworkDefaults'] ?? [],
             'defaultTemplate' => $default ? ['vmid' => (int) $default['vmid'], 'node' => $default['node']] : null,
             'defaultTemplateWarning' => $saved && ! $default ? 'Het standaardtemplate is niet meer zichtbaar op de opgeslagen node. Kies en bewaar opnieuw een template.' : null,
             'nodes' => array_values(array_filter($resources, fn ($row) => ($row['type'] ?? '') === 'node')),

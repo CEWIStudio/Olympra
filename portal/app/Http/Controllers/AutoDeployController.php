@@ -24,6 +24,8 @@ class AutoDeployController extends Controller
         $app = Application::findOrFail($id);
         abort_if($app->isDirectStack(), 404);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : ($app->user_id === $request->user()->id || $request->user()->isSuperUser()), 404);
+        abort_if(isset($app->provider_data['promotionSource']), 422, 'Rol een bevestigde commit uit via de gekoppelde Test-stack.');
+        abort_if(($app->provider_data['repositoryProvider'] ?? null) === 'github', 422, 'Automatische GitHub-deployments worden nog niet ondersteund.');
         $server = ManagedServer::findOrFail($app->server_id);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->manageableBy($request->user()), 403);
         $data = $request->validate(['enabled' => 'required|boolean', 'branch' => ['required_if:enabled,true', 'nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.\/-]*$/D']]);

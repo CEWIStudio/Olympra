@@ -63,6 +63,28 @@ class StackRoutingTest extends TestCase
         return ['ok' => true, ...$payload, 'checksum' => str_repeat('c', 64)];
     }
 
+    public function test_an_edge_can_be_shared_and_a_move_updates_its_backend_address(): void
+    {
+        $routing = app(StackRouting::class);
+        $edge = [...$routing->settings(), 'host' => '192.168.40.11', 'baseDomain' => 'shared.example.test'];
+        $edge['verified'] = $routing->fingerprint($edge);
+        Setting::saveCurrent([...Setting::current(), 'routingEdges' => ['shared' => $edge]]);
+        $admin = $this->actor('admin');
+        $this->actingAs($admin)->putJson('/api/routing/assignments', ['test' => 'shared', 'acceptatie' => 'default', 'productie' => 'shared'])->assertOk();
+        $stack = $this->stack($admin);
+        $target = ManagedServer::create(['name' => 'Productie', 'host' => '192.168.40.24', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => [],
+            'coolify' => ['environment' => 'productie', 'state' => 'ready', 'host' => '192.168.40.24']]);
+        $route = $routing->reserve($stack, 'portal.shared.example.test');
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->once()
+            ->withArgs(fn ($profile, $payload) => $profile['host'] === $edge['host'] && $payload['host'] === $target->host
+                && $payload['domain'] === $route->domain)
+            ->andReturnUsing(fn ($profile, $payload) => $this->ack($payload));
+        $routing->apply($stack, $target);
+        $this->assertSame($target->host, $route->fresh()->applied_host);
+        $this->putJson('/api/routing/assignments', ['test' => 'default', 'acceptatie' => 'default', 'productie' => 'shared'])->assertConflict();
+    }
+
     public function test_domain_rights_are_scoped_to_the_stack_and_do_not_grant_host_access(): void
     {
         $owner = $this->actor();

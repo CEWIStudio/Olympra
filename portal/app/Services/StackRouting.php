@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Application;
+use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\StackMove;
@@ -12,10 +13,32 @@ use Illuminate\Support\Facades\DB;
 
 class StackRouting
 {
-    public function settings(): array
+    public function settings(string $edge = 'default'): array
     {
+        $stored = Setting::current();
+        $values = $edge === 'default' ? ($stored['routing'] ?? []) : ($stored['routingEdges'][$edge] ?? []);
+
         return array_replace(['enabled' => false, 'host' => '', 'port' => 22, 'hostKey' => '', 'entryPoint' => 'olympra', 'internalEntryPoint' => 'olympra-internal', 'internalPort' => 8089, 'internalScheme' => 'http', 'allowExternal' => false, 'baseDomain' => '',
-            'cloudflareReady' => false, 'verified' => ''], Setting::current()['routing'] ?? []);
+            'cloudflareReady' => false, 'verified' => ''], $values);
+    }
+
+    public function edgeFor(?string $environment): string
+    {
+        return Setting::current()['routingAssignments'][$environment ?? 'test'] ?? 'default';
+    }
+
+    public function environmentFor(Application $app): string
+    {
+        return ManagedServer::findOrFail($app->server_id)->coolify['environment'] ?? 'test';
+    }
+
+    public function hasRoutes(string $environment): bool
+    {
+        $routed = Application::whereIn('id', StackRoute::query()->select('application_id'));
+        $ids = $routed->pluck('server_id')->merge(StackMove::whereIn('application_id', $routed->select('id'))
+            ->whereNotIn('state', ['planned', 'completed', 'cancelled'])->pluck('target_id'))->unique();
+
+        return ManagedServer::whereIn('id', $ids)->get()->contains(fn ($server) => ($server->coolify['environment'] ?? 'test') === $environment);
     }
 
     public function fingerprint(array $settings): string
@@ -23,18 +46,18 @@ class StackRouting
         return hash('sha256', json_encode(array_map(fn ($key) => (string) ($settings[$key] ?? ''), ['host', 'port', 'hostKey', 'entryPoint', 'internalEntryPoint', 'internalPort', 'internalScheme', 'baseDomain']), JSON_THROW_ON_ERROR));
     }
 
-    public function active(bool $external = false): array
+    public function active(bool $external = false, ?string $environment = null): array
     {
-        $settings = $this->settings();
+        $settings = $this->settings($this->edgeFor($environment));
         abort_unless($settings['enabled'] && (! $external || ($settings['allowExternal'] && $settings['cloudflareReady'])) && hash_equals($settings['verified'], $this->fingerprint($settings)), 422,
             'Test en activeer eerst centrale domeinroutering. Extern vereist ook toestemming en een bevestigde Cloudflare-wildcard.');
 
         return $settings;
     }
 
-    public function domain(string $domain, string $exposure = 'internal'): string
+    public function domain(string $domain, string $exposure = 'internal', ?string $environment = null): string
     {
-        $settings = $this->active($exposure === 'external');
+        $settings = $this->active($exposure === 'external', $environment);
         abort_unless(in_array($exposure, ['internal', 'external'], true), 422);
         $domain = strtolower(trim($domain));
         abort_unless(strlen($domain) <= 253 && preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.'.preg_quote($settings['baseDomain'], '/').'$/D', $domain), 422,
@@ -52,7 +75,7 @@ class StackRouting
 
     public function reserve(Application $app, string $domain, string $exposure = 'internal'): StackRoute
     {
-        $domain = $this->domain($domain, $exposure);
+        $domain = $this->domain($domain, $exposure, $this->environmentFor($app));
         $current = StackRoute::find($app->id);
         abort_if($current && $current->domain !== $domain, 409, 'Dit domein is al vastgelegd. Domeinvervanging vraagt een afzonderlijke migratie.');
         abort_if(StackRoute::where('domain', $domain)->where('application_id', '!=', $app->id)->exists(), 409, 'Dit domein is al aan een andere stack toegewezen.');
@@ -72,27 +95,52 @@ class StackRouting
     {
         $route = StackRoute::find($app->id);
 
-        $settings = $this->settings();
-        $url = $route ? ($route->exposure === 'external' ? 'https://'.$route->domain : $settings['internalScheme'].'://'.$route->domain.':'.$settings['internalPort']) : null;
+        if (! $route) {
+            return null;
+        }
+        $settings = $this->settings($this->edgeFor($this->environmentFor($app)));
+        $url = $route->exposure === 'external' ? 'https://'.$route->domain : $settings['internalScheme'].'://'.$route->domain.':'.$settings['internalPort'];
 
-        return $route ? ['domain' => $route->domain, 'url' => $url, 'exposure' => $route->exposure, 'appliedExposure' => $route->applied_exposure, 'state' => $route->state,
-            'updatedAt' => $route->updated_at->toIso8601String()] : null;
+        return ['domain' => $route->domain, 'url' => $url, 'exposure' => $route->exposure, 'appliedExposure' => $route->applied_exposure, 'state' => $route->state,
+            'updatedAt' => $route->updated_at->toIso8601String()];
     }
 
-    public function apply(Application $app, ?ManagedServer $target = null, ?StackMove $cutover = null, bool $restoreSource = false): void
+    public function assertMoveEdge(Application $app, ManagedServer $target): void
+    {
+        if ($route = StackRoute::find($app->id)) {
+            $environment = $this->environmentFor($app);
+            abort_unless($this->edgeFor($environment) === $this->edgeFor($target->coolify['environment'] ?? 'test'), 409,
+                'De doelomgeving gebruikt een andere Traefik-koppeling. Voor dit domein is eerst een afzonderlijke routemigratie nodig.');
+            $this->active($route->exposure === 'external', $environment);
+        }
+    }
+
+    public function apply(Application $app, ?ManagedServer $target = null, ?StackMove $cutover = null, bool $restoreSource = false, bool $firstPublication = false): void
     {
         if (! StackRoute::find($app->id)) {
             abort_if(isset($cutover?->plan['routeCutover']), 409, 'De vastgelegde route ontbreekt. Controleer de route voordat je verdergaat.');
 
             return;
         }
-        Cache::lock('edge-routing-write', 60)->block(2, function () use ($app, $target, $cutover, $restoreSource): void {
+        Cache::lock('edge-routing-write', 60)->block(2, function () use ($app, $target, $cutover, $restoreSource, $firstPublication): void {
+            if ($firstPublication) {
+                $current = Application::find($app->id);
+                $route = StackRoute::find($app->id);
+                if (! $current || $current->server_id !== $app->server_id || $current->provider_uuid !== $app->provider_uuid
+                    || ! $route || $route->state !== 'pending' || $route->sequence > 0
+                    || Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists()
+                    || StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists()) {
+                    return;
+                }
+            }
             abort_if($cutover === null && StackMove::where('application_id', $app->id)->whereIn('state', ['finalizing_route', 'recovering_source', 'verifying_source'])->exists(),
                 409, 'Rond eerst de onderbroken routewissel van deze verhuizing af.');
             $server = $target ?? ManagedServer::findOrFail(Application::findOrFail($app->id)->server_id);
             $route = StackRoute::findOrFail($app->id);
-            $settings = $this->active($route->exposure === 'external');
-            $this->domain($route->domain, $route->exposure);
+            $this->assertMoveEdge($app, $server);
+            $environment = $server->coolify['environment'] ?? 'test';
+            $settings = $this->active($route->exposure === 'external', $environment);
+            $this->domain($route->domain, $route->exposure, $environment);
             abort_unless(($server->coolify['state'] ?? '') === 'ready' && ($server->coolify['host'] ?? '') === $server->host, 409, 'Het routingdoel wijkt af van de bevestigde Coolify-host.');
             abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $app->port >= 20000 && $app->port <= 40000, 422, 'Ongeldig beheerd routingdoel.');
             $intent = $cutover?->plan['routeCutover'] ?? null;

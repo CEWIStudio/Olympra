@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Application;
 use App\Models\GitlabAccount;
 use App\Models\Setting;
 use App\Models\User;
@@ -19,8 +20,54 @@ class GitLab
         return new self($account->base, $account->token);
     }
 
+    public static function forApplication(Application $app): self|GitHubRepository
+    {
+        $config = $app->provider_data;
+
+        return ($config['repositoryProvider'] ?? null) === 'github'
+            ? new GitHubRepository($config['repository'], $config['repositoryToken'])
+            : self::forUser(User::findOrFail($app->user_id));
+    }
+
+    public function file(int $project, string $path, string $sha): string
+    {
+        return $this->request('/projects/'.$project.'/repository/files/'.rawurlencode($path).'/raw?ref='.$sha, true);
+    }
+
+    public function rootFiles(int $project, string $sha): array
+    {
+        $names = [];
+        for ($page = 1; $page <= 5; $page++) {
+            $entries = $this->request('/projects/'.$project.'/repository/tree?per_page=100&page='.$page.'&ref='.$sha);
+            foreach ($entries as $entry) {
+                if (($entry['type'] ?? null) === 'blob' && is_string($entry['name'] ?? null)) {
+                    $names[] = $entry['name'];
+                }
+            }
+            if (count($entries) < 100) {
+                break;
+            }
+        }
+
+        return $names;
+    }
+
+    public function projectIdFromUrl(string $url): int
+    {
+        $base = rtrim($this->base, '/').'/';
+        abort_unless(str_starts_with($url, $base), 422, 'Gebruik een HTTPS-repository-URL van GitHub of de ingestelde GitLab-server.');
+        $path = preg_replace('/\.git$/D', '', substr($url, strlen($base)));
+        abort_unless(preg_match('~^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$~D', $path), 422, 'Gebruik de GitLab-repository-URL zonder extra pad of parameters.');
+        $project = $this->request('/projects/'.rawurlencode($path));
+        abort_unless(is_int($project['id'] ?? null) && ($project['path_with_namespace'] ?? '') === $path, 422, 'GitLab heeft de repository niet bevestigd.');
+
+        return $project['id'];
+    }
+
     public function request(string $path, bool $binary = false): mixed
     {
+        abort_if(in_array(strtolower((string) parse_url($this->base, PHP_URL_HOST)), ['github.com', 'www.github.com', 'api.github.com'], true),
+            422, 'Gebruik voor GitHub het formulier Nieuwe stack uit repository.');
         $limit = $binary ? 50 * 1024 * 1024 : 2 * 1024 * 1024;
         // Bound transfer size while streaming, not only after allocation.
         $file = tmpfile();

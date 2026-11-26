@@ -51,9 +51,7 @@ class StackMover
         abort_if($app->isDirectStack(), 422, 'Verhuizen is beschikbaar voor stacks uit GitLab.');
         abort_unless($actor->isSuperUser() && $app->engine === 'coolify' && $app->provider_uuid && $app->server_id !== $target->id, 403);
         abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Deploy gewijzigde resourcegrenzen eerst voordat je een verhuisplan maakt.');
-        if ($route = StackRoute::find($app->id)) {
-            app(StackRouting::class)->active($route->exposure === 'external');
-        }
+        app(StackRouting::class)->assertMoveEdge($app, $target);
         $remote = $this->integration->remote($app);
         $this->integration->assertServer($target);
         abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de stacktaken klaar zijn.');
@@ -85,6 +83,7 @@ class StackMover
         $plan = $move->plan;
         $this->client->assertOrigin($plan);
         abort_unless($source->host === $plan['sourceHost'] && $target->host === $plan['targetHost'] && $this->fingerprint($app) === $plan['fingerprint'], 409, 'Het verhuisplan is verouderd.');
+        app(StackRouting::class)->assertMoveEdge($app, $target);
         $remote = $this->integration->remote($app);
         abort_unless(($remote['git_commit_sha'] ?? '') === $plan['sha'], 409, 'De broncommit is na het verhuisplan gewijzigd.');
         $this->integration->assertServer($target);
@@ -98,7 +97,7 @@ class StackMover
         $remote = $this->client->request('POST', '/applications/private-deploy-key', [
             'name' => $app->slug, 'description' => 'Olympra managed '.$app->id, 'server_uuid' => $target->coolify['uuid'],
             'project_uuid' => $target->coolify['project'], 'environment_name' => 'production', 'destination_uuid' => $plan['targetDestination'], 'private_key_uuid' => $config['key'],
-            'git_repository' => GitLab::forUser(User::findOrFail($app->user_id))->project($app->project)['ssh_url_to_repo'],
+            'git_repository' => GitLab::forApplication($app)->project($app->project)['ssh_url_to_repo'],
             'git_branch' => $config['branch'], 'git_commit_sha' => $plan['sha'], 'build_pack' => $config['buildPack'],
             'dockerfile_location' => $config['path'], 'docker_compose_location' => $config['path'], 'ports_exposes' => (string) $app->container_port,
             'ports_mappings' => $app->port.':'.$app->container_port, 'is_auto_deploy_enabled' => false, 'instant_deploy' => false,

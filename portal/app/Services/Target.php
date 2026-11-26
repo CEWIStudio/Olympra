@@ -7,13 +7,25 @@ use Symfony\Component\Process\Process;
 
 class Target
 {
-    public function run(ManagedServer $server, array $payload): array
+    private function process(ManagedServer $server, array $payload): Process
     {
         $process = new Process(['/usr/bin/ssh', '-T', '-i', '/var/lib/olympra/.ssh/id_ed25519', '-p', (string) $server->port,
             '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=/var/lib/olympra/.ssh/known_hosts',
             '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '--',
             $server->ssh_user.'@'.$server->host, '/usr/local/libexec/olympra-target']);
         $process->setTimeout(780)->setInput(json_encode($payload, JSON_THROW_ON_ERROR));
+
+        return $process;
+    }
+
+    public function releaseImageStream(ManagedServer $server, string $releaseId): Process
+    {
+        return $this->process($server, ['action' => 'read-release-image', 'releaseId' => $releaseId])->disableOutput();
+    }
+
+    public function run(ManagedServer $server, array $payload): array
+    {
+        $process = $this->process($server, $payload);
         $output = '';
         $errorOutput = '';
         $inventory = ($payload['action'] ?? '') === 'inventory';

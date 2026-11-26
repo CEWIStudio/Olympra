@@ -15,11 +15,15 @@ use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\CoolifyClient;
 use App\Services\CoolifyIntegration;
+use App\Services\CentralDatabase;
 use App\Services\GitLab;
+use App\Services\GitHubRepository;
 use App\Services\StackCatalog;
 use App\Services\StackReservations;
 use App\Services\StackResources;
 use App\Services\StackRouting;
+use App\Services\StackSafety;
+use App\Services\ComposeImageRelease;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -115,7 +119,8 @@ class CoolifyController extends Controller
                 $client->assertOrigin($existing);
             }
             abort_if(in_array($existing['state'] ?? '', ['queued', 'running', 'ready', 'unlinking'], true), 409, 'Deze VM is al gekoppeld of een wijziging loopt nog.');
-            abort_if(str_starts_with($existing['stage'] ?? '', 'creating_'), 409, 'Een eerdere externe aanmaak is niet bevestigd. Controleer de resources eerst; geen automatische herhaling.');
+            $stage = $existing['stage'] ?? '';
+            abort_if(str_starts_with($stage, 'creating_') && $stage !== 'creating_key', 409, 'Een eerdere externe aanmaak is niet bevestigd. Controleer de resources eerst; geen automatische herhaling.');
             $server->update(['coolify' => [...$existing, 'origin' => $client->origin(), 'environment' => $data['environment'], 'state' => 'queued']]);
             ConnectCoolifyServer::dispatch($server->id, $request->user()->id)->onQueue('provisioning');
             AuditEvent::record($request->user()->subject, 'coolify.server.connect.queued', $server->id);
@@ -171,7 +176,14 @@ class CoolifyController extends Controller
 
     public function options(Request $request, CoolifyClient $client): JsonResponse
     {
-        return response()->json(['routing' => ['enabled' => app(StackRouting::class)->settings()['enabled'], 'baseDomain' => app(StackRouting::class)->settings()['baseDomain']], 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
+        $routing = app(StackRouting::class);
+        $routingByEnvironment = [];
+        foreach (['test', 'acceptatie', 'productie'] as $environment) {
+            $settings = $routing->settings($routing->edgeFor($environment));
+            $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal']));
+        }
+
+        return response()->json(['routing' => $routingByEnvironment['test'], 'routingByEnvironment' => $routingByEnvironment, 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
             ->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
             ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values(),
             'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
@@ -204,6 +216,7 @@ class CoolifyController extends Controller
 
         return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'environment' => $server->coolify['environment'] ?? 'test',
             'source' => $config['source'] ?? 'gitlab', 'ports' => $config['ports'] ?? [], 'images' => $config['images'] ?? [],
+            'repositoryProvider' => $config['repositoryProvider'] ?? 'gitlab', 'repository' => $config['repository'] ?? null,
             'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
             'path' => $config['path'] ?? '/Dockerfile', 'profile' => $config['profile'] ?? null, 'owner' => User::find($app->user_id)?->name ?? 'Verwijderde eigenaar',
             'stage' => $config['stage'] ?? 'new', 'canManage' => ! $server->isHub() && $app->manageableBy($user), 'canAssign' => $user->isSuperUser(),
@@ -213,6 +226,15 @@ class CoolifyController extends Controller
             'database' => app(StackCatalog::class)->connection($app),
             'routing' => app(StackRouting::class)->shape($app), 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
             'canRouteDirect' => $app->isDirectStack() && app(StackRouting::class)->supportsDirectStack($app),
+            'canPromoteImage' => $user->isSuperUser() && $app->isDirectStack()
+                && ($server->coolify['environment'] ?? '') === 'test' && (! empty($config['repositoryRevision']) || ! empty($config['serviceRevisions'])),
+            'canBuildImage' => $user->isSuperUser() && $app->isDirectStack() && $app->provider_uuid
+                && ($server->coolify['environment'] ?? '') === 'test',
+            'imageRepositories' => $user->isSuperUser() ? array_map(fn (array $repository) => array_intersect_key($repository,
+                array_flip(['url', 'branch', 'context'])), $config['imageRepositories'] ?? []) : [],
+            'productionRelease' => ! $app->isDirectStack() && ($server->coolify['environment'] ?? '') === 'test'
+                && ($config['databaseMode'] ?? '') === 'central' && ! empty($config['catalog']),
+            'promotedProduction' => isset($config['promotionSource']),
             'url' => app(StackRouting::class)->shape($app)['url'] ?? (($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null)];
     }
 
@@ -248,6 +270,171 @@ class CoolifyController extends Controller
             ->where('action', 'deploy')->where('state', 'succeeded')->latest()->orderByDesc('id')->first();
     }
 
+    public function releaseToProduction(Request $request, string $id, CoolifyClient $client): JsonResponse
+    {
+        $this->admin($request);
+        $input = $request->validate(['targetId' => 'required|uuid', 'confirm' => 'required|accepted',
+            'commit' => ['required', 'regex:/^[a-f0-9]{40}$/D'],
+            'domain' => 'nullable|string|max:253', 'exposure' => 'sometimes|in:internal,external', 'publish' => 'sometimes|boolean']);
+        $exposure = $input['exposure'] ?? 'internal';
+        abort_if($exposure === 'external' && (empty($input['domain']) || empty($input['publish'])), 422,
+            'Geef een productiedomein op en bevestig de externe publicatie.');
+        $routing = app(StackRouting::class);
+        $source = $this->stack($request, $id, true);
+        $this->assertActiveStack($source);
+        $origin = ManagedServer::findOrFail($source->server_id);
+        $target = ManagedServer::findOrFail($input['targetId']);
+        foreach ([$origin, $target] as $server) {
+            abort_unless(! $server->retiring_at && $server->acceptsStacksFrom($request->user()) && ($server->coolify['state'] ?? '') === 'ready',
+                422, 'Gebruik beschikbare deploymenthosts die aan Coolify zijn gekoppeld.');
+            $client->assertOrigin($server->coolify);
+        }
+        abort_unless(($origin->coolify['environment'] ?? '') === 'test' && ($target->coolify['environment'] ?? '') === 'productie', 422,
+            'Kies een Test-stack en een Productie-VM.');
+        if (! empty($input['domain'])) {
+            $input['domain'] = $routing->domain($input['domain'], $exposure, 'productie');
+        }
+        $config = $source->provider_data;
+        $catalog = app(StackCatalog::class);
+        $profile = $catalog->profile($config['catalog'] ?? null);
+        abort_unless(! $source->isDirectStack() && ($config['databaseMode'] ?? '') === 'central' && ($profile['database'] ?? '') === 'pgsql',
+            422, 'Productie-uitrol vereist een PostgreSQL-catalogusstack met een centrale database.');
+        abort_unless(User::find($source->user_id)?->is_active, 422, 'De stackeigenaar is inactief.');
+        $client->assertOrigin($config);
+        $database = app(CentralDatabase::class);
+        $settings = $database->active();
+        abort_unless($settings['engine'] === 'pgsql' && ($config['centralDatabase']['state'] ?? '') === 'ready'
+            && ($config['centralDatabase']['fingerprint'] ?? '') === $database->fingerprint($settings),
+            422, 'Test moet een eigen database op de huidige centrale PostgreSQL-server hebben.');
+        [$production, $job] = Cache::lock('stack-reservation', 10)->block(2, fn () => DB::transaction(function () use ($source, $target, $client, $config, $input, $request, $catalog, $routing, $exposure): array {
+            $source = Application::query()->lockForUpdate()->findOrFail($source->id);
+            $target = ManagedServer::query()->lockForUpdate()->findOrFail($target->id);
+            abort_unless($source->provider_data === $config, 409, 'De Test-stack is tijdens de controle gewijzigd.');
+            abort_unless(! $target->retiring_at && ($target->coolify['state'] ?? '') === 'ready'
+                && ($target->coolify['environment'] ?? '') === 'productie', 409, 'De productiehost is gewijzigd.');
+            $client->assertOrigin($target->coolify);
+            abort_if(Deployment::where('application_id', $source->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Wacht tot de Test-uitrol is afgerond en controleer de applicatie opnieuw.');
+            $release = $this->latestRelease($source);
+            abort_unless($release?->sha === $input['commit'] && ($source->provider_data['verifiedSha'] ?? '') === $release->sha
+                && empty($source->provider_data['migration']), 409, 'De bevestigde Test-commit is gewijzigd.');
+
+            $production = Application::where('server_id', $target->id)->where('slug', $source->slug)->lockForUpdate()->first();
+            if ($production) {
+                $productionConfig = $production->provider_data;
+                abort_unless(($productionConfig['promotionSource'] ?? '') === $source->id
+                    && empty($productionConfig['migration']) && $production->user_id === $source->user_id
+                    && $production->project === $source->project
+                    && ($productionConfig['centralDatabase']['fingerprint'] ?? '') === ($config['centralDatabase']['fingerprint'] ?? ''),
+                    409, 'Deze productiestack hoort niet bij de huidige Test-stack en PostgreSQL-koppeling.');
+                $client->assertOrigin($productionConfig);
+                abort_if($this->latestRelease($production)?->sha === $release->sha, 409, 'Deze commit draait al op Productie.');
+            } else {
+                $resourceBudget = app(StackResources::class)->validate($config['resources']);
+                $production = Application::create(['server_id' => $target->id, 'user_id' => $source->user_id,
+                    'slug' => $source->slug, 'project' => $source->project, 'engine' => 'coolify',
+                    'port' => app(StackReservations::class)->nextPort($target), 'container_port' => $source->container_port,
+                    'provider_data' => [
+                        ...array_intersect_key($config, array_flip(['repositoryProvider', 'repository', 'repositoryToken', 'branch', 'buildPack', 'path', 'catalog'])),
+                        'origin' => $client->origin(), 'stage' => 'new', 'access' => [], 'promotionSource' => $source->id,
+                        'databaseMode' => 'central', 'resources' => $resourceBudget,
+                        ...$catalog->credentials($config['catalog'], 'central', $source->slug),
+                    ]]);
+            }
+            abort_if(Deployment::where('application_id', $production->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Er loopt al een productiedeployment.');
+            if (! empty($input['domain'])) {
+                $routing->reserve($production, $input['domain'], $exposure);
+            }
+            $job = Deployment::create(['server_id' => $target->id, 'application_id' => $production->id, 'user_id' => $request->user()->id,
+                'action' => 'deploy', 'sha' => $release->sha, 'state' => 'queued']);
+
+            return [$production, $job];
+        }));
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($request->user()->subject, 'stack.production.queued', $production->id);
+
+        return response()->json(['id' => $production->id, 'state' => 'queued'], 202);
+    }
+
+    public function imageRelease(Request $request, string $id, ComposeImageRelease $releases): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $input = $request->validate(['service' => ['required', 'regex:/^[a-zA-Z0-9_-]{1,63}$/D']]);
+        $source = $this->stack($request, $id, true);
+        $release = $releases->source($source, $request->user(), $input['service']);
+        $targets = [];
+        foreach (Application::where('engine', 'coolify')->where('slug', $source->slug)->where('id', '!=', $source->id)->get() as $target) {
+            try {
+                $server = $releases->target($source, $target, $request->user(), $input['service']);
+                $targets[] = ['id' => $target->id, 'name' => $server->name];
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                continue;
+            }
+        }
+
+        return response()->json([...$release, 'targets' => $targets]);
+    }
+
+    public function promoteImage(Request $request, string $id, ComposeImageRelease $releases): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $input = $request->validate(['target' => 'required|uuid', 'confirm' => 'required|accepted',
+            'service' => ['required', 'regex:/^[a-zA-Z0-9_-]{1,63}$/D'],
+            'revision' => ['required', 'regex:/^[a-f0-9]{40}$/D'], 'imageId' => ['required', 'regex:/^sha256:[a-f0-9]{64}$/D']]);
+        $source = $this->stack($request, $id, true);
+        $target = $this->stack($request, $input['target'], true);
+        $server = $releases->target($source, $target, $request->user(), $input['service']);
+        $release = $releases->source($source, $request->user(), $input['service']);
+        abort_unless($release['revision'] === $input['revision'] && $release['imageId'] === $input['imageId'], 409, 'Het draaiende Test-image is gewijzigd.');
+        $job = Cache::lock('stack-reservation', 10)->block(2, function () use ($source, $target, $server, $request, $input): Deployment {
+            abort_if(Deployment::whereIn('application_id', [$source->id, $target->id])->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Wacht tot de lopende stacktaken klaar zijn.');
+
+            return Deployment::create(['server_id' => $server->id, 'application_id' => $target->id, 'user_id' => $request->user()->id,
+                'action' => 'promote-image', 'sha' => $input['revision'], 'state' => 'queued',
+                'result' => [...array_intersect_key($input, array_flip(['service', 'revision', 'imageId'])), 'source' => $source->id,
+                    'targetComposeHash' => hash('sha256', $target->fresh()->provider_data['compose'])]]);
+        });
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($request->user()->subject, 'stack.image.promotion.queued', $target->id);
+
+        return response()->json(['id' => $target->id, 'state' => 'queued'], 202);
+    }
+
+    public function gitImageRelease(Request $request, string $id, ComposeImageRelease $releases): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $input = $request->validate([
+            'repositoryUrl' => 'required|url:https|max:500', 'repositoryToken' => ['nullable', 'max:512', 'regex:/^[A-Za-z0-9_]+$/D'],
+            'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
+            'service' => ['required', 'regex:/^[a-zA-Z0-9_-]{1,63}$/D'],
+            'context' => ['required', 'max:150', 'regex:~^(?:\./)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$~D'],
+            'expectedCommit' => ['nullable', 'regex:/^[a-f0-9]{40}$/D'],
+        ]);
+        $app = $this->stack($request, $id, true);
+        $prepared = $releases->gitPreview($app, $request->user(), $input);
+        if (empty($input['expectedCommit'])) {
+            return response()->json($prepared['preview']);
+        }
+        abort_unless($input['expectedCommit'] === $prepared['preview']['revision'], 409, 'De branch is gewijzigd. Controleer de nieuwe commit.');
+        $job = Cache::lock('stack-reservation', 10)->block(2, function () use ($app, $request, $input, $prepared): Deployment {
+            abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Wacht tot de lopende stacktaken klaar zijn.');
+            $current = $app->fresh()->provider_data;
+            $current['imageRepositories'][$input['service']] = $prepared['repository'];
+            $app->update(['provider_data' => $current]);
+
+            return Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $request->user()->id,
+                'action' => 'git-test-image', 'sha' => $input['expectedCommit'], 'state' => 'queued',
+                'result' => ['service' => $input['service'], 'revision' => $input['expectedCommit'], 'targetComposeHash' => hash('sha256', $current['compose'])]]);
+        });
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($request->user()->subject, 'stack.image.test.queued', $app->id);
+
+        return response()->json(['id' => $app->id, 'state' => 'queued'], 202);
+    }
+
     private function assertActiveStack(Application $app): void
     {
         abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor GitLab-stacks.');
@@ -264,21 +451,61 @@ class CoolifyController extends Controller
         abort_unless($release && $release->sha, 409, 'Er is geen bevestigde deployment om te vergelijken.');
         $owner = User::findOrFail($app->user_id);
         abort_unless($owner->is_active, 422, 'De stackeigenaar is inactief.');
-        $candidate = GitLab::forUser($owner)->commit($app->project, $app->provider_data['branch']);
+        $config = $app->provider_data;
+        $repository = GitLab::forApplication($app);
+        $candidate = $repository->commit($app->project, $config['branch']);
+        $available = $candidate !== $release->sha;
+        $changes = null;
+        $validationError = null;
+        if ($available) {
+            $safety = app(StackSafety::class);
+            try {
+                $safety->verify($app, $candidate);
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                if ($error->getStatusCode() !== 422) {
+                    throw $error;
+                }
+                $validationError = $error->getMessage();
+            }
+            if ($config['buildPack'] === 'dockercompose') {
+                $path = ltrim($config['path'], '/');
+                $before = $repository->file($app->project, $path, $release->sha);
+                $after = $repository->file($app->project, $path, $candidate);
+                $changes = ['path' => $config['path'], 'changed' => $before !== $after];
+            }
+        }
 
-        return response()->json(['deployed' => $release->sha, 'candidate' => $candidate, 'available' => $candidate !== $release->sha]);
+        return response()->json(['deployed' => $release->sha, 'candidate' => $candidate, 'available' => $available,
+            'compose' => $changes, 'validationError' => $validationError]);
     }
 
     public function create(Request $request, CoolifyClient $client): JsonResponse
     {
-        if (is_string($request->input('name'))) {
-            $request->merge(['name' => strtolower(trim($request->input('name')))]);
-        }
         if (in_array($request->input('source'), ['image', 'compose'], true)) {
             return $this->createDirect($request, $client);
         }
-        $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required|integer|min:1',
-            'name' => ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
+        return $this->createRepository($request, $client);
+    }
+
+    public function previewRepository(Request $request, CoolifyClient $client): JsonResponse
+    {
+        return $this->createRepository($request, $client, preview: true);
+    }
+
+    public function discoverRepository(Request $request, CoolifyClient $client): JsonResponse
+    {
+        return $this->createRepository($request, $client, preview: true, discover: true);
+    }
+
+    private function createRepository(Request $request, CoolifyClient $client, bool $preview = false, bool $discover = false): JsonResponse
+    {
+        if (is_string($request->input('name'))) {
+            $request->merge(['name' => strtolower(trim($request->input('name')))]);
+        }
+        $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required_without_all:repositoryUrl,profile|nullable|integer|min:1',
+            'repositoryUrl' => 'nullable|string|max:500', 'repositoryToken' => 'nullable|string|max:512',
+            'previewCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'],
+            'name' => [$preview ? 'nullable' : 'required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
             'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
             'port' => 'sometimes|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
             'profile' => 'nullable|string|max:40', 'ownerId' => 'nullable|integer|min:1',
@@ -287,12 +514,14 @@ class CoolifyController extends Controller
         abort_if($data['exposure'] === 'external' && empty($data['domain']), 422, 'Externe publicatie vereist een domein.');
         if (! empty($data['domain'])) {
             abort_unless($data['exposure'] === 'internal' || ($data['publish'] ?? false), 422, 'Bevestig dat het domein via de tunnel wordt gepubliceerd.');
-            $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure']);
         }
         $server = ManagedServer::findOrFail($data['serverId']);
         abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
         abort_unless($server->acceptsStacksFrom($request->user()), 403);
         $client->assertOrigin($server->coolify);
+        if (! empty($data['domain'])) {
+            $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure'], $server->coolify['environment'] ?? 'test');
+        }
         $owner = ! empty($data['ownerId']) ? User::findOrFail($data['ownerId']) : $request->user();
         abort_unless($owner->is_active && ($owner->id === $request->user()->id || $request->user()->isSuperUser()), 403);
         if (! empty($data['profile'])) {
@@ -315,9 +544,59 @@ class CoolifyController extends Controller
         $data['resources'] = app(StackResources::class)->validate($data['resources'] ?? ['memoryMiB' => 1536, 'cpus' => 2, 'pids' => 384]);
         $catalog->allocations($data['catalog'] ?? null, $data['databaseMode'], $data['resources']);
         abort_if(in_array('..', explode('/', $data['path']), true), 422);
-        $gitlab = GitLab::forUser($owner);
-        $gitlab->project($data['project']);
-        $gitlab->commit($data['project'], $data['branch']);
+        $repositoryData = [];
+        $url = $data['repositoryUrl'] ?? '';
+        if (preg_match('~^https://github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9_][a-z0-9_.-]*?)(?:\.git)?/?$~iD', $url, $match)) {
+            abort_unless($owner->id === $request->user()->id && empty($data['profile']), 422,
+                'Kies je eigen account en een eigen configuratie voor GitHub.');
+            abort_unless(preg_match('/^[A-Za-z0-9_]+$/D', $data['repositoryToken'] ?? ''), 422, 'Vul een GitHub-token voor deze repository in.');
+            $repositoryData = ['repositoryProvider' => 'github', 'repository' => $match[1], 'repositoryToken' => $data['repositoryToken']];
+            $repository = new GitHubRepository($match[1], $data['repositoryToken']);
+            $data['project'] = $repository->project()['id'];
+        } else {
+            abort_if(! empty($data['repositoryToken']), 422, 'Gebruik het GitHub-tokenveld alleen voor GitHub-repositories.');
+            $repository = GitLab::forUser($owner);
+            if ($url !== '') {
+                abort_if(! empty($data['profile']), 422, 'Kies een repository-URL of een standaardprofiel.');
+                $data['project'] = $repository->projectIdFromUrl($url);
+            }
+            $repository->project((int) $data['project']);
+        }
+        $sha = $repository->commit((int) $data['project'], $data['branch']);
+        if ($discover) {
+            $files = [];
+            foreach ($repository->rootFiles((int) $data['project'], $sha) as $file) {
+                if (is_string($file) && preg_match('/^(?:docker-)?compose(?:[._-][a-z0-9_-]+)*\.ya?ml$/iD', $file)) {
+                    $files[] = ['path' => '/'.$file, 'buildPack' => 'dockercompose'];
+                } elseif (is_string($file) && preg_match('/^Dockerfile(?:[._-][a-z0-9_.-]+)?$/iD', $file)) {
+                    $files[] = ['path' => '/'.$file, 'buildPack' => 'dockerfile'];
+                }
+            }
+
+            return response()->json(['files' => array_slice($files, 0, 50)]);
+        }
+        if ($preview) {
+            $content = $repository->file((int) $data['project'], ltrim($data['path'], '/'), $sha);
+            $safety = app(StackSafety::class);
+            $summary = $safety->summarize($content, $data['buildPack']);
+            $validationError = null;
+            if ($data['buildPack'] === 'dockercompose') {
+                try {
+                    $safety->validateCompose($content, $data['port'] ?? app(StackReservations::class)->nextPort($server));
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                    if ($error->getStatusCode() !== 422) {
+                        throw $error;
+                    }
+                    $validationError = $error->getMessage();
+                }
+            }
+
+            return response()->json(['commit' => $sha, 'path' => $data['path'], 'containerPort' => (int) $data['containerPort'],
+                'resources' => $data['resources'], 'databaseMode' => $data['databaseMode'],
+                'validationError' => $validationError, ...$summary]);
+        }
+        abort_if(isset($data['previewCommit']) && $data['previewCommit'] !== $sha, 409, 'De branch is gewijzigd. Lees het bestand opnieuw uit.');
+        $data['repositoryData'] = $repositoryData;
         $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $data, $owner, $client, $request): Application {
             abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
             abort_unless(($server->coolify['state'] ?? '') === 'ready', 409, 'De Coolify-koppeling is gewijzigd.');
@@ -330,6 +609,7 @@ class CoolifyController extends Controller
             return DB::transaction(function () use ($server, $data, $owner, $client): Application {
                 $app = Application::create(['server_id' => $server->id, 'user_id' => $owner->id, 'slug' => $data['name'], 'project' => $data['project'],
                     'port' => $data['port'], 'container_port' => $data['containerPort'], 'engine' => 'coolify', 'provider_data' => [
+                        ...$data['repositoryData'],
                         'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => [],
                         'catalog' => $data['catalog'] ?? null, 'databaseMode' => $data['databaseMode'], 'resources' => $data['resources'],
                         ...(! empty($data['catalog']) ? app(StackCatalog::class)->credentials($data['catalog'], $data['databaseMode'], $data['name']) : [])]]);
@@ -379,6 +659,9 @@ class CoolifyController extends Controller
             'automaticPort' => 'sometimes|array:container,service|required_array_keys:container',
             'automaticPort.container' => 'required_with:automaticPort|integer|min:1|max:65535',
             'automaticPort.service' => ['nullable', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/D'],
+            'domain' => 'nullable|string|max:253',
+            'exposure' => 'required_with:domain|in:internal,external',
+            'publish' => 'sometimes|boolean',
             'resources' => 'sometimes|array:memoryMiB,cpus,pids',
         ]);
         $server = ManagedServer::findOrFail($data['serverId']);
@@ -394,6 +677,12 @@ class CoolifyController extends Controller
         foreach (array_keys($config['ports']) as $port) {
             $reservations->assertFree($server->id, $port);
         }
+        if (! empty($data['domain'])) {
+            abort_unless(count($config['ports']) === 1 && array_key_first($config['ports']) >= 20000
+                && array_key_first($config['ports']) <= 40000, 422, 'Kies voor domeinroutering één HTTP-hostpoort tussen 20000 en 40000.');
+            abort_if($data['exposure'] === 'external' && empty($data['publish']), 422, 'Bevestig externe publicatie.');
+            $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure'], $server->coolify['environment']);
+        }
 
         return [$data, $config, $server];
     }
@@ -403,6 +692,7 @@ class CoolifyController extends Controller
         [$data, $config, $server] = $this->directPlan($request, $client);
 
         return response()->json(['name' => $data['name'], 'server' => $server->name,
+            'domain' => $data['domain'] ?? null, 'exposure' => $data['exposure'] ?? null,
             'ports' => $config['ports'], 'images' => $config['images'], 'volumes' => $config['volumes'], 'resources' => $config['resources']]);
     }
 
@@ -418,6 +708,9 @@ class CoolifyController extends Controller
                     'port' => $port, 'container_port' => $port === null ? null : $config['ports'][$port], 'engine' => 'coolify',
                     'provider_data' => [...$config, 'source' => $data['source'], 'origin' => $client->origin(), 'stage' => 'new', 'access' => []],
                 ]);
+                if (! empty($data['domain'])) {
+                    app(StackRouting::class)->reserve($app, $data['domain'], $data['exposure']);
+                }
                 $job = Deployment::create(['server_id' => $server->id, 'application_id' => $app->id,
                     'user_id' => $request->user()->id, 'action' => 'deploy', 'state' => 'queued']);
 
@@ -436,9 +729,10 @@ class CoolifyController extends Controller
         abort_if(ManagedServer::findOrFail($app->server_id)->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
         $data = $request->validate(['action' => 'required|in:deploy,start,stop,restart',
             'expectedCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'], 'environment' => 'required_with:expectedCommit|in:test,acceptatie,productie']);
+        abort_if($data['action'] === 'deploy' && isset($app->provider_data['promotionSource']), 422, 'Rol een bevestigde commit uit via de gekoppelde Test-stack.');
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
         abort_if($app->isDirectStack() && (! $request->user()->isSuperUser() || isset($data['expectedCommit'])), 403);
-        $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forUser(User::findOrFail($app->user_id))->commit($app->project, $app->provider_data['branch']) : null;
+        $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forApplication($app)->commit($app->project, $app->provider_data['branch']) : null;
         if (isset($data['expectedCommit'])) {
             $this->assertActiveStack($app);
             $server = ManagedServer::findOrFail($app->server_id);
@@ -500,8 +794,18 @@ class CoolifyController extends Controller
         $client->assertOrigin($job->result);
         $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment'] ?? null));
         $logs = $data['logs'] ?? 'Nog geen deploymentlog beschikbaar.';
+        $logs = is_string($logs) ? $logs : json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        $config = $app->provider_data;
+        $secrets = array_filter([
+            $config['repositoryToken'] ?? null,
+            $config['environment']['DB_PASSWORD'] ?? null,
+            $config['environment']['DATABASE_URL'] ?? null,
+            ...array_values($config['composeSecrets'] ?? []),
+        ], fn ($value) => is_string($value) && $value !== '');
+        usort($secrets, fn ($left, $right) => strlen($right) <=> strlen($left));
+        $logs = str_replace($secrets, '[afgeschermd]', (string) $logs);
 
-        return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), -65536)])->header('Cache-Control', 'no-store');
+        return response()->json(['logs' => mb_substr($logs, -65536)])->header('Cache-Control', 'no-store');
     }
 
     public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse

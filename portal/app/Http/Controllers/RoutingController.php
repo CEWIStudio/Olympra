@@ -19,14 +19,45 @@ use Illuminate\Support\Facades\DB;
 
 class RoutingController extends Controller
 {
+    private const ENVIRONMENTS = ['test', 'acceptatie', 'productie'];
+
+    private function edge(Request $request): string
+    {
+        return $request->validate(['edge' => ['sometimes', 'required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D']])['edge'] ?? 'default';
+    }
+
     public function settings(Request $request, StackRouting $routing, RoutingTransport $transport): JsonResponse
     {
         abort_unless($request->user()->isSuperUser(), 403);
-        $values = $routing->settings();
+        $edge = $this->edge($request);
+        $values = $routing->settings($edge);
         $values['tested'] = $values['verified'] === $routing->fingerprint($values);
         unset($values['verified']);
 
-        return response()->json([...$values, 'publicKey' => $transport->publicKey()]);
+        return response()->json([...$values, 'publicKey' => $transport->publicKey(),
+            'edges' => ['default', ...array_keys(Setting::current()['routingEdges'] ?? [])],
+            'assignments' => array_combine(self::ENVIRONMENTS, array_map($routing->edgeFor(...), self::ENVIRONMENTS))]);
+    }
+
+    public function assignments(Request $request, StackRouting $routing): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $values = $request->validate(array_fill_keys(self::ENVIRONMENTS, ['required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D']));
+        Cache::lock('stack-reservation', 20)->block(2, fn () => Cache::lock('edge-routing-write', 30)->block(2, function () use ($values, $routing): void {
+            $edges = Setting::current()['routingEdges'] ?? [];
+            foreach ($values as $environment => $edge) {
+                abort_unless($edge === 'default' || isset($edges[$edge]), 422, 'Kies een opgeslagen Traefik-koppeling.');
+                abort_if($edge !== $routing->edgeFor($environment) && $routing->hasRoutes($environment), 409,
+                    'Er zijn routes in deze omgeving. Verplaats die via een afzonderlijke routemigratie.');
+            }
+            DB::transaction(function () use ($values): void {
+                $settings = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
+                Setting::saveCurrent([...$settings, 'routingAssignments' => $values]);
+            });
+        }));
+        AuditEvent::record($request->user()->subject, 'routing.assignments.updated');
+
+        return response()->json(['ok' => true]);
     }
 
     public function key(Request $request, RoutingTransport $transport): JsonResponse
@@ -39,6 +70,7 @@ class RoutingController extends Controller
     public function save(Request $request, StackRouting $routing): JsonResponse
     {
         abort_unless($request->user()->isSuperUser(), 403);
+        $edge = $this->edge($request);
         $values = $request->validate(['enabled' => 'required|boolean', 'host' => 'required|ipv4', 'port' => 'required|integer|min:1|max:65535',
             'allowExternal' => 'required|boolean', 'internalPort' => 'required|integer|min:1|max:65535|not_in:8088', 'internalScheme' => 'required|in:http,https',
             'internalEntryPoint' => ['required', 'different:entryPoint', 'regex:/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/D'],
@@ -47,37 +79,48 @@ class RoutingController extends Controller
             'baseDomain' => ['required', 'max:190', 'regex:/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/D']]);
         $values['port'] = (int) $values['port'];
         $values['internalPort'] = (int) $values['internalPort'];
-        Cache::lock('edge-routing-write', 180)->block(2, function () use ($values, $routing): void {
-            $old = $routing->settings();
+        Cache::lock('stack-reservation', 20)->block(2, fn () => Cache::lock('edge-routing-write', 180)->block(2, function () use ($values, $routing, $edge): void {
+            $old = $routing->settings($edge);
             $same = $routing->fingerprint($values) === $routing->fingerprint($old);
-            abort_if(! $same && StackRoute::exists(), 409, 'Er zijn domeinen vastgelegd. Verplaats de centrale edge-koppeling niet zonder afzonderlijk migratieplan.');
+            if (! $same) {
+                foreach (self::ENVIRONMENTS as $environment) {
+                    abort_if($routing->edgeFor($environment) === $edge && $routing->hasRoutes($environment), 409,
+                        'Er zijn domeinen op deze koppeling vastgelegd. Verplaats die via een afzonderlijk migratieplan.');
+                }
+            }
             $values = [...$values, 'verified' => $same ? $old['verified'] : '', 'cloudflareReady' => $same && $old['cloudflareReady'],
                 'cloudflare' => $same ? ($old['cloudflare'] ?? null) : null];
             abort_if($values['enabled'] && (($values['allowExternal'] && ! $values['cloudflareReady']) || $values['verified'] !== $routing->fingerprint($values)), 422, 'Sla uitgeschakeld op, test SSH en configureer voor externe toegang ook de Cloudflare-wildcard voordat je activeert.');
-            $this->persist($values);
-        });
+            $this->persist($values, $edge);
+        }));
         AuditEvent::record($request->user()->subject, 'routing.settings.updated');
 
         return response()->json(['ok' => true]);
     }
 
-    private function persist(array $values): void
+    private function persist(array $values, string $edge): void
     {
-        DB::transaction(function () use ($values): void {
+        DB::transaction(function () use ($values, $edge): void {
             $settings = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
-            Setting::saveCurrent([...$settings, 'routing' => $values]);
+            if ($edge === 'default') {
+                $settings['routing'] = $values;
+            } else {
+                $settings['routingEdges'][$edge] = $values;
+            }
+            Setting::saveCurrent($settings);
         });
     }
 
     public function test(Request $request, StackRouting $routing, RoutingTransport $transport): JsonResponse
     {
         abort_unless($request->user()->isSuperUser(), 403);
-        Cache::lock('edge-routing-write', 180)->block(2, function () use ($routing, $transport): void {
-            $values = $routing->settings();
+        $edge = $this->edge($request);
+        Cache::lock('edge-routing-write', 180)->block(2, function () use ($routing, $transport, $edge): void {
+            $values = $routing->settings($edge);
             $result = $transport->send($values, ['action' => 'ping']);
             abort_unless(($result['protocol'] ?? null) === 1 && ($result['baseDomain'] ?? '') === $values['baseDomain']
                 && ($result['entryPoint'] ?? '') === $values['entryPoint'] && ($result['internalEntryPoint'] ?? '') === $values['internalEntryPoint'], 409, 'De edge-helper gebruikt een andere domeinbasis of entrypoint.');
-            $this->persist([...$values, 'verified' => $routing->fingerprint($values)]);
+            $this->persist([...$values, 'verified' => $routing->fingerprint($values)], $edge);
         });
 
         return response()->json(['ok' => true, 'message' => 'Beperkte SSH-helper bevestigd; dit test nog niet of Traefik de map leest of de website bereikbaar is.']);
@@ -86,14 +129,15 @@ class RoutingController extends Controller
     public function cloudflare(Request $request, StackRouting $routing, CloudflareRouting $cloudflare): JsonResponse
     {
         abort_unless($request->user()->isSuperUser(), 403);
+        $edge = $this->edge($request);
         $input = $request->validate(['confirm' => 'required|accepted', 'token' => 'required|string|max:512',
             'accountId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'zoneId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'tunnelId' => 'required|uuid',
             'service' => ['required', 'regex:/^http:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}:8088$/D']]);
-        $result = Cache::lock('edge-routing-write', 180)->block(2, function () use ($input, $routing, $cloudflare): array {
-            $values = $routing->settings();
+        $result = Cache::lock('edge-routing-write', 180)->block(2, function () use ($input, $routing, $cloudflare, $edge): array {
+            $values = $routing->settings($edge);
             abort_unless($values['verified'] === $routing->fingerprint($values), 422, 'Test eerst de opgeslagen edge-koppeling.');
             $result = $cloudflare->prepare($input, $values);
-            $this->persist([...$values, 'cloudflareReady' => true, 'cloudflare' => $result]);
+            $this->persist([...$values, 'cloudflareReady' => true, 'cloudflare' => $result], $edge);
 
             return $result;
         });

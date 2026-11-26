@@ -9,6 +9,7 @@ use App\Models\ManagedServer;
 use App\Models\StackMove;
 use App\Models\User;
 use App\Services\CoolifyIntegration;
+use App\Services\ComposeImageRelease;
 use App\Services\GitLab;
 use App\Services\Identity;
 use App\Services\InventoryCollection;
@@ -74,6 +75,17 @@ class RunDeployment implements ShouldQueue
                 abort_if($app->engine === 'coolify' && StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'De stack wordt verhuisd.');
                 abort_unless($app->engine === 'coolify' ? $app->manageableBy($user) : ($app->user_id === $user->id || $user->isSuperUser()), 403);
                 abort_if($app->isDirectStack() && (! $user->isSuperUser() || $job->automatic), 403);
+                if (in_array($job->action, ['promote-image', 'git-test-image'], true)) {
+                    abort_unless($app->isDirectStack() && $user->isSuperUser(), 403);
+                    $release = app(ComposeImageRelease::class);
+                    $result = $job->action === 'promote-image'
+                        ? $release->apply($app, $user, $job->result, $job->id)
+                        : $release->updateTest($app, $user, $job->result, $job->id);
+                    $job->update(['state' => 'submitted', 'result' => $result]);
+                    AuditEvent::record($actorSubject, 'stack.image.release.submitted', $job->id);
+
+                    return;
+                }
                 if ($app->engine === 'coolify' && str_starts_with($job->action, 'coolify:')) {
                     $result = app(CoolifyIntegration::class)->action($app, substr($job->action, 8));
                     $job->update(['state' => 'succeeded', 'result' => $result]);
@@ -94,7 +106,7 @@ class RunDeployment implements ShouldQueue
                     $delivery = $job->webhook_delivery ?? $job->sha;
                     abort_unless($app->auto_deploy && $job->webhook_key === hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$delivery), 403);
                 }
-                $gitlab = GitLab::forUser(User::findOrFail($app->user_id));
+                $gitlab = GitLab::forApplication($app);
                 abort_unless($gitlab->commit($app->project, $job->sha) === $job->sha, 409);
                 if ($job->automatic && $gitlab->commit($app->project, $app->auto_branch) !== $job->sha) {
                     $job->update(['state' => 'superseded', 'result' => ['message' => 'Branch heeft inmiddels een nieuwere commit.']]);
