@@ -89,7 +89,7 @@ class StackCatalog
         return ['services' => ['app' => $app, ...$services], ...($volumes ? ['volumes' => $volumes] : [])];
     }
 
-    public function credentials(string $id, string $mode, string $slug): array
+    public function credentials(string $id, string $mode, string $slug, string $environmentName = 'test'): array
     {
         $profile = $this->profile($id);
         $environment = [];
@@ -103,6 +103,9 @@ class StackCatalog
             if ($mode === 'central') {
                 $settings = app(CentralDatabase::class)->active();
                 abort_unless($settings['engine'] === $profile['database'], 422, 'De centrale database-engine past niet bij dit catalogusprofiel.');
+                if ($settings['engine'] === 'pgsql') {
+                    $database = app(CentralDatabase::class)->postgresName($settings, $slug, $environmentName);
+                }
                 $host = $settings['host'];
                 $port = $settings['port'];
                 $central = ['state' => 'pending', 'fingerprint' => app(CentralDatabase::class)->fingerprint($settings), 'database' => $database, 'username' => $username];
