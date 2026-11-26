@@ -150,8 +150,16 @@ def restore_release_image(move, target_app, revision, image_digest):
         manifest = read_json('manifest.json')
         require(isinstance(manifest, list) and len(manifest) == 1 and not manifest[0].get('RepoTags'), 'Image must be untagged')
         index = read_json('index.json')['manifests']
-        require(len(index) == 1 and index[0].get('digest') == image_id
-                and not index[0].get('annotations'), 'Image index does not match tested image')
+        image_entries = [entry for entry in index if entry.get('digest') == image_id and not entry.get('annotations')]
+        require(len(image_entries) == 1, 'Image index does not match tested image')
+        for entry in index:
+            if entry == image_entries[0]:
+                continue
+            annotations = entry.get('annotations') or {}
+            require(entry.get('artifactType') == 'application/vnd.docker.attestation.manifest.v1+json'
+                    and set(annotations) == {'io.containerd.manifest.subject'}
+                    and re.fullmatch(r'sha256:[a-f0-9]{64}', annotations['io.containerd.manifest.subject']),
+                    'Unexpected image index entry')
     docker('image', 'load', '--input', str(source))
     metadata = json.loads(docker('image', 'inspect', image_id))[0]
     require(metadata.get('Id') == image_id and (metadata.get('Config', {}).get('Labels') or {}).get('org.opencontainers.image.revision') == revision,
