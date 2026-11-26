@@ -16,7 +16,9 @@ let renderToken = 0;
 let searchQuery = '';
 let currentServerTab = 'overview';
 const pageInfo = {
-  dashboard: ['Overzicht', 'Werkruimte', 'grid'], servers: ['Servers', 'Infrastructuur', 'server'],
+  dashboard: ['Overzicht', 'Werkruimte', 'grid'], servers: ['Beheerde systemen', 'Infrastructuur', 'server'],
+  proxmox: ['Proxmox-hosts', 'Infrastructuur', 'server', true],
+  vms: ['VM’s', 'Infrastructuur', 'box', true],
   provision: ['VM uitrollen', 'Infrastructuur', 'plus', true], templates: ['Templates', 'Infrastructuur', 'layers', true],
   applications: ['Applicaties', 'Applicaties', 'box'], deployments: ['Taken', 'Werkruimte', 'activity'], 'active-tasks': ['Actieve taken', 'Werkruimte', 'activity'], gitlab: ['Mijn GitLab', 'Account', 'git'],
   'settings/inventory': ['Inventarisatie','Beheer','server',true],
@@ -41,7 +43,7 @@ const pageInfo = {
 };
 const submenuGroups = {
   deployments: ['Taken', [['active-tasks'], ['deployments', 'Alle taken']]],
-  servers: ['Servers', [['servers','Alle servers'], ['provision','Nieuwe VM'], ['servers/add']]],
+  vms: ['VM’s', [['vms','Alle VM’s'], ['provision','Nieuwe VM'], ['servers/add']]],
   stacks: ['Stacks', [['stacks'], ['stacks/new'], ['stacks/repository'], ['stacks/updates']]],
   settings: ['Instellingen', [['settings','Alle instellingen'], ...['general','access','infrastructure','applications','monitoring'].map(key => ['settings/category/'+key])]],
 };
@@ -155,7 +157,9 @@ async function renderRoute() {
     if (!info || (info[3] && me.actor.role !== 'admin')) { await dashboard(); return; }
     if (route.startsWith('settings/category/')) { await settings('', route.split('/')[2]); return; }
     if (route.startsWith('stacks/')) { await stacksPage(route); return; }
-    if (route === 'servers/add') { await servers(true); return; }
+    if (route === 'servers/add') { await virtualMachines(true); return; }
+    if (route === 'vms') { await virtualMachines(); return; }
+    if (route === 'proxmox') { await proxmoxHosts(); return; }
     const views = { dashboard, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, 'active-tasks': activeTasksPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
     if(route==='settings/routing')await routingSettingsPage(); else if(route==='settings/coolify')await coolifySettingsPage(); else if(route==='settings/system')await systemPathsPage(); else if(route==='settings/zabbix')await zabbixSettingsPage(); else if(route==='settings/inventory')await inventorySettingsPage(); else if (route === 'settings/ansible') await ansibleSettingsPage(); else if (route === 'settings/monitoring') await monitoringPage(); else if (route === 'settings/branding') await brandingPage(); else if (route.startsWith('settings/')) await settings(route.split('/')[1]); else await views[route]();
   } catch (error) { if (error.name !== 'AbortError') { clear('Pagina niet beschikbaar', error.message, route); root.append(button('Opnieuw proberen', renderRoute)); } }
@@ -165,7 +169,7 @@ async function session(render = true) {
   document.querySelector('.brand').textContent = me.name;
   nav.replaceChildren();
   if (!me.actor) { location.href = '/login'; return; }
-  const groups = [['Werkruimte', ['dashboard', 'deployments']], ['Infrastructuur', ['servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
+  const groups = [['Werkruimte', ['dashboard', 'deployments']], ['Infrastructuur', ['proxmox', 'vms', 'servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
   for (const [label, pages] of groups) {
     const allowed = pages.filter(page => !pageInfo[page][3] || me.actor.role === 'admin'); if (!allowed.length) continue;
     const section = append(node('div', undefined, 'nav-group'), node('p', label, 'nav-group-label'));
@@ -225,7 +229,7 @@ async function dashboard() {
   monitoring.classList.add('monitoring-panel', 'workspace-monitoring');
   const recent = panel('Mijn servers');
   recent.replaceChildren(append(node('div', undefined, 'section-heading'),
-    node('h2', 'Mijn servers'), routeLink('servers', 'Alle servers', 'text-link')));
+    node('h2', 'Beheerde systemen'), routeLink('servers', 'Alle beheerde systemen', 'text-link')));
   for (const server of data.servers.slice(0, 4)) {
     const link = routeLink('server/'+encodeURIComponent(server.id), '', 'server-row dashboard-server-link');
     link.append(append(node('span', undefined, 'server-symbol'), icon('server')),
@@ -271,17 +275,32 @@ function refreshDockerCounts(anchor, render) {
   setTimeout(refresh, 30000);
 }
 
-async function servers(addExisting = false) {
-  if (addExisting) {
-    clear('Bestaande VM toevoegen', '', 'servers/add');
-    const cluster = panel('VM’s op Proxmox');
-    root.append(cluster, append(node('details'), node('summary', 'Server handmatig toevoegen'), serverForm()));
-    await loadProxmoxInventory(cluster);
+async function virtualMachines(addExisting = false) {
+  clear(addExisting ? 'Bestaande VM toevoegen' : 'VM’s', '', addExisting ? 'servers/add' : 'vms');
+  const inventory = panel('VM’s op Proxmox');
+  root.append(inventory);
+  if (addExisting) root.append(append(node('details'), node('summary', 'Systeem handmatig registreren'), serverForm()));
+  await loadProxmoxInventory(inventory);
+}
+
+async function proxmoxHosts() {
+  clear('Proxmox-hosts', '', 'proxmox');
+  const hosts = panel('Hosts in de Proxmox-koppeling');
+  root.append(hosts);
+  const data = await api('/proxmox/inventory');
+  if (!hosts.isConnected) return;
+  if (!data.configured) {
+    hosts.append(routeLink('settings/proxmox', 'Proxmox instellen', 'text-link'));
     return;
   }
-  clear(me.actor.role==='admin' ? 'Servers' : 'Mijn servers', '', 'servers');
-  if (me.actor.role === 'admin') root.querySelector('.page-heading').append(routeLink('provision', 'Nieuwe VM', 'button primary'));
-  root.append(node('h2','Beheerde servers'));
+  hosts.append(data.nodes.length ? table(['Host', 'Status'], data.nodes.map(host => [
+    host.name, node('span', ({online:'Online',offline:'Offline',unknown:'Onbekend'})[host.status] || host.status,
+      host.status === 'online' ? 'tag' : 'tag neutral'),
+  ])) : node('p', 'Geen Proxmox-hosts zichtbaar.', 'muted'));
+}
+
+async function servers() {
+  clear('Beheerde systemen', '', 'servers');
   const grid = node('div', undefined, 'managed-server-list');
   const data = await api('/overview');
   const rows = data.servers.filter(server => !searchQuery || `${server.name} ${server.host}`.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -303,11 +322,6 @@ async function servers(addExisting = false) {
       count.textContent = value == null ? 'Docker-telling onbekend' : `${value} containers`;
     }
   });
-  if (me.actor.role === 'admin') {
-    const cluster = panel('VM’s op Proxmox');
-    root.append(cluster);
-    loadProxmoxInventory(cluster);
-  }
 }
 async function loadProxmoxInventory(container, compact=false) {
   const title=compact ? 'Proxmox-omgeving' : 'VM’s op Proxmox';
@@ -317,7 +331,7 @@ async function loadProxmoxInventory(container, compact=false) {
     const refresh = button('Vernieuwen', () => loadProxmoxInventory(container, compact));
     const header = append(node('div', undefined, 'section-heading'), node('h2', title));
     if (compact && data.configured) {
-      header.append(routeLink('servers', 'VM’s op Proxmox', 'text-link'));
+      header.append(routeLink('vms', 'VM’s op Proxmox', 'text-link'));
     } else if (!compact) {
       header.append(refresh);
     }
@@ -344,7 +358,13 @@ async function loadProxmoxInventory(container, compact=false) {
     const memory=value=>value==null ? '—' : (value/(1024**3)).toLocaleString('nl-NL',{maximumFractionDigits:1})+' GiB';
     function draw() {
       const rows=data.guests.filter(vm=>(!status.value || vm.status===status.value) && (!target.value || vm.node===target.value) && (!searchQuery || `${vm.name} ${vm.vmid} ${vm.node}`.toLowerCase().includes(searchQuery.toLowerCase())));
-      listing.replaceChildren(rows.length ? table(['VMID','Naam','Type','Node','Status','vCPU','RAM in gebruik / toegewezen'],rows.map(vm=>[vm.vmid,button(vm.name,()=>vm.serverId?serverPage(vm.serverId):navigate('proxmox/'+vm.vmid)),vm.type==='lxc'?'LXC':'VM',vm.node,node('span',({running:'Draaiend',stopped:'Gestopt',paused:'Gepauzeerd',unknown:'Onbekend'})[vm.status] || vm.status,vm.status==='running'?'tag':'tag neutral'),vm.cpus ?? '—',memory(vm.memory)+' / '+memory(vm.maxMemory)])) : emptyState('Geen VM’s gevonden',data.guests.length ? 'Pas je zoekterm of filters aan.' : 'Het token ziet geen VM’s. Controleer de Proxmox-rechten.'));
+      listing.replaceChildren(rows.length ? table(['VMID','Naam','Type','Host','Status','vCPU','RAM in gebruik / toegewezen','Stacks'],rows.map(vm=>[
+        vm.vmid,button(vm.name,()=>vm.serverId?serverPage(vm.serverId):navigate('proxmox/'+vm.vmid)),
+        vm.type==='lxc'?'LXC':'VM',vm.node,
+        node('span',({running:'Draaiend',stopped:'Gestopt',paused:'Gepauzeerd',unknown:'Onbekend'})[vm.status] || vm.status,vm.status==='running'?'tag':'tag neutral'),
+        vm.cpus ?? '—',memory(vm.memory)+' / '+memory(vm.maxMemory),
+        vm.serverId ? button('Stacks bekijken', () => serverPage(vm.serverId, 'coolify')) : '—',
+      ])) : emptyState('Geen VM’s gevonden',data.guests.length ? 'Pas je zoekterm of filters aan.' : 'Het token ziet geen VM’s. Controleer de Proxmox-rechten.'));
     }
     status.addEventListener('change',draw);target.addEventListener('change',draw);draw();
   } catch(error) {
@@ -2399,11 +2419,11 @@ function existingInventorySettings(id, data) {
 
 async function proxmoxGuestPage(id) {
   if(me.actor.role!=='admin' || !/^[0-9]+$/.test(id)){await servers();return;}
-  clear('Proxmox-VM laden…','Live VM-status en resources.','servers');
+  clear('Proxmox-VM laden…','Live VM-status en resources.','vms');
   const data=await api('/proxmox/inventory');const vm=data.guests.find(vm=>vm.vmid===Number(id));
-  if(!vm){clear('VM niet gevonden','Deze VM is niet zichtbaar in de huidige Proxmox-koppeling.','servers');root.append(routeLink('servers','← Servers','button'));return;}
+  if(!vm){clear('VM niet gevonden','Deze VM is niet zichtbaar in de huidige Proxmox-koppeling.','vms');root.append(routeLink('vms','← Alle VM’s','button'));return;}
   if(vm.serverId){await serverPage(vm.serverId);return;}
-  clear(vm.name,'Proxmox · '+vm.node+' · VMID '+vm.vmid,'servers');root.append(routeLink('servers','← Alle servers','text-link'));
+  clear(vm.name,'Proxmox · '+vm.node+' · VMID '+vm.vmid,'vms');root.append(routeLink('vms','← Alle VM’s','text-link'));
   const panelData=panel('Proxmox-resources');root.append(panelData);const memory=value=>value==null?'Onbekend':(value/(1024**3)).toLocaleString('nl-NL',{maximumFractionDigits:2})+' GiB';
   panelData.append(table(['Eigenschap','Waarde'],[['Status',vm.status],['Type',vm.type],['Node',vm.node],['vCPU',vm.cpus ?? 'Onbekend'],['CPU-gebruik',vm.cpu==null?'Onbekend':(vm.cpu*100).toFixed(1)+'%'],['RAM in gebruik',memory(vm.memory)],['RAM toegewezen',memory(vm.maxMemory)],['Opgehaald',new Date(data.observedAt).toLocaleString('nl-NL')]]),button('Resources vernieuwen',()=>proxmoxGuestPage(id)));
   const recovery=panel('Nog niet als beheerde server gekoppeld');root.append(recovery);
