@@ -145,6 +145,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/my-databases', [MyDatabasesController::class, 'create'])->middleware('throttle:5,1,my-databases:');
     Route::post('/my-databases/pgadmin-password', [MyDatabasesController::class, 'resetPgAdmin'])->middleware('throttle:3,1,my-pgadmin-password:');
     Route::post('/my-databases/pgadmin-account', [MyDatabasesController::class, 'activatePgAdmin'])->middleware('throttle:3,1,my-pgadmin-account:');
+    Route::post('/my-databases/stack-reader', [MyDatabasesController::class, 'grantStackReader'])->middleware('throttle:3,1,my-stack-reader:');
     Route::post('/welcome-mail', [WelcomeMailController::class, 'store'])->middleware('throttle:10,1,welcome-mail:');
     Route::post('/welcome-mail/test', [WelcomeMailController::class, 'test'])->middleware('throttle:3,1,welcome-mail-test:');
     Route::post('/branding', [BrandingController::class, 'store'])->middleware('throttle:15,1,branding:');

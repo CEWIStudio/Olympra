@@ -29,11 +29,17 @@ class MyDatabasesController extends Controller
         $canCreate = $defaultQuota > 0 && $quota > 0 && (! $access || $access->host_id === $host->id);
         $stacks = Application::where('engine', 'coolify')->where('user_id', $request->user()->id)->orderBy('slug')->get();
         $servers = ManagedServer::whereIn('id', $stacks->pluck('server_id')->unique())->get()->keyBy('id');
-        $stackDatabases = $stacks->flatMap(function (Application $stack) use ($catalog, $servers) {
+        $readers = $access?->credentials['stackReaders'] ?? [];
+        $canGrant = $request->user()->isSuperUser() && $access?->enabled;
+        $stackDatabases = $stacks->flatMap(function (Application $stack) use ($catalog, $servers, $readers, $canGrant) {
             $server = $servers->get($stack->server_id);
             return collect($catalog->connections($stack))->map(fn (array $connection) => [
                 ...$connection, 'stackId' => $stack->id, 'stackName' => $stack->slug,
                 'serverName' => $server?->name, 'environment' => $server?->coolify['environment'] ?? null,
+                'canGrantReader' => $canGrant && ($connection['mode'] ?? '') === 'central'
+                    && ($connection['engine'] ?? '') === 'pgsql' && ($connection['state'] ?? '') === 'ready',
+                'readerReady' => $canGrant && ! empty($readers[$stack->id]['ready'])
+                    && ($readers[$stack->id]['database'] ?? null) === ($connection['database'] ?? null),
             ]);
         })->values();
         if (! $access?->enabled) {
@@ -67,6 +73,15 @@ class MyDatabasesController extends Controller
     {
         $access->activatePgAdmin($request->user());
         AuditEvent::record($request->user()->subject, 'database.test.pgadmin.activated');
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function grantStackReader(Request $request, TestDatabaseAccessService $access): JsonResponse
+    {
+        $input = $request->validate(['stackId' => 'required|uuid']);
+        $access->grantStackReader($request->user(), $input['stackId']);
+        AuditEvent::record($request->user()->subject, 'database.stack.reader.granted', $input['stackId']);
 
         return response()->json(['ok' => true]);
     }
