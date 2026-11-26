@@ -98,7 +98,8 @@ if not registered:
     with tempfile.NamedTemporaryFile(mode="w") as f:
         json.dump({"Servers": {"1": {"Name": STACKDISPLAYNAME, "Group": "Servers", "Host": "DATABASEHOST",
                      "Port": DATABASEPORT, "MaintenanceDB": "DATABASENAME", "Username": "READERNAME",
-                     "SSLMode": "require", "PassFile": "/" + passfile.name}}}, f)
+                     "SSLMode": "require", "PassFile": "/" + passfile.name,
+                     "DBRestriction": "DATABASENAME", "DBRestrictionType": "databases"}}}, f)
         f.flush()
         subprocess.run([sys.executable, "/pgadmin4/setup.py", "load-servers", f.name, "--user", email],
                        check=True, stdout=subprocess.DEVNULL)
