@@ -1324,19 +1324,24 @@ async function myDatabasesPanel() {
   const data = await api('/my-databases');
   if (data.stackDatabases?.length) {
     const stacks = panel('Databases van mijn stacks');
-    stacks.append(table(['Stack', 'Omgeving', 'Database', 'Server', 'Databasegebruiker', 'pgAdmin'], data.stackDatabases.map(db => [
+    stacks.append(table(['Stack', 'Omgeving', 'Database', 'pgAdmin', 'Verbinding'], data.stackDatabases.map(db => [
       routeLink('stack/'+db.stackId, db.stackName, 'text-link'), db.environment || '—',
-      db.database || 'Naam niet vastgesteld', stackDatabaseLocation(db, db.serverName), db.username || '—',
-      db.readerReady ? 'Alleen-lezen actief' : db.canGrantReader ? button('Alleen-lezen toegang aanmaken', async () => {
+      db.database || 'Naam niet vastgesteld',
+      db.readerReady ? node('span', 'Alleen-lezen actief', 'tag') : db.canGrantReader ? button('Alleen-lezen toegang aanmaken', async () => {
         await api('/my-databases/stack-reader', 'POST', {stackId: db.stackId});
         await navigate('account/databases');
         notice('De leesverbinding staat in je persoonlijke pgAdmin-account.');
       }) : '—',
-    ])), node('p', 'Gebruik je persoonlijke pgAdmin-account om aan te melden. Voor een stackdatabase heb je ook rechten op die database nodig.', 'muted'));
+      append(node('details', undefined, 'stack-db-details'), node('summary', 'Details'),
+        append(node('dl'),
+          node('dt', 'Server'), node('dd', stackDatabaseLocation(db, db.serverName)),
+          node('dt', 'Applicatierol'), node('dd', db.username || 'Onbekend'))),
+    ])));
     root.append(stacks);
   }
-  const section = panel('Persoonlijke databases en pgAdmin');
-  section.classList.add('settings-form');
+  const pgadmin = panel('pgAdmin');
+  const section = panel('Persoonlijke databases');
+  const columns = append(node('div', undefined, 'account-database-columns'), pgadmin, section);
   function addCreateForm() {
     const label = field(section, 'Naam voor je database', '');
     label.maxLength = 80;
@@ -1348,16 +1353,18 @@ async function myDatabasesPanel() {
   }
   if (!data.enabled) {
     section.append(node('p', data.canCreate
-      ? `Test · 0 van ${data.quota} persoonlijke databases.`
+      ? `Test · 0 van ${data.quota} databases`
       : 'Databasezelfservice is nog niet beschikbaar. Vraag je beheerder om de inrichting te controleren.', 'muted'));
     if (data.canCreate) {
-      section.append(button('pgAdmin-account aanmaken', async () => {
+      pgadmin.append(button('pgAdmin-account aanmaken', async () => {
         await api('/my-databases/pgadmin-account', 'POST', {});
         await navigate('account/databases');
       }, 'primary'));
       addCreateForm();
+    } else {
+      pgadmin.append(node('p', 'Een persoonlijk pgAdmin-account is nog niet beschikbaar.', 'muted'));
     }
-    root.append(section);
+    root.append(columns);
     return;
   }
   section.append(node('p', `Test · ${data.databases.length} van ${data.quota} databases`, 'muted'));
@@ -1377,15 +1384,17 @@ async function myDatabasesPanel() {
     await navigate('account/databases');
     notice('Nieuw pgAdmin-wachtwoord ingesteld.');
   }));
-  section.append(credentials);
   if (data.pgadminUrl) {
     const open = node('a', 'Open pgAdmin ↗', 'button');
     open.href = data.pgadminUrl;
     open.target = '_blank';
     open.rel = 'noopener noreferrer';
-    section.append(open);
+    pgadmin.append(open);
   }
-  section.append(node('p', 'Voeg in pgAdmin een server toe met host olympra-postgres, poort 5432 en jouw databasenaam als onderhoudsdatabase.', 'muted'));
+  pgadmin.append(credentials);
+  if (data.databases.some(database => database.ready)) {
+    section.append(node('p', 'Gebruik voor een persoonlijke database in pgAdmin host olympra-postgres, poort 5432 en je databasenaam als onderhoudsdatabase.', 'muted'));
+  }
   for (const database of data.databases) {
     const item = append(node('details'), node('summary', database.label));
     if (database.ready) {
@@ -1403,7 +1412,7 @@ async function myDatabasesPanel() {
     section.append(item);
   }
   if (data.canCreate && data.databases.length < data.quota) addCreateForm();
-  root.append(section);
+  root.append(columns);
 }
 function canDeleteUser(user){return !user.protected && String(user.id)!==String(me.actor.id);}
 async function deleteUser(user){
