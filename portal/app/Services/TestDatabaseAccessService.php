@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Application;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\TestDatabaseAccess;
@@ -62,7 +63,11 @@ class TestDatabaseAccessService
                     $access = TestDatabaseAccess::whereKey($record->user_id)->where('revocation_pending', true)->first();
                     if ($access) {
                         $this->setRemoteAccess(Setting::current(), $access, false);
-                        $access->update(['revocation_pending' => false]);
+                        $credentials = $access->credentials;
+                        foreach ($credentials['stackReaders'] ?? [] as $id => $reader) {
+                            $credentials['stackReaders'][$id]['ready'] = false;
+                        }
+                        $access->update(['revocation_pending' => false, 'credentials' => $credentials]);
                     }
                 });
             } catch (\Throwable $error) {
@@ -186,6 +191,49 @@ BASH;
         });
     }
 
+    public function grantStackReader(User $user, string $stackId): void
+    {
+        Cache::lock('test-database-setup', 120)->block(5, function () use ($user, $stackId): void {
+            $user = $user->fresh();
+            abort_unless($user?->is_active && $user->isSuperUser(), 403);
+            $stack = Application::where('engine', 'coolify')->where('user_id', $user->id)->findOrFail($stackId);
+            $access = TestDatabaseAccess::find($user->id);
+            abort_unless($access?->enabled, 409, 'Maak eerst je persoonlijke pgAdmin-account aan.');
+            $configuration = Setting::current();
+            $hostId = $configuration['databaseHostSetup']['hostId'] ?? '';
+            $host = ManagedServer::find($hostId);
+            $central = app(CentralDatabase::class);
+            $settings = $central->active();
+            $database = $stack->provider_data['centralDatabase'] ?? [];
+            $name = $database['database'] ?? '';
+            $owner = $database['username'] ?? '';
+            abort_unless($host && $host->id === $access->host_id && $host->host === $settings['host']
+                && filter_var($host->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+                && $settings['engine'] === 'pgsql' && (int) $settings['port'] === 5432
+                && ($database['state'] ?? '') === 'ready' && ($database['fingerprint'] ?? '') === $central->fingerprint($settings)
+                && preg_match('/^op_[a-f0-9]{20}$/D', $name) && preg_match('/^op_[a-f0-9]{20}$/D', $owner),
+                409, 'Deze centrale PostgreSQL-database wordt niet beheerd op de pgAdmin-host.');
+            $credentials = $access->credentials;
+            $existing = $credentials['stackReaders'][$stackId] ?? null;
+            abort_if($existing && $existing['database'] !== $name, 409, 'De database van deze stack is gewijzigd.');
+            $reader = $existing ?? ['username' => 'oly_read_'.bin2hex(random_bytes(12)), 'password' => bin2hex(random_bytes(24))];
+            abort_unless(preg_match('/^oly_read_[a-f0-9]{24}$/D', $reader['username'])
+                && preg_match('/^[a-f0-9]{48}$/D', $reader['password'])
+                && preg_match('/^dse-[a-f0-9]{20}@example\.com$/D', $credentials['pgadmin']), 500);
+            $credentials['stackReaders'][$stackId] = [...$reader, 'database' => $name, 'ready' => false];
+            $access->update(['credentials' => $credentials]);
+            $script = strtr(file_get_contents(resource_path('provisioning/central-postgres-reader.sh')), [
+                'DATABASENAME' => $name, 'OWNERNAME' => $owner, 'DATABASEHOST' => $host->host, 'DATABASEPORT' => '5432',
+                'READERNAME' => $reader['username'], 'READERPASS' => $reader['password'], 'PGADMINACCOUNT' => $credentials['pgadmin'],
+                'STACKDISPLAYNAME' => json_encode($stack->slug.' · '.(ManagedServer::find($stack->server_id)?->coolify['environment'] ?? '').' (alleen-lezen)', JSON_THROW_ON_ERROR),
+            ]);
+            $this->host->execute($configuration, $host->id, $script, 75);
+            $credentials['stackReaders'][$stackId]['ready'] = true;
+            abort_unless(TestDatabaseAccess::whereKey($user->id)->where('enabled', true)
+                ->update(['credentials' => $credentials]), 409, 'Je pgAdmin-toegang is ingetrokken.');
+        });
+    }
+
     public function resetPgAdmin(User $user): void
     {
         Cache::lock('test-database-setup', 120)->block(5, function () use ($user): void {
@@ -251,5 +299,16 @@ BASH;
             $script .= "sql postgres <<'SQL'\n".$sql."SQL\n";
         }
         $this->host->execute($configuration, $access->host_id, $script.$pgadmin);
+        if (! $enable && ! $rotate && ! empty($credentials['stackReaders'])) {
+            $sql = '';
+            foreach ($credentials['stackReaders'] as $reader) {
+                $login = $reader['username'];
+                abort_unless(preg_match('/^oly_read_[a-f0-9]{24}$/D', $login), 500);
+                $sql .= "SELECT 'ALTER ROLE $login NOLOGIN' WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = '$login') \\gexec\n";
+                $sql .= "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '$login';\n";
+            }
+            $this->host->execute($configuration, $access->host_id,
+                "docker_guest exec -i olympra-central-postgres psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'\n".$sql."SQL");
+        }
     }
 }

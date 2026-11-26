@@ -1324,9 +1324,14 @@ async function myDatabasesPanel() {
   const data = await api('/my-databases');
   if (data.stackDatabases?.length) {
     const stacks = panel('Databases van mijn stacks');
-    stacks.append(table(['Stack', 'Omgeving', 'Database', 'Server', 'Databasegebruiker'], data.stackDatabases.map(db => [
+    stacks.append(table(['Stack', 'Omgeving', 'Database', 'Server', 'Databasegebruiker', 'pgAdmin'], data.stackDatabases.map(db => [
       routeLink('stack/'+db.stackId, db.stackName, 'text-link'), db.environment || '—',
       db.database || 'Naam niet vastgesteld', stackDatabaseLocation(db, db.serverName), db.username || '—',
+      db.readerReady ? 'Alleen-lezen actief' : db.canGrantReader ? button('Alleen-lezen toegang aanmaken', async () => {
+        await api('/my-databases/stack-reader', 'POST', {stackId: db.stackId});
+        await navigate('account/databases');
+        notice('De leesverbinding staat in je persoonlijke pgAdmin-account.');
+      }) : '—',
     ])), node('p', 'Gebruik je persoonlijke pgAdmin-account om aan te melden. Voor een stackdatabase heb je ook rechten op die database nodig.', 'muted'));
     root.append(stacks);
   }
