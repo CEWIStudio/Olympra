@@ -211,7 +211,7 @@ BASH;
                 && filter_var($host->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
                 && $settings['engine'] === 'pgsql' && (int) $settings['port'] === 5432
                 && ($database['state'] ?? '') === 'ready' && ($database['fingerprint'] ?? '') === $central->fingerprint($settings)
-                && preg_match('/^op_[a-f0-9]{20}$/D', $name) && preg_match('/^op_[a-f0-9]{20}$/D', $owner),
+                && CentralDatabase::validPostgresName($name) && preg_match('/^op_[a-f0-9]{20}$/D', $owner),
                 409, 'Deze centrale PostgreSQL-database wordt niet beheerd op de pgAdmin-host.');
             $credentials = $access->credentials;
             $existing = $credentials['stackReaders'][$stackId] ?? null;

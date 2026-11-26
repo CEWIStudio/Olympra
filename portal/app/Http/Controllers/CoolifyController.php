@@ -339,7 +339,7 @@ class CoolifyController extends Controller
                         ...array_intersect_key($config, array_flip(['repositoryProvider', 'repository', 'repositoryToken', 'branch', 'buildPack', 'path', 'catalog'])),
                         'origin' => $client->origin(), 'stage' => 'new', 'access' => [], 'promotionSource' => $source->id,
                         'databaseMode' => 'central', 'resources' => $resourceBudget,
-                        ...$catalog->credentials($config['catalog'], 'central', $source->slug),
+                        ...$catalog->credentials($config['catalog'], 'central', $source->slug, 'productie'),
                     ]]);
             }
             abort_if(Deployment::where('application_id', $production->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
@@ -613,7 +613,8 @@ class CoolifyController extends Controller
                         ...$data['repositoryData'],
                         'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => [],
                         'catalog' => $data['catalog'] ?? null, 'databaseMode' => $data['databaseMode'], 'resources' => $data['resources'],
-                        ...(! empty($data['catalog']) ? app(StackCatalog::class)->credentials($data['catalog'], $data['databaseMode'], $data['name']) : [])]]);
+                        ...(! empty($data['catalog']) ? app(StackCatalog::class)->credentials(
+                            $data['catalog'], $data['databaseMode'], $data['name'], $server->coolify['environment'] ?? 'test') : [])]]);
                 if (! empty($data['domain'])) {
                     app(StackRouting::class)->reserve($app, $data['domain'], $data['exposure']);
                 }
