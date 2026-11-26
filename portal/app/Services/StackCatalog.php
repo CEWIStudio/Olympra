@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Application;
+use Symfony\Component\Yaml\Exception\ParseException;
+use Symfony\Component\Yaml\Yaml;
 
 class StackCatalog
 {
@@ -122,6 +124,58 @@ class StackCatalog
         }
 
         return ['environment' => $environment, 'managedEnvironmentKeys' => array_keys($environment), 'centralDatabase' => $central];
+    }
+
+    public function connections(Application $app): array
+    {
+        if ($connection = $this->connection($app)) {
+            return [$connection];
+        }
+        if (! $app->isDirectStack()) {
+            return [];
+        }
+
+        $config = $app->provider_data;
+        $connections = [];
+        if (($config['databaseMode'] ?? null) === 'central' && isset($config['centralDatabase']['database'])) {
+            $database = $config['centralDatabase'];
+            $address = parse_url($config['composeSecrets']['OLYMPRA_CENTRAL_DATABASE_URL'] ?? '');
+            $connections[] = [
+                'mode' => 'central', 'engine' => 'pgsql', 'host' => $address['host'] ?? null,
+                'port' => $address['port'] ?? 5432, 'database' => $database['database'],
+                'username' => $database['username'] ?? null, 'state' => $database['state'] ?? null,
+            ];
+        }
+
+        try {
+            $compose = Yaml::parse($config['compose'] ?? '');
+        } catch (ParseException) {
+            return $connections;
+        }
+
+        foreach ($compose['services'] ?? [] as $service => $spec) {
+            if (! preg_match('~^(?:docker\.io/)?(?:library/)?postgres(?=[:@]|$)~D', $spec['image'] ?? '')) {
+                continue;
+            }
+            $environment = $spec['environment'] ?? [];
+            if (array_is_list($environment)) {
+                $values = [];
+                foreach ($environment as $entry) {
+                    [$key, $value] = array_pad(explode('=', $entry, 2), 2, null);
+                    $values[$key] = $value;
+                }
+                $environment = $values;
+            }
+            $username = $environment['POSTGRES_USER'] ?? null;
+            $database = $environment['POSTGRES_DB'] ?? null;
+            $connections[] = [
+                'mode' => 'stack', 'engine' => 'pgsql', 'host' => $service, 'port' => 5432,
+                'database' => is_string($database) && preg_match('/^[\w.-]+$/D', $database) ? $database : null,
+                'username' => is_string($username) && preg_match('/^[\w.-]+$/D', $username) ? $username : null,
+            ];
+        }
+
+        return $connections;
     }
 
     public function connection(Application $app): ?array

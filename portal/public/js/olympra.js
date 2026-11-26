@@ -1313,9 +1313,24 @@ async function accountPage(section = 'profile') {
   }
   root.append(form);
 }
+function stackDatabaseLocation(database, stackServer) {
+  const address = database.host ? [database.host, database.port].filter(Boolean).join(':') : null;
+  return database.mode === 'central'
+    ? address || 'Centrale server niet vastgesteld'
+    : [stackServer, address].filter(Boolean).join(' · ') || 'Binnen de stack';
+}
+
 async function myDatabasesPanel() {
   const data = await api('/my-databases');
-  const section = panel('Mijn databases');
+  if (data.stackDatabases?.length) {
+    const stacks = panel('Databases van mijn stacks');
+    stacks.append(table(['Stack', 'Omgeving', 'Database', 'Server', 'Databasegebruiker'], data.stackDatabases.map(db => [
+      routeLink('stack/'+db.stackId, db.stackName, 'text-link'), db.environment || '—',
+      db.database || 'Naam niet vastgesteld', stackDatabaseLocation(db, db.serverName), db.username || '—',
+    ])), node('p', 'Gebruik je persoonlijke pgAdmin-account om aan te melden. Voor een stackdatabase heb je ook rechten op die database nodig.', 'muted'));
+    root.append(stacks);
+  }
+  const section = panel('Persoonlijke databases en pgAdmin');
   section.classList.add('settings-form');
   function addCreateForm() {
     const label = field(section, 'Naam voor je database', '');
@@ -1328,9 +1343,15 @@ async function myDatabasesPanel() {
   }
   if (!data.enabled) {
     section.append(node('p', data.canCreate
-      ? `Test · 0 van ${data.quota} databases. Na je eerste database vind je hier je aparte pgAdmin-inloggegevens.`
+      ? `Test · 0 van ${data.quota} persoonlijke databases.`
       : 'Databasezelfservice is nog niet beschikbaar. Vraag je beheerder om de inrichting te controleren.', 'muted'));
-    if (data.canCreate) addCreateForm();
+    if (data.canCreate) {
+      section.append(button('pgAdmin-account aanmaken', async () => {
+        await api('/my-databases/pgadmin-account', 'POST', {});
+        await navigate('account/databases');
+      }, 'primary'));
+      addCreateForm();
+    }
     root.append(section);
     return;
   }
@@ -3012,6 +3033,15 @@ async function stackPage(id) {
           job.error || job.message ? node('small', job.error || job.message, 'muted') : null);
       })) : node('p', 'Er zijn nog geen taken.', 'muted'));
     page.append(append(node('div', undefined, 'stack-detail-columns'), services, jobs));
+    if (data.databaseConnections?.length) {
+      const databases = panel('Databases');
+      databases.append(table(['Database', 'Type', 'Server', 'Databasegebruiker'], data.databaseConnections.map(db => [
+        db.database || 'Naam niet vastgesteld',
+        (db.engine === 'pgsql' ? 'PostgreSQL' : db.engine) + (db.mode === 'central' ? ' · centraal' : ' · binnen de stack'),
+        stackDatabaseLocation(db, data.serverName), db.username || '—',
+      ])));
+      page.append(databases);
+    }
     root.append(page);
     const releasePanels = node('div', undefined, 'stack-release-panels');
     if (data.canBuildImage && data.images.length && !data.maintenance) {
