@@ -74,6 +74,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/central-database/test', [StackCatalogController::class, 'testDatabase'])->middleware('throttle:3,1,central-db-test:');
     Route::get('/routing/settings', [RoutingController::class, 'settings']);
     Route::post('/routing/settings', [RoutingController::class, 'save'])->middleware('throttle:10,1,routing-settings:');
+    Route::put('/routing/assignments', [RoutingController::class, 'assignments'])->middleware('throttle:10,1,routing-assignments:');
     Route::post('/routing/key', [RoutingController::class, 'key'])->middleware('throttle:3,1,routing-key:');
     Route::post('/routing/test', [RoutingController::class, 'test'])->middleware('throttle:3,1,routing-test:');
     Route::post('/routing/cloudflare', [RoutingController::class, 'cloudflare'])->middleware('throttle:3,1,routing-cloudflare:');
@@ -84,6 +85,8 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stack-projects', [CoolifyController::class, 'projects']);
     Route::post('/stacks', [CoolifyController::class, 'create'])->middleware('throttle:10,1,stack-create:');
     Route::post('/stacks/direct-preview', [CoolifyController::class, 'previewDirect'])->middleware('throttle:20,1,stack-direct-preview:');
+    Route::post('/stacks/repository-preview', [CoolifyController::class, 'previewRepository'])->middleware('throttle:20,1,stack-repository-preview:');
+    Route::post('/stacks/repository-files', [CoolifyController::class, 'discoverRepository'])->middleware('throttle:20,1,stack-repository-files:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');
@@ -92,6 +95,10 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stacks/{id}/jobs/{jobId}/logs', [CoolifyController::class, 'deploymentLogs'])->middleware('throttle:10,1,stack-deployment-logs:');
     Route::put('/stacks/{id}/environment', [CoolifyController::class, 'environment'])->middleware('throttle:10,1,stack-env:');
     Route::post('/stacks/{id}/move-plan', [StackMoveController::class, 'plan'])->middleware('throttle:3,1,stack-move-plan:');
+    Route::post('/stacks/{id}/production-release', [CoolifyController::class, 'releaseToProduction'])->middleware('throttle:5,1,stack-production-release:');
+    Route::get('/stacks/{id}/image-release', [CoolifyController::class, 'imageRelease']);
+    Route::post('/stacks/{id}/image-release', [CoolifyController::class, 'promoteImage'])->middleware('throttle:5,1,stack-image-release:');
+    Route::post('/stacks/{id}/git-image-release', [CoolifyController::class, 'gitImageRelease'])->middleware('throttle:5,1,stack-git-image-release:');
     Route::get('/stack-moves/{id}', [StackMoveController::class, 'show']);
     Route::get('/stack-moves/{id}/logs', [StackMoveController::class, 'logs'])->middleware('throttle:10,1,stack-move-logs:');
     Route::post('/stack-moves/{id}/execute', [StackMoveController::class, 'queue'])->middleware('throttle:3,1,stack-move-execute:');

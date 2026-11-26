@@ -1,14 +1,17 @@
 #!/usr/bin/python3
 """Forced SSH command for the unprivileged, rootless Docker deployment account."""
 import base64
+import hashlib
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 os.umask(0o077)
@@ -102,7 +105,69 @@ def extract_archive(encoded, destination):
                 with tar.extractfile(member) as source, target.open('xb') as output:
                     while chunk := source.read(65536):
                         output.write(chunk)
-                target.chmod(0o700 if member.mode & 0o111 else 0o600)
+                # The extraction root is private. Preserve readability for the image's runtime user.
+                target.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+
+def build_image(data, namespace='olympra-build'):
+    app = data.get('app', '')
+    sha = data.get('sha', '')
+    if not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', app) or not re.fullmatch(r'[a-f0-9]{40}', sha):
+        raise ValueError('Invalid app or SHA')
+    context = data.get('context', '.')
+    if not isinstance(context, str) or not re.fullmatch(r'(?:\./)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', context) or '..' in context.split('/'):
+        raise ValueError('Build context must be inside the repository')
+    ROOT.mkdir(exist_ok=True)
+    image = f'{namespace}/{app}:{sha}'
+    with tempfile.TemporaryDirectory(prefix='build-', dir=ROOT) as release:
+        release = Path(release)
+        extract_archive(data['archive'], release)
+        build_context = release / context
+        if not (build_context / 'Dockerfile').is_file():
+            raise ValueError('Build context must contain a Dockerfile')
+        command(['docker', 'build', '--pull', '--label', f'olympra.commit={sha}', '--label',
+                 f'org.opencontainers.image.revision={sha}', '-t', image, str(build_context)], timeout=600)
+    image_id = command(['docker', 'image', 'inspect', '--format', '{{.Id}}', image]).strip()
+    if not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):
+        raise RuntimeError('Docker image identity could not be verified')
+    result = {'sha': sha, 'image': image, 'imageId': image_id}
+    if 'releaseId' in data:
+        result.update(save_release_image(data['releaseId'], image_id))
+    return result
+
+
+def release_archive(release_id):
+    if not isinstance(release_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', release_id):
+        raise ValueError('Invalid image transfer ID')
+    path = ROOT / ('image-' + release_id + '.tar')
+    if path.is_symlink():
+        raise ValueError('Invalid image archive path')
+    return path
+
+
+def save_release_image(release_id, image_id):
+    archive = release_archive(release_id)
+    count = 0
+    checksum = hashlib.sha256()
+    with archive.open('xb') as stream:
+        try:
+            with subprocess.Popen(['docker', 'image', 'save', image_id], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                try:
+                    while chunk := process.stdout.read(1048576):
+                        count += len(chunk)
+                        if count > 4 * 1024**3:
+                            raise ValueError('Image archive is too large')
+                        checksum.update(chunk)
+                        stream.write(chunk)
+                    if process.wait(timeout=30) != 0 or not count:
+                        raise RuntimeError('Image archive could not be exported')
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        except BaseException:
+            archive.unlink()
+            raise
+    return {'bytes': count, 'sha256': checksum.hexdigest()}
 
 
 def deploy(data):
@@ -110,18 +175,9 @@ def deploy(data):
     sha = data.get('sha', '')
     port = data.get('port')
     container_port = data.get('containerPort')
-    if not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', app) or not re.fullmatch(r'[a-f0-9]{40}', sha):
-        raise ValueError('Invalid app or SHA')
     if not isinstance(port, int) or not 20000 <= port <= 40000 or not isinstance(container_port, int) or not 1 <= container_port <= 65535:
         raise ValueError('Invalid port')
-    ROOT.mkdir(exist_ok=True)
-    release = ROOT / f'{app}-{sha}-{int(time.time())}'
-    release.mkdir()
-    extract_archive(data['archive'], release)
-    if not (release / 'Dockerfile').is_file():
-        raise ValueError('Repository root must contain a Dockerfile')
-    image = f'olympra/{app}:{sha}'
-    command(['docker', 'build', '--pull', '--label', f'olympra.commit={sha}', '-t', image, str(release)], timeout=600)
+    image = build_image({**data, 'context': '.'}, namespace='olympra')['image']
     name = f'olympra-{app}'
     old = command(['docker', 'ps', '-a', '--filter', f'name=^/{name}$', '--format', '{{.ID}}']).strip()
     if old:
@@ -140,6 +196,18 @@ def main():
         result = inventory()
     elif data.get('action') == 'deploy':
         result = deploy(data)
+    elif data.get('action') == 'build-image':
+        result = build_image(data)
+    elif data.get('action') == 'read-release-image':
+        path = release_archive(data.get('releaseId'))
+        if not path.is_file() or path.stat().st_size > 4 * 1024**3:
+            raise ValueError('Invalid image archive')
+        with path.open('rb') as stream:
+            shutil.copyfileobj(stream, sys.stdout.buffer, 1048576)
+        return
+    elif data.get('action') == 'cleanup-release-image':
+        release_archive(data.get('releaseId')).unlink(missing_ok=True)
+        result = {'ok': True}
     else:
         raise ValueError('Unsupported action')
     print(json.dumps(result))

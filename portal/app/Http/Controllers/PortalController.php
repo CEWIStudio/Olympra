@@ -120,7 +120,9 @@ class PortalController extends Controller
                 'activeJobs' => $activeDeployments->count() + $activeManagement->count() + ($activeProvisions?->count() ?? 0)],
             'servers' => $serverRows,
             'applications' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'serverId' => $app->server_id, 'slug' => $app->slug,
-                'project' => $app->project, 'port' => $app->port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch]),
+                'project' => $app->project, 'repository' => $app->provider_data['repository'] ?? null,
+                'repositoryProvider' => $app->provider_data['repositoryProvider'] ?? null,
+                'port' => $app->port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch]),
             'jobs' => ($activeOnly ? $activeDeployments->latest()->get() : $jobs->latest()->limit(50)->get())->map(fn ($job) => ['id' => $job->id, 'serverId' => $job->server_id,
                 'action' => $job->action, 'state' => $job->state, 'sha' => $job->sha, 'error' => $job->result['error'] ?? null,
                 'created' => $job->created_at->toIso8601String()]),
@@ -157,7 +159,11 @@ class PortalController extends Controller
             'oidc.clientSecret' => 'nullable|string|max:2048', 'oidc.adminGroup' => 'required|string|max:100',
             'oidc.operatorGroup' => 'required|string|max:100', 'oidc.viewerGroup' => 'required|string|max:100',
             'proxmox.url' => 'nullable|string|max:300', 'proxmox.tokenId' => ['nullable', 'regex:/^[a-zA-Z0-9_.@-]+![a-zA-Z0-9_.-]+$/D'],
-            'proxmox.tokenSecret' => ['nullable', 'string', 'max:256', 'regex:/^[a-zA-Z0-9_.-]+$/D']]);
+            'proxmox.tokenSecret' => ['nullable', 'string', 'max:256', 'regex:/^[a-zA-Z0-9_.-]+$/D'],
+            'vmNetworkDefaults' => 'sometimes|array:test,acceptatie,productie',
+            'vmNetworkDefaults.*' => 'array:bridge,vlan',
+            'vmNetworkDefaults.*.bridge' => ['nullable', 'required_with:vmNetworkDefaults.*.vlan', 'regex:/^[a-zA-Z][a-zA-Z0-9_.-]{0,30}$/D'],
+            'vmNetworkDefaults.*.vlan' => 'nullable|integer|min:1|max:4094']);
         $settings = Setting::current();
         $oidc = $data['oidc'];
         $oidc['issuer'] = $this->https($oidc['issuer']).'/';
@@ -171,6 +177,8 @@ class PortalController extends Controller
         $proxmox = ['url' => empty($data['proxmox']['url']) ? '' : $this->https($data['proxmox']['url']),
             'tokenId' => $data['proxmox']['tokenId'] ?? '', 'tokenSecret' => ($data['proxmox']['tokenSecret'] ?? '') ?: ($settings['proxmox']['tokenSecret'] ?? '')];
         $gitlabUrl = empty($data['gitlabUrl']) ? '' : $this->https($data['gitlabUrl']);
+        abort_if(strtolower((string) parse_url($gitlabUrl, PHP_URL_HOST)) === 'github.com' && $gitlabUrl !== (Setting::current()['gitlabUrl'] ?? ''),
+            422, 'Gebruik voor GitHub het formulier Nieuwe stack uit repository.');
         DB::transaction(function () use ($data, $gitlabUrl, $oidc, $proxmox): void {
             $current = Setting::query()->lockForUpdate()->find(1)?->value ?? Setting::current();
             $default = ($current['proxmox']['url'] ?? '') === $proxmox['url'] ? ($current['defaultTemplate'] ?? null) : null;
@@ -179,6 +187,11 @@ class PortalController extends Controller
             }
             if (array_key_exists('publicUrl', $data)) {
                 $current['publicUrl'] = rtrim($data['publicUrl'] ?? '', '/');
+            }
+            if (array_key_exists('vmNetworkDefaults', $data)) {
+                $current['vmNetworkDefaults'] = array_filter($data['vmNetworkDefaults'], fn (array $network) => ! empty($network['bridge']));
+            } elseif (($current['proxmox']['url'] ?? '') !== $proxmox['url']) {
+                unset($current['vmNetworkDefaults']);
             }
             Setting::saveCurrent([...$current, 'name' => $data['name'], 'gitlabUrl' => $gitlabUrl,
                 'authMode' => $data['authMode'], 'oidc' => $oidc, 'proxmox' => $proxmox, 'defaultTemplate' => $default]);

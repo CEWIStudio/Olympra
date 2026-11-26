@@ -80,16 +80,85 @@ def images(app):
     images_by_id = {}
     rows = []
     for container in containers():
-        if not container.get('State', {}).get('Running') or not belongs_to_stack(container, app):
-            continue
         config = container['Config']
+        labels = config.get('Labels') or {}
+        coolify_service = labels.get('coolify.managed') == 'true' and labels.get('coolify.serviceUuid') == app \
+            and labels.get('com.docker.compose.project') == app
+        if not container.get('State', {}).get('Running') or not (belongs_to_stack(container, app) or coolify_service):
+            continue
         image_id = container['Image']
         if image_id not in images_by_id:
             metadata = json.loads(docker('image', 'inspect', image_id))[0]
-            images_by_id[image_id] = metadata.get('RepoDigests') or []
-        rows.append({'service': (config.get('Labels') or {}).get('com.docker.compose.service', 'app'),
-                     'reference': config['Image'], 'imageId': image_id, 'repoDigests': images_by_id[image_id]})
+            revision = (metadata.get('Config', {}).get('Labels') or {}).get('org.opencontainers.image.revision')
+            images_by_id[image_id] = {
+                'repoDigests': metadata.get('RepoDigests') or [],
+                'revision': revision if isinstance(revision, str) and re.fullmatch(r'[a-f0-9]{40}', revision) else None,
+            }
+        rows.append({'service': labels.get('com.docker.compose.service', 'app'),
+                     'reference': config['Image'], 'imageId': image_id, **images_by_id[image_id]})
     return {'images': rows}
+
+
+def release_image(app, service, revision):
+    identifier(app)
+    identifier(service)
+    require(re.fullmatch(r'[a-f0-9]{40}', revision), 'Invalid release revision')
+    candidates = [row for row in images(app)['images'] if row['service'] == service]
+    require(candidates and all(row['revision'] == revision for row in candidates), 'Running revision does not match')
+    image_ids = {row['imageId'] for row in candidates}
+    require(len(image_ids) == 1, 'Running replicas use different images')
+    image_id = image_ids.pop()
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image_id), 'Invalid image ID')
+    return {'revision': revision, 'imageId': image_id, 'references': sorted({row['reference'] for row in candidates})}
+
+
+def export_release_image(app, service, revision, move):
+    release = release_image(app, service, revision)
+    target = workspace(move) / 'image.tar'
+    with target.open('xb') as output:
+        os.fchmod(output.fileno(), 0o600)
+        writer = BoundedWriter(output)
+        with subprocess.Popen(['docker', 'image', 'save', release['imageId']], stdout=subprocess.PIPE) as process:
+            try:
+                shutil.copyfileobj(process.stdout, writer, 1048576)
+                require(process.wait() == 0, 'Image export failed')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    return {**release, 'bytes': target.stat().st_size, 'sha256': checksum(target)}
+
+
+def restore_release_image(move, target_app, revision, image_digest):
+    identifier(target_app)
+    require(re.fullmatch(r'[a-f0-9]{40}', revision) and re.fullmatch(r'[a-f0-9]{64}', image_digest), 'Invalid release identity')
+    source = workspace(move) / 'image.tar'
+    image_id = 'sha256:' + image_digest
+    require(source.is_file() and not source.is_symlink() and source.stat().st_size <= LIMIT, 'Invalid image archive')
+    with tarfile.open(source, 'r:') as archive:
+        def read_json(name):
+            entry = archive.getmember(name)
+            require(entry.isfile() and entry.size <= 1048576, 'Invalid image manifest')
+            with archive.extractfile(entry) as stream:
+                return json.load(stream)
+
+        entries = archive.getmembers()
+        require(len(entries) <= 1000 and len({entry.name for entry in entries}) == len(entries), 'Invalid image archive entries')
+        for entry in entries:
+            require((entry.isfile() and (entry.name in {'manifest.json', 'index.json', 'oci-layout'}
+                                         or re.fullmatch(r'blobs/sha256/[a-f0-9]{64}', entry.name)))
+                    or (entry.isdir() and entry.name in {'blobs', 'blobs/sha256'}), 'Unexpected image archive entry')
+        manifest = read_json('manifest.json')
+        require(isinstance(manifest, list) and len(manifest) == 1 and not manifest[0].get('RepoTags'), 'Image must be untagged')
+        index = read_json('index.json')['manifests']
+        require(len(index) == 1 and index[0].get('digest') == image_id
+                and not index[0].get('annotations'), 'Image index does not match tested image')
+    docker('image', 'load', '--input', str(source))
+    metadata = json.loads(docker('image', 'inspect', image_id))[0]
+    require(metadata.get('Id') == image_id and (metadata.get('Config', {}).get('Labels') or {}).get('org.opencontainers.image.revision') == revision,
+            'Imported image does not match tested release')
+    tag = f'olympra-release/{target_app.lower()}:{revision}-{image_digest[:12]}'
+    docker('image', 'tag', image_id, tag)
+    return {'ok': True, 'image': tag, 'imageId': image_id, 'revision': revision}
 
 
 def inspect(app):
@@ -147,12 +216,12 @@ def checksum(file):
     return digest.hexdigest()
 
 
-def receive(move, size, digest):
+def receive(move, size, digest, name='volumes.tar'):
     size = int(size)
     require(0 < size <= LIMIT and re.fullmatch(r'[a-f0-9]{64}', digest), 'Invalid archive descriptor')
     directory = workspace(move)
     require(shutil.disk_usage(directory).free > size*2 + 104857600, 'Insufficient destination space')
-    target = directory/'volumes.tar'
+    target = directory/name
     require(not target.exists(), 'Destination archive exists; no automatic overwrite')
     count = 0
     with target.open('xb') as output:
@@ -223,18 +292,34 @@ def main():
         result = inspect(sys.argv[2])
     elif action == 'images':
         result = images(sys.argv[2])
+    elif action == 'release-image':
+        result = release_image(*sys.argv[2:5])
+    elif action == 'export-release-image':
+        result = export_release_image(*sys.argv[2:6])
     elif action == 'export':
         result = export(sys.argv[2], sys.argv[3])
-    elif action == 'read':
-        source = workspace(sys.argv[2])/'volumes.tar'
+    elif action in {'read', 'read-release-image'}:
+        source = workspace(sys.argv[2])/('image.tar' if action == 'read-release-image' else 'volumes.tar')
         require(source.is_file() and not source.is_symlink() and source.stat().st_size <= LIMIT, 'Invalid source archive')
         with source.open('rb') as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer, 1048576)
         return
     elif action == 'receive':
         result = receive(*sys.argv[2:5])
+    elif action == 'receive-release-image':
+        result = receive(*sys.argv[2:5], name='image.tar')
     elif action == 'restore':
         result = restore(*sys.argv[2:4])
+    elif action == 'restore-release-image':
+        result = restore_release_image(*sys.argv[2:6])
+    elif action == 'cleanup-release-image':
+        directory = workspace(sys.argv[2])
+        source = directory / 'image.tar'
+        require(source.is_file() and not source.is_symlink(), 'Missing image archive')
+        source.unlink()
+        if not any(directory.iterdir()):
+            directory.rmdir()
+        result = {'ok': True}
     else:
         raise ValueError('Unsupported operation')
     print(json.dumps(result))

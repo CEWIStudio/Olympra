@@ -27,6 +27,32 @@ class StackSafetyTest extends TestCase
         $this->assertFalse($this->validate($document));
     }
 
+    public function test_repository_subdirectory_and_private_network_preserve_stack_isolation(): void
+    {
+        $valid = [
+            'services' => ['web' => [
+                'build' => './Site',
+                'networks' => ['private'],
+                'cap_drop' => ['ALL'],
+                'security_opt' => ['no-new-privileges:true'],
+            ]],
+            'networks' => ['private' => ['internal' => true]],
+        ];
+        $this->assertTrue($this->validate($valid));
+        foreach ([
+            ['build' => '../Site'],
+            ['build' => 'https://example.test/source'],
+            ['networks' => ['foreign']],
+            ['security_opt' => ['seccomp=unconfined']],
+        ] as $override) {
+            $document = $valid;
+            $document['services']['web'] = array_replace($valid['services']['web'], $override);
+            $this->assertFalse($this->validate($document));
+        }
+        $valid['networks']['private'] = ['external' => true];
+        $this->assertFalse($this->validate($valid));
+    }
+
     private function validate(array $data): bool
     {
         $python = getenv('OLYMPRA_TEST_PYTHON') ?: 'python';

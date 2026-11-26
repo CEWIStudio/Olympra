@@ -184,7 +184,7 @@ class CoolifyIntegrationTest extends TestCase
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
         $resources = [];
         $this->deleteJson($path, ['confirm' => true])->assertOk()->assertJsonPath('state', 'unlinked');
-        $this->assertSame([], $remote);
+        $this->assertSame(['/security/keys/key-fixture'], array_keys($remote));
         $this->assertNull($server->fresh()->coolify);
     }
 
@@ -254,7 +254,7 @@ class CoolifyIntegrationTest extends TestCase
                 return Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]);
             }
             if ($path === '/api/v1/applications/application-fixture' && $request->method() === 'GET') {
-                return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
+                return Http::response(['id' => 1, 'description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
             }
             if ($path === '/api/v1/applications/application-fixture' && $request->method() === 'PATCH') {
                 $this->assertSame($sha, $request['git_commit_sha']);
@@ -272,7 +272,7 @@ class CoolifyIntegrationTest extends TestCase
                 return Http::response(['deployments' => [['deployment_uuid' => 'deployment-fixture']]]);
             }
             if ($path === '/api/v1/deployments/deployment-fixture') {
-                return Http::response(['deployment_uuid' => 'deployment-fixture', 'application_id' => 1, 'status' => 'finished']);
+                return Http::response(['deployment_uuid' => 'deployment-fixture', 'application_id' => 1, 'status' => 'finished', 'commit' => $sha]);
             }
             throw new \RuntimeException('Unexpected request: '.$path);
         });
@@ -287,6 +287,7 @@ class CoolifyIntegrationTest extends TestCase
         $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonPath('0.declaredImages', []);
         $this->assertSame(1, app(CoolifyIntegration::class)->poll());
         $this->assertSame('succeeded', $job->fresh()->state);
+        $this->assertSame($sha, $job->fresh()->result['confirmedCommit']);
         $this->getJson('/api/stacks')->assertOk()->assertJsonPath('0.declaredImages', $images)->assertJsonPath('0.observedImages', $observed);
     }
 
@@ -310,6 +311,28 @@ class CoolifyIntegrationTest extends TestCase
         Queue::assertNothingPushed();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'test'])->assertAccepted();
         $this->assertDatabaseHas('deployments', ['application_id' => $app->id, 'sha' => $candidate, 'state' => 'queued']);
+    }
+
+    public function test_coolify_finished_status_cannot_confirm_a_different_commit(): void
+    {
+        $actor = $this->actor('admin');
+        $app = $this->stack($actor);
+        $app->update(['provider_uuid' => 'application-fixture']);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $actor->id,
+            'action' => 'deploy', 'sha' => str_repeat('a', 40), 'state' => 'submitted',
+            'result' => ['deployment' => 'deployment-fixture', 'origin' => app(CoolifyClient::class)->origin()]]);
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture' => Http::response(['id' => 1, 'description' => 'Olympra managed '.$app->id,
+                'destination' => ['server' => ['uuid' => 'server-fixture']]]),
+            '*/deployments/deployment-fixture' => Http::response(['deployment_uuid' => 'deployment-fixture',
+                'application_id' => 1, 'status' => 'finished', 'commit' => str_repeat('b', 40)]),
+        ]);
+
+        $this->assertSame(1, app(CoolifyIntegration::class)->poll());
+        $this->assertSame('unconfirmed', $job->fresh()->state);
+        $this->assertArrayNotHasKey('confirmedCommit', $job->fresh()->result);
     }
 
     public function test_missing_coolify_history_no_longer_leaves_a_deployment_submitted(): void
@@ -400,7 +423,7 @@ class CoolifyIntegrationTest extends TestCase
     {
         $admin = $this->actor('admin');
         $server = $this->server();
-        $server->update(['coolify' => ['origin' => app(CoolifyClient::class)->origin(), 'state' => 'queued', 'environment' => 'test']]);
+        $server->update(['coolify' => ['origin' => app(CoolifyClient::class)->origin(), 'state' => 'queued', 'environment' => 'test', 'stage' => 'creating_key']]);
         $directory = sys_get_temp_dir().'/olympra-coolify-connect-'.Str::uuid();
         mkdir($directory, 0700);
         file_put_contents($directory.'/known_hosts', '192.0.2.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixture');
@@ -410,11 +433,17 @@ class CoolifyIntegrationTest extends TestCase
         Http::fake(function (Request $request) {
             $path = parse_url($request->url(), PHP_URL_PATH);
             if ($path === '/api/v1/security/keys') {
-                return Http::response(['uuid' => 'vm-key'], 201);
+                $this->assertSame('GET', $request->method());
+
+                return Http::response([
+                    ['uuid' => 'another-key', 'private_key' => 'other-private-key'],
+                    ['uuid' => 'vm-key', 'private_key' => "private-key-fixture\n"],
+                ]);
             }
             if ($path === '/api/v1/servers') {
                 $this->assertSame('olympra-coolify', $request['user']);
                 $this->assertSame('none', $request['proxy_type']);
+                $this->assertSame('vm-key', $request['private_key_uuid']);
                 $this->assertStringStartsWith('ssh-ed25519 ', $request['ssh_host_key']);
 
                 return Http::response(['uuid' => 'new-server'], 201);

@@ -24,6 +24,15 @@ body{margin:0;background:#080f16}
 #olympra-workspace .nav-link[aria-current=page]{background:color-mix(in srgb,var(--brand-accent,#93decf) 15%,#0b151e);border-color:color-mix(in srgb,var(--brand-accent,#93decf) 35%,#0b151e);color:var(--brand-accent,#9de7d2)}
 #olympra-workspace .nav-link[aria-current=page]::after{content:'';margin-left:auto;width:5px;height:5px;background:var(--brand-accent,#7ee0bf);border-radius:50%}
 #olympra-workspace .nav-link svg{width:17px;height:17px;opacity:.85}
+#olympra-workspace .nav-submenu{margin:0;padding:0;border:0;background:none}
+#olympra-workspace .nav-submenu>summary{list-style:none;cursor:pointer}
+#olympra-workspace .nav-submenu>summary::-webkit-details-marker{display:none}
+#olympra-workspace .nav-submenu>summary::after{content:'';width:6px;height:6px;margin-left:auto;border-right:1px solid;border-bottom:1px solid;transform:rotate(-45deg)}
+#olympra-workspace .nav-submenu[open]>summary::after{transform:rotate(45deg)}
+#olympra-workspace .nav-submenu-active>summary{color:var(--brand-accent,#9de7d2)}
+#olympra-workspace .nav-children{margin:0 0 4px 22px;padding-left:8px;border-left:1px solid #263846}
+#olympra-workspace .nav-link.nav-child{padding:8px 10px}
+#olympra-workspace .nav-child[aria-current=location]{color:var(--brand-accent,#9de7d2);background:#13232f}
 #olympra-workspace .sidebar-bottom{margin-top:30px;padding-top:16px;border-top:1px solid var(--line)}
 #olympra-workspace .account-link{display:flex;gap:10px;align-items:center;color:var(--ink);padding:8px 8px}
 #olympra-workspace .avatar{display:inline-flex;width:34px;height:34px;align-items:center;justify-content:center;border-radius:10px;background:#1a303b;color:#a1ddcf;font-weight:700;font-size:12px;border:1px solid #304956}
@@ -99,6 +108,25 @@ body{margin:0;background:#080f16}
 #olympra-workspace .dashboard-columns>.panel{margin:0}
 #olympra-workspace .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
 #olympra-workspace .section-heading h2{margin:0}
+#olympra-workspace .stack-detail-bar,#olympra-workspace .stack-detail-status,#olympra-workspace .stack-task-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#olympra-workspace .stack-detail-bar,#olympra-workspace .stack-task-heading{justify-content:space-between}
+#olympra-workspace .stack-detail-status h2{margin:0}
+#olympra-workspace .repository-stack-layout{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:18px;align-items:start}
+#olympra-workspace .repository-stack-layout>.panel{min-width:0;overflow-wrap:anywhere}
+#olympra-workspace .repository-wizard-progress{display:flex;flex-wrap:wrap;gap:8px;padding-left:0;list-style:none;counter-reset:repository-step;margin:0 0 20px}
+#olympra-workspace .repository-wizard-progress li{display:flex;align-items:center;gap:6px;color:var(--muted);padding:5px 8px;border-radius:6px;counter-increment:repository-step}
+#olympra-workspace .repository-wizard-progress li::before{content:counter(repository-step);display:grid;place-items:center;width:20px;height:20px;border:1px solid var(--line);border-radius:50%;font-size:11px}
+#olympra-workspace .repository-wizard-progress [aria-current=step]{color:var(--brand-accent,#93decf);background:#13232f;font-weight:600}
+@media(max-width:1050px){#olympra-workspace .repository-stack-layout{grid-template-columns:minmax(0,1fr)}}
+#olympra-workspace .stack-detail-bar .form-actions{margin:0}
+#olympra-workspace .stack-detail-columns{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:18px;align-items:start}
+#olympra-workspace .stack-detail-columns .panel{min-width:0}
+#olympra-workspace .stack-task-list{max-height:24rem;overflow:auto}
+#olympra-workspace .stack-task{padding:10px 0;border-bottom:1px solid var(--line)}
+#olympra-workspace .stack-task small{display:block;margin-top:3px;overflow-wrap:anywhere}
+#olympra-workspace details.stack-image-digest{margin:0;padding:0;background:none;border:0}
+#olympra-workspace .stack-image-digest code{display:block;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:900px){#olympra-workspace .stack-detail-columns{grid-template-columns:minmax(0,1fr)}}
 #olympra-workspace .text-link{font-size:11px;color:#8ed3c2;display:inline-flex;align-items:center;gap:5px}
 #olympra-workspace .server-row{display:flex;align-items:center;gap:13px;padding:15px 0;border-bottom:1px solid #22313c}
 #olympra-workspace .server-row:last-child{border-bottom:0}
@@ -135,6 +163,15 @@ body{margin:0;background:#080f16}
 @media(max-width:600px){#olympra-workspace .settings-directory-section{grid-template-columns:minmax(0,1fr);gap:2px;padding:12px}#olympra-workspace .settings-directory-section h2{margin:4px 10px}}
 #olympra-workspace .card-icon{display:inline-flex;padding:11px;border-radius:9px;background:#19332f;color:#87d5bf;margin-bottom:18px}
 #olympra-workspace .settings-form{max-width:900px}
+.proxmox-settings-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+#olympra-workspace .proxmox-settings-layout>.panel{min-width:0;max-width:none;margin:0}
+.proxmox-network-panel,.proxmox-settings-footer{grid-column:1/-1}
+.proxmox-network-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+.proxmox-network-grid fieldset{min-width:0;margin:0;padding:12px 16px 16px;border:1px solid var(--line);border-radius:8px}
+.proxmox-network-grid legend{padding:0 6px;font-weight:600}
+.proxmox-network-grid .field:last-child{margin-bottom:0}
+@media(max-width:1050px){.proxmox-settings-layout{grid-template-columns:1fr}}
+@media(max-width:760px){.proxmox-network-grid{grid-template-columns:1fr}}
 #olympra-workspace .form-section{padding:0 0 22px;margin:0 0 22px;border-bottom:1px solid var(--line)}
 #olympra-workspace .form-actions{padding-top:8px;display:flex;gap:8px;flex-wrap:wrap}
 #olympra-workspace .settings-intro{padding:15px 18px;border:1px solid #304c50;background:#132c2c;border-radius:8px;color:#9ebfba;font-size:12px;margin-bottom:20px}

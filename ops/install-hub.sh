@@ -185,6 +185,11 @@ mkdir "$stage/package"
 sed -nE 's/^[0-9a-f]{64}  ((portal|ansible)\/.*)$/\1/p' "$SOURCE/MANIFEST.sha256" \
   | tar -C "$SOURCE" --verbatim-files-from -cf - -T - | tar -C "$stage/package" -xf -
 chmod -R a+rX "$stage/package/portal" "$stage/package/ansible"
+central_pg_ca=/etc/olympra/central-postgres-ca.crt
+if [[ -f "$central_pg_ca" && ! -L "$central_pg_ca" ]]; then
+  openssl x509 -in "$central_pg_ca" -noout >/dev/null
+  install -m 644 "$central_pg_ca" "$stage/package/portal/certificates/central-postgres-ca.crt"
+fi
 sha256sum "$SOURCE/MANIFEST.sha256" | cut -c1-16 > "$stage/package/portal/BUILD_ID"
 chmod 644 "$stage/package/portal/BUILD_ID"
 install -m 600 "$stage/package/portal/compose.yaml" /opt/olympra/compose.yaml

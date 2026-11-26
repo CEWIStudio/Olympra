@@ -12,6 +12,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
+
 def validate(document, host_port, policy=None):
     policy = policy or {}
     if policy.get("expected") is not None:
@@ -23,27 +24,43 @@ def validate(document, host_port, policy=None):
             value = value.replace("${" + key + "}", str(replacement))
         return value
     totals = {"memoryMiB": 0, "cpus": 0, "pids": 0}
-    require(isinstance(document, dict) and set(document) <= {'services', 'volumes', 'version'}, 'Alleen services en eigen named volumes zijn toegestaan.')
+    require(isinstance(document, dict) and set(document) <= {'services', 'volumes', 'networks', 'version'}, 'Gebruik services, eigen volumes en eigen netwerken.')
     services = document.get('services')
     require(isinstance(services, dict) and 1 <= len(services) <= 12, 'Gebruik 1 tot 12 services.')
     volumes = document.get('volumes') or {}
     require(isinstance(volumes, dict) and len(volumes) <= 20, 'Ongeldige volumes.')
     for name, options in volumes.items():
         require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name) and options in (None, {}), 'Alleen eigen named volumes zonder external, name of driver-opties zijn toegestaan.')
+    networks = document.get('networks', {})
+    require(isinstance(networks, dict) and len(networks) <= 12, 'Ongeldige stacknetwerken.')
+    for name, options in networks.items():
+        require(isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name)
+                and (options is None or isinstance(options, dict) and set(options) <= {'internal'}
+                     and isinstance(options.get('internal', False), bool)),
+                'Gebruik alleen eigen stacknetwerken zonder external, name of driver-opties.')
     port_used = False
     dockerfiles = set()
-    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period'}
+    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period', 'networks', 'cap_drop', 'security_opt'}
     for name, service in services.items():
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name), 'Ongeldige servicenaam.')
-        require(isinstance(service, dict) and set(service) <= allowed, 'Onveilige of niet-ondersteunde service-opties: gebruik geen hostmounts, sockets, privileged, extra netwerken of container_name.')
+        require(isinstance(service, dict) and set(service) <= allowed, 'Onveilige of niet-ondersteunde service-opties. Gebruik geen hostmounts, sockets, privileged of container_name.')
+        attached = service.get('networks', [])
+        require(isinstance(attached, list) and all(isinstance(network, str) and network in networks for network in attached),
+                'Verwijs alleen naar eigen stacknetwerken.')
+        require(service.get('cap_drop', []) in ([], ['ALL']), 'Gebruik cap_drop alleen met ALL.')
+        require(service.get('security_opt', []) in ([], ['no-new-privileges:true']), 'Gebruik alleen no-new-privileges:true.')
         if 'image' in service:
             require(isinstance(service['image'], str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:@-]{0,249}', service['image']), 'Gebruik een vaste imageverwijzing.')
         if 'build' in service:
             build = service['build']
-            require(build == '.' or isinstance(build, dict) and set(build) <= {'context', 'dockerfile', 'target', 'args'} and build.get('context', '.') == '.', 'Buildcontext moet de repository zijn, zonder externe contexts of hostnetwerk.')
+            require(isinstance(build, str) or isinstance(build, dict) and set(build) <= {'context', 'dockerfile', 'target', 'args'}, 'Ongeldige buildinstellingen.')
+            context = build if isinstance(build, str) else build.get('context', '.')
+            require(isinstance(context, str) and re.fullmatch(r'(?:\./)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', context)
+                    and '..' not in context.split('/'), 'Gebruik een buildcontext binnen de repository.')
             if isinstance(build, dict) and 'dockerfile' in build:
                 require(isinstance(build['dockerfile'], str) and re.fullmatch(r'[A-Za-z0-9_./-]{1,150}', build['dockerfile']) and '..' not in build['dockerfile'].split('/') and not build['dockerfile'].startswith('/'), 'Ongeldig Dockerfilepad.')
-            dockerfiles.add(build.get('dockerfile', 'Dockerfile') if isinstance(build, dict) else 'Dockerfile')
+            dockerfile = build.get('dockerfile', 'Dockerfile') if isinstance(build, dict) else 'Dockerfile'
+            dockerfiles.add('/'.join(part for part in (context + '/' + dockerfile).split('/') if part != '.'))
         if policy.get('budget'):
             memory = resolve(service.get('mem_limit', ''))
             match = re.fullmatch(r'([0-9]+)([mMgG])', memory)

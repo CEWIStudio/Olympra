@@ -110,5 +110,39 @@ class VolumeProbe(unittest.TestCase):
         finally:
             sys.stdin = old_stdin
 
+    def test_release_image_requires_one_running_image_with_the_reviewed_revision(self):
+        revision = 'a'*40
+        expected = 'sha256:'+'b'*64
+        container = {
+            'Image': expected,
+            'State': {'Running': True},
+            'Config': {'Image': 'olympra/app:fixture', 'Labels': {
+                'coolify.applicationUuid': 'sourceapp',
+                'com.docker.compose.service': 'web',
+            }},
+        }
+        helper.docker = lambda *args: json.dumps([{
+            'Config': {'Labels': {'org.opencontainers.image.revision': revision}},
+        }])
+        helper.containers = lambda: [container]
+        self.assertEqual(helper.release_image('sourceapp', 'web', revision), {
+            'revision': revision, 'imageId': expected, 'references': ['olympra/app:fixture'],
+        })
+        with self.assertRaises(ValueError):
+            helper.release_image('sourceapp', 'web', 'c'*40)
+        helper.containers = lambda: [container, {**container, 'Image': 'sha256:'+'d'*64}]
+        with self.assertRaises(ValueError):
+            helper.release_image('sourceapp', 'web', revision)
+
+    def test_image_import_rejects_archive_with_existing_tag_assignment(self):
+        folder = helper.workspace('imagefixture')
+        manifest = json.dumps([{'RepoTags': ['production:latest']}]).encode()
+        with tarfile.open(folder/'image.tar', 'w') as archive:
+            entry = tarfile.TarInfo('manifest.json')
+            entry.size = len(manifest)
+            archive.addfile(entry, io.BytesIO(manifest))
+        with self.assertRaisesRegex(ValueError, 'Image must be untagged'):
+            helper.restore_release_image('imagefixture', 'targetapp', 'a'*40, 'b'*64)
+
 
 unittest.main()

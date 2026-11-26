@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.78 · Ontwikkel- en testversie**
+**Pakketversie 0.22.92 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.78.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.22.92.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.78.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.22.92.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -926,7 +926,25 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.78</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.22.92</summary>
+
+**0.22.92** · Traefik is per omgeving instelbaar. De repositorywizard kan buildbestanden vinden en centrale PostgreSQL-omzetting voorvertonen. Productie-uitrol met centraal PostgreSQL is beschikbaar voor passende catalogusstacks.
+
+**0.22.86** · Compose stelt de stacknaam en een eenduidige containerpoort voor.
+
+**0.22.85** · GitHub-fouten vermelden de mislukte stap en de HTTP-status.
+
+**0.22.84** · Repository-stacks tonen een voorvertoning van het buildbestand en de uitrolinstellingen.
+
+**0.22.83** · Via Nieuwe stack uit repository kun je GitHub en GitLab gebruiken. GitHub-deployments start je handmatig.
+
+**0.22.82** · Olympra hergebruikt de bestaande Coolify-deploysleutel bij een nieuwe VM-koppeling. De stackdetailpagina is compacter.
+
+**0.22.81** · Applicaties toont een compacte lijst met server, bron en beschikbare poortinformatie.
+
+**0.22.80** · Het linkermenu is uitklapbaar bij Taken, Servers, Stacks en Instellingen.
+
+**0.22.79** · De periodieke Coolify-statuscontrole vult ook de status van Docker-image- en Compose-stacks in de overzichten in.
 
 **0.22.78** · Olympra reserveert per VM automatisch de eerste beschikbare hostpoort vanaf 20000.
 
@@ -1094,7 +1112,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.78.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.92.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.
