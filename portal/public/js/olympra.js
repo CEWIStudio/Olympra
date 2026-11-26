@@ -3019,9 +3019,11 @@ async function stackPage(id) {
       };
       const loadRepository = () => {
         const saved = data.imageRepositories?.[service.value];
-        repositoryUrl.value = saved?.url ?? '';
+        const originalGitHubUrl = data.repositoryProvider === 'github' && data.repository
+          ? 'https://github.com/'+data.repository : '';
+        repositoryUrl.value = saved?.url ?? originalGitHubUrl;
         repositoryToken.value = '';
-        branch.value = saved?.branch ?? 'main';
+        branch.value = saved?.branch ?? (originalGitHubUrl ? data.branch : null) ?? 'main';
         context.value = saved?.context ?? '.';
         reset();
       };
