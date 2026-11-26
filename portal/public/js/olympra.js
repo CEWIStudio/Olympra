@@ -2965,34 +2965,44 @@ function appendStackUpdatePanel(list, environment, stacks) {
 }
 
 async function stackPage(id) {
-  const data=await api('/stacks/'+id);clear(data.name,data.environment+' · '+data.serverName+' · '+data.owner,'stacks');root.append(data.canOpenServer ? button('← Stacks op '+data.serverName, () => serverPage(data.serverId, 'coolify'), 'text-link') : routeLink('stacks','← Alle stacks','text-link'));
+  const data = await api('/stacks/'+id);
+  clear(data.name, data.environment+' · '+data.serverName+' · '+data.owner, 'stacks');
+  const back = data.canOpenServer
+    ? button('← Stacks op '+data.serverName, () => serverPage(data.serverId, 'coolify'), 'text-link')
+    : routeLink('stacks', '← Alle stacks', 'text-link');
   if (data.source === 'image' || data.source === 'compose') {
+    const page = node('div', undefined, 'stack-detail-page');
+    const toolbar = node('div', undefined, 'stack-detail-bar');
     const isRunning = (data.status || '').startsWith('running') && !data.status.includes('unhealthy');
     const status = node('span', stackStatusLabel(data.status), isRunning ? 'tag' : 'tag neutral');
-    const actions = node('div', undefined, 'form-actions');
-    const overview = append(node('section', undefined, 'panel'),
-      append(node('div', undefined, 'stack-detail-bar'),
-        append(node('div', undefined, 'stack-detail-status'),
-          node('h2', data.source === 'image' ? 'Docker-image' : 'Docker Compose'), status), actions));
+    const controls = node('div', undefined, 'stack-detail-status');
+    controls.append(button('Status vernieuwen', () => stackPage(id)));
     if (data.canManage && me.actor.role === 'admin') {
+      const actions = node('div', undefined, 'form-actions');
       for (const [action, label] of [['deploy','Uitrollen'], ['stop','Stoppen'], ['restart','Herstarten']]) {
         if (action !== 'deploy' && data.stage !== 'ready') continue;
         actions.append(button(label, async () => {
           if (action === 'stop' && !confirm('Deze stack stoppen?')) return;
           await api('/stacks/'+id+'/actions', 'POST', {action});
           await stackPage(id);
-        }, action === 'deploy' ? 'primary' : ''));
+        }));
       }
+      controls.append(append(node('details', undefined, 'stack-detail-actions'), node('summary', 'Beheeracties'), actions));
     }
-    actions.append(button('Status vernieuwen', () => stackPage(id)));
-    if (data.error) overview.append(node('p', data.error, 'monitoring-warning'));
+    toolbar.append(append(node('div', undefined, 'stack-detail-status'),
+      node('span', data.source === 'image' ? 'Docker-image' : 'Docker Compose'), status), controls);
+    page.append(back, toolbar);
+    if (data.error) page.append(node('p', data.error, 'monitoring-warning'));
     const services = panel('Services');
-    services.append(table(['Service', 'Image'], data.images.map(({service, reference}) => {
-      const digest = reference.match(/^(.+@sha256:)([a-f0-9]{64})$/i);
-      return [service, digest
-        ? append(node('details', undefined, 'stack-image-digest'), node('summary', digest[1]+digest[2].slice(0, 12)+'…'), node('code', reference))
-        : node('code', reference)];
-    })), node('p', Object.entries(data.ports).map(([host, guest]) => host+' → '+guest).join(' · ') || 'Geen hostpoorten', 'muted'));
+    const imageRows = data.images.map(({service, reference}) => {
+      const abbreviated = reference.replace(/(@sha256:[a-f0-9]{12})[a-f0-9]{52}$/i, '$1…');
+      const label = abbreviated.length > 56 ? abbreviated.slice(0, 55)+'…' : abbreviated;
+      return [service, label === reference ? node('code', reference)
+        : append(node('details', undefined, 'stack-image-digest'), node('summary', label), node('code', reference))];
+    });
+    const ports = Object.entries(data.ports).map(([host, guest]) => host+' → '+guest);
+    services.append(imageRows.length ? table(['Service', 'Image'], imageRows) : node('p', 'Geen services beschikbaar.', 'muted'),
+      node('p', ports.length ? 'Hostpoorten · '+ports.join(' · ') : 'Geen hostpoorten', 'muted stack-detail-ports'));
     const jobs = append(panel('Recente taken'), data.jobs.length
       ? append(node('div', undefined, 'stack-task-list'), ...data.jobs.map(job => {
         const label = ({deploy:'Uitrollen','coolify:stop':'Stoppen','coolify:restart':'Herstarten','promote-image':'Test-image naar Productie','git-test-image':'Git-update op Test'})[job.action] || job.action;
@@ -3001,17 +3011,25 @@ async function stackPage(id) {
           job.created ? node('small', new Date(job.created).toLocaleString('nl-NL'), 'muted') : null,
           job.error || job.message ? node('small', job.error || job.message, 'muted') : null);
       })) : node('p', 'Er zijn nog geen taken.', 'muted'));
-    root.append(overview, append(node('div', undefined, 'stack-detail-columns'), services, jobs));
+    page.append(append(node('div', undefined, 'stack-detail-columns'), services, jobs));
+    root.append(page);
+    const releasePanels = node('div', undefined, 'stack-release-panels');
     if (data.canBuildImage && data.images.length && !data.maintenance) {
       const build = panel('Bijwerken vanuit Git');
-      const inputs = node('div', undefined, 'grid');
-      const service = selectInput(inputs, 'Service', data.images.map(image => [image.service, image.service]), data.images[0].service);
+      const inputs = node('div');
       const repositoryUrl = field(inputs, 'Repository-URL', '', 'url');
-      const repositoryToken = field(inputs, 'GitHub-token (leeg om de opgeslagen koppeling te gebruiken)', '', 'password');
+      const settings = node('div', undefined, 'stack-release-settings');
+      inputs.append(settings);
+      const service = selectInput(settings, 'Service', data.images.map(image => [image.service, image.service]), data.images[0].service);
+      const branch = field(settings, 'Branch', 'main');
+      const context = field(settings, 'Buildmap', '.');
+      const repositoryToken = field(inputs, 'GitHub-token', '', 'password');
       repositoryToken.autocomplete = 'new-password';
-      const branch = field(inputs, 'Branch', 'main');
-      const context = field(inputs, 'Buildmap', '.');
-      const review = node('div');
+      const tokenHint = node('small', 'Laat leeg om de opgeslagen GitHub-koppeling te gebruiken.', 'muted');
+      tokenHint.id = repositoryToken.id+'-hint';
+      repositoryToken.setAttribute('aria-describedby', tokenHint.id);
+      repositoryToken.after(tokenHint);
+      const review = node('div', undefined, 'stack-release-preview');
       let revision = 0;
       const reset = () => {
         revision++;
@@ -3044,12 +3062,12 @@ async function stackPage(id) {
             await stackPage(id);
           }, 'primary'));
       }), review);
-      root.append(build);
+      releasePanels.append(build);
     }
     if (data.canPromoteImage && isRunning && !data.maintenance) {
       const release = panel('Getest image naar Productie');
       const service = selectInput(release, 'Service', data.images.map(image => [image.service, image.service]), data.images[0]?.service);
-      const preview = node('div');
+      const preview = node('div', undefined, 'stack-release-preview');
       service.addEventListener('change', () => preview.replaceChildren());
       release.append(button('Draaiend Test-image controleren', async () => {
         const chosenService = service.value;
@@ -3070,13 +3088,15 @@ async function stackPage(id) {
           await navigate('stack/'+result.id);
         }, 'primary'));
       }), preview);
-      root.append(release);
+      releasePanels.append(release);
     }
+    if (releasePanels.childElementCount) page.append(releasePanels);
     if (data.canRouteDirect) {
       await stackRoutingPanel({...data, canManage:data.canManage && data.canAssign}, true);
     }
     return;
   }
+  root.append(back);
   const grid=node('div',undefined,'grid');root.append(grid);const overview=panel('Stackoverzicht');grid.append(overview);const state=node('span',stackStatusLabel(data.status),'tag neutral');overview.append(state,node('p',(data.repositoryProvider === 'github' ? 'GitHub · '+data.repository : 'GitLab-project '+data.project)+' · '+data.branch,'muted'),node('p',data.buildPack==='dockercompose'?'Docker Compose-stack':'Dockerfile-applicatie','muted'));if(data.error)overview.append(node('p',data.error,'monitoring-warning'));
   const inventory = panel('Images uit de laatste geslaagde deployment');
   root.append(inventory);
