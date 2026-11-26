@@ -47,6 +47,7 @@ ALTER ROLE READERNAME LOGIN PASSWORD 'READERPASS';
 COMMIT;
 SQL
 d exec -i olympra-pgadmin /venv/bin/python3 - <<'PY'
+import base64
 import json
 import os
 import pathlib
@@ -79,7 +80,7 @@ sys.path.insert(0, "/pgadmin4")
 import config
 from pgadmin.utils.paths import get_storage_directory
 
-email = "PGADMINACCOUNT"
+email = base64.b64decode("PGADMINACCOUNT", validate=True).decode()
 storage = pathlib.Path(get_storage_directory(SimpleNamespace(username=email)))
 assert storage.parent.resolve() == pathlib.Path(config.STORAGE_DIR).resolve() and not storage.is_symlink()
 storage.mkdir(mode=0o700, exist_ok=True)

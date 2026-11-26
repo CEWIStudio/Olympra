@@ -86,9 +86,11 @@ class TestDatabaseAccessService
             abort_if($access && $access->host_id !== $hostId, 409, 'Je toegang hoort bij een andere databasehost.');
             $effectiveQuota = $explicitGrant ? $quota : self::accessQuota($current, $access, $quota);
             abort_unless($effectiveQuota > 0, 403, 'Je persoonlijke databasetoegang is ingetrokken.');
+            $email = strtolower(trim((string) $current->email));
+            abort_unless($access || filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'Je Olympra-account heeft een geldig e-mailadres nodig.');
             $record = $access ?? new TestDatabaseAccess([
                 'user_id' => $user->id, 'host_id' => $hostId, 'enabled' => false,
-                'credentials' => ['pgadmin' => 'dse-'.bin2hex(random_bytes(10)).'@example.com',
+                'credentials' => ['pgadmin' => $email,
                     'pgadminPassword' => Str::password(32, symbols: false), 'databases' => []],
             ]);
             $record->quota = $effectiveQuota;
@@ -219,12 +221,13 @@ BASH;
             $reader = $existing ?? ['username' => 'oly_read_'.bin2hex(random_bytes(12)), 'password' => bin2hex(random_bytes(24))];
             abort_unless(preg_match('/^oly_read_[a-f0-9]{24}$/D', $reader['username'])
                 && preg_match('/^[a-f0-9]{48}$/D', $reader['password'])
-                && preg_match('/^dse-[a-f0-9]{20}@example\.com$/D', $credentials['pgadmin']), 500);
+                && filter_var($credentials['pgadmin'], FILTER_VALIDATE_EMAIL), 500);
             $credentials['stackReaders'][$stackId] = [...$reader, 'database' => $name, 'ready' => false];
             $access->update(['credentials' => $credentials]);
             $script = strtr(file_get_contents(resource_path('provisioning/central-postgres-reader.sh')), [
                 'DATABASENAME' => $name, 'OWNERNAME' => $owner, 'DATABASEHOST' => $host->host, 'DATABASEPORT' => '5432',
-                'READERNAME' => $reader['username'], 'READERPASS' => $reader['password'], 'PGADMINACCOUNT' => $credentials['pgadmin'],
+                'READERNAME' => $reader['username'], 'READERPASS' => $reader['password'],
+                'PGADMINACCOUNT' => base64_encode($credentials['pgadmin']),
                 'STACKDISPLAYNAME' => json_encode($stack->slug.' · '.(ManagedServer::find($stack->server_id)?->coolify['environment'] ?? '').' (alleen-lezen)', JSON_THROW_ON_ERROR),
             ]);
             $this->host->execute($configuration, $host->id, $script, 75);
@@ -282,6 +285,15 @@ if data["enable"] and not data["rotate"]:
         subprocess.run(setup + ["load-users", path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:
         os.unlink(path)
+    sys.path.insert(0, "/pgadmin4")
+    import config
+    from flask_security.utils import verify_password
+    from pgadmin import create_app
+    from pgadmin.model import User
+    with create_app().app_context():
+        user = User.query.filter_by(email=data["email"], auth_source="internal").one()
+        if user.username != data["email"] or not verify_password(data["password"], user.password):
+            raise RuntimeError("pgAdmin account does not match the stored credentials")
 options = ["update-user", data["email"], "--active" if data["enable"] else "--inactive"]
 if data["rotate"]:
     sys.path.insert(0, "/pgadmin4")
