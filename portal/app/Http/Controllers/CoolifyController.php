@@ -258,6 +258,7 @@ class CoolifyController extends Controller
         $release = $this->latestRelease($app);
 
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
+            'databaseConnections' => app(StackCatalog::class)->connections($app),
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,

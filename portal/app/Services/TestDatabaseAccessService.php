@@ -104,6 +104,20 @@ class TestDatabaseAccessService
         return $record;
     }
 
+    public function activatePgAdmin(User $user): void
+    {
+        Cache::lock('test-database-setup', 120)->block(5, function () use ($user): void {
+            $user = $user->fresh();
+            abort_unless($user?->is_active, 403);
+            $configuration = Setting::current();
+            $setup = $configuration['databaseHostSetup'] ?? [];
+            $host = ManagedServer::find($setup['hostId'] ?? '');
+            $quota = self::selfServiceQuota($setup, $host);
+            abort_unless($quota > 0, 409, 'Rond de inrichting van pgAdmin af.');
+            $this->activate($configuration, $user, $host->id, $quota);
+        });
+    }
+
     public function create(User $user, string $label): void
     {
         Cache::lock('test-database-setup', 120)->block(5, function () use ($user, $label): void {
