@@ -5,11 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\Application;
 use App\Models\AuditEvent;
 use App\Models\Deployment;
+use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\StackMove;
 use App\Models\StackRoute;
 use App\Services\CloudflareRouting;
 use App\Services\CoolifyIntegration;
+use App\Services\InstallRoutingEdge;
 use App\Services\RoutingTransport;
 use App\Services\StackRouting;
 use Illuminate\Http\JsonResponse;
@@ -33,10 +35,40 @@ class RoutingController extends Controller
         $values = $routing->settings($edge);
         $values['tested'] = $values['verified'] === $routing->fingerprint($values);
         unset($values['verified']);
+        $inventory = ManagedServer::query()->whereNull('retiring_at')->orderBy('name')->get()
+            ->filter(fn (ManagedServer $server) => ! $server->isHub() && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4))
+            ->map(fn (ManagedServer $server) => ['id' => $server->id, 'name' => $server->name, 'host' => $server->host, 'port' => $server->port,
+                'canInstallEdge' => $server->external_vmid !== null && $server->port === 22])->values();
 
-        return response()->json([...$values, 'publicKey' => $transport->publicKey(),
+        return response()->json([...$values, 'publicKey' => $transport->publicKey(), 'inventory' => $inventory,
             'edges' => ['default', ...array_keys(Setting::current()['routingEdges'] ?? [])],
             'assignments' => array_combine(self::ENVIRONMENTS, array_map($routing->edgeFor(...), self::ENVIRONMENTS))]);
+    }
+
+    public function install(Request $request, StackRouting $routing, RoutingTransport $transport, InstallRoutingEdge $installer): JsonResponse
+    {
+        abort_unless($request->user()->isSuperUser(), 403);
+        $edge = $this->edge($request);
+        $input = $request->validate([
+            'serverId' => 'required|uuid', 'hub' => 'required|ipv4', 'traefikPort' => 'required|integer|in:80,8088',
+            'baseDomain' => ['required', 'max:190', 'regex:/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/D'],
+            'confirm' => 'required|accepted',
+            'createDirectory' => 'sometimes|boolean',
+        ]);
+        Cache::lock('stack-reservation', 200)->block(2, fn () => Cache::lock('edge-routing-write', 180)->block(2, function () use ($edge, $input, $routing, $transport, $installer): void {
+            $old = $routing->settings($edge);
+            $refresh = ($old['proxmoxServerId'] ?? null) === $input['serverId']
+                && $old['baseDomain'] === $input['baseDomain'] && $old['externalPort'] === (int) $input['traefikPort'];
+            foreach (self::ENVIRONMENTS as $environment) {
+                abort_if(! $refresh && $routing->edgeFor($environment) === $edge && $routing->hasRoutes($environment), 409, 'Deze koppeling heeft stackroutes. Migreer die voordat je een andere edge inricht.');
+            }
+            $server = ManagedServer::findOrFail($input['serverId']);
+            $values = $installer->install($server, $input, $transport, $refresh ? $old : null);
+            $this->persist([...$values, 'verified' => $routing->fingerprint($values)], $edge);
+        }));
+        AuditEvent::record($request->user()->subject, 'routing.edge.installed', $input['serverId']);
+
+        return response()->json(['ok' => true]);
     }
 
     public function assignments(Request $request, StackRouting $routing): JsonResponse
@@ -81,6 +113,14 @@ class RoutingController extends Controller
         $values['internalPort'] = (int) $values['internalPort'];
         Cache::lock('stack-reservation', 20)->block(2, fn () => Cache::lock('edge-routing-write', 180)->block(2, function () use ($values, $routing, $edge): void {
             $old = $routing->settings($edge);
+            if (! empty($old['externalOnly'])) {
+                $values['externalOnly'] = true;
+                $values['externalPort'] = $old['externalPort'];
+                $values['proxmoxServerId'] = $old['proxmoxServerId'];
+                $values += array_intersect_key($old, array_flip(['composeOverride', 'composeOverrideAutoLoad']));
+                abort_if($routing->fingerprint($values) !== $routing->fingerprint($old), 422, 'Pas de automatische koppeling aan via Traefik via Proxmox koppelen.');
+                abort_if($values['enabled'] && ! $values['allowExternal'], 422, 'Deze automatisch ingerichte koppeling heeft alleen een Cloudflare-ingang.');
+            }
             $same = $routing->fingerprint($values) === $routing->fingerprint($old);
             if (! $same) {
                 foreach (self::ENVIRONMENTS as $environment) {
@@ -90,7 +130,7 @@ class RoutingController extends Controller
             }
             $values = [...$values, 'verified' => $same ? $old['verified'] : '', 'cloudflareReady' => $same && $old['cloudflareReady'],
                 'cloudflare' => $same ? ($old['cloudflare'] ?? null) : null];
-            abort_if($values['enabled'] && (($values['allowExternal'] && ! $values['cloudflareReady']) || $values['verified'] !== $routing->fingerprint($values)), 422, 'Sla uitgeschakeld op, test SSH en configureer voor externe toegang ook de Cloudflare-wildcard voordat je activeert.');
+            abort_if($values['enabled'] && (($values['allowExternal'] && ! $values['cloudflareReady']) || $values['verified'] !== $routing->fingerprint($values)), 422, 'Sla uitgeschakeld op, test SSH en verifieer voor externe toegang ook de Cloudflare-route voordat je activeert.');
             $this->persist($values, $edge);
         }));
         AuditEvent::record($request->user()->subject, 'routing.settings.updated');
@@ -132,11 +172,17 @@ class RoutingController extends Controller
         $edge = $this->edge($request);
         $input = $request->validate(['confirm' => 'required|accepted', 'token' => 'required|string|max:512',
             'accountId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'zoneId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'tunnelId' => 'required|uuid',
-            'service' => ['required', 'regex:/^http:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}:8088$/D']]);
+            'hostname' => ['nullable', 'max:253', 'regex:/^[a-z0-9.-]+$/D'],
+            'service' => ['required', 'regex:/^http:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}:(?:80|8088)$/D']]);
+        abort_if(empty($input['hostname']) && ! str_ends_with($input['service'], ':8088'), 422, 'Gebruik voor een wildcard de aparte Traefik-ingang op poort 8088.');
         $result = Cache::lock('edge-routing-write', 180)->block(2, function () use ($input, $routing, $cloudflare, $edge): array {
             $values = $routing->settings($edge);
             abort_unless($values['verified'] === $routing->fingerprint($values), 422, 'Test eerst de opgeslagen edge-koppeling.');
-            $result = $cloudflare->prepare($input, $values);
+            abort_if(! empty($values['externalOnly']) && parse_url($input['service'], PHP_URL_PORT) !== $values['externalPort'],
+                422, 'Gebruik de tunnelpoort die bij de automatische Traefik-koppeling is gevonden.');
+            abort_if($values['cloudflareReady'] && ($values['cloudflare']['hostname'] ?? null) !== ($input['hostname'] ?? null),
+                409, 'Gebruik een aparte Traefik-koppeling om het eerder bevestigde Cloudflare-bereik te behouden.');
+            $result = empty($input['hostname']) ? $cloudflare->prepare($input, $values) : $cloudflare->verifyHostname($input, $values);
             $this->persist([...$values, 'cloudflareReady' => true, 'cloudflare' => $result], $edge);
 
             return $result;

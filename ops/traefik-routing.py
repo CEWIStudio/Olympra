@@ -77,6 +77,8 @@ def handle(payload, config):
     name = 'olympra-' + stack
     document = {'http': {'routers': {name: {'rule': 'Host(`' + domain + '`)', 'entryPoints': [entrypoint], 'service': name}},
                          'services': {name: {'loadBalancer': {'passHostHeader': True, 'servers': [{'url': 'http://' + str(address) + ':' + str(payload['port'])}]}}}}}
+    if config.get('externalOnly') and payload['exposure'] == 'internal':
+        document = {'http': {}}
     content = (json.dumps(document, sort_keys=True, separators=(',', ':')) + '\n').encode()
     checksum = hashlib.sha256(content).hexdigest()
     route = dynamic / (name + '.yml')

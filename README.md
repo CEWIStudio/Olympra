@@ -568,9 +568,17 @@ Voor een stack uit **Docker-image** of **Compose** rolt een superuser de applica
 
 **Instellingen → Domeinroutering** koppelt jullie bestaande aparte Docker-VM met Traefik en cloudflared. Olympra blijft op de hub draaien. Per stack kies je **Alleen intern** (standaard) of **Extern via Cloudflare**, met een eigen domein binnen de ingestelde namespace. Een geslaagde Coolify-deployment laat de scheduler de route schrijven. Een gecontroleerde stackverhuizing wijzigt het doeladres vóór afronding; herstel zet de route terug naar de bron.
 
-Dit is beheer van routeconfiguratie, geen algemene DNS-/firewall- of Cloudflare Access-beheerder. Er wordt geen tweede Traefik geïnstalleerd. Jullie bestaande Docker Compose-project wordt niet automatisch herschreven, omdat de bestaande mount-, netwerk- en command-instellingen onbekend zijn. Eenmalig voeg je de onderstaande mount en twee interne entrypoints toe; daarna beheert Olympra alleen zijn eigen routebestanden.
+Olympra beheert zijn eigen routebestanden. Het bestaande Docker Compose-project en de Traefik-ingangen blijven in beheer van jullie infrastructuur.
 
 ### Eenmalig de Traefik-VM koppelen
+
+1. Registreer de bestaande Traefik-VM in Olympra via **Virtuele machines** en koppel de deployment-VM's aan Coolify. De Traefik-VM gebruikt OpenSSH op poort 22, Python 3, systemd en een actieve QEMU Guest Agent. Het Proxmox-token heeft leesrechten op de VM en toegang tot Guest Agent-bestandslezing en commando-uitvoering nodig.
+2. Open **Instellingen → Domeinroutering → Traefik via Proxmox koppelen**. Selecteer de VM, vul het LAN-bronadres van de Olympra-hub en de domeinbasis in en kies de Traefik-poort die cloudflared bereikt. Olympra zoekt het entrypoint op poort 80 of 8088 in de draaiende Compose-service `traefik`. Een bestaande bewaakte map kan als bindmount onder `/opt`, `/srv` of `/etc/traefik` worden hergebruikt.
+   Heeft Traefik nog geen file provider en gebruikt de container commandoregelopties? Vink **Bewaakte map aanmaken** aan. Olympra valideert de Compose-configuratie, maakt de map en een Compose-override aan en herstart alleen Traefik. Bij een mislukte start probeert Olympra de oorspronkelijke service terug te zetten. Bestaande afwijkende file providers blijven in beheer van de beheerder. Bij toekomstige Compose-opdrachten met expliciete `-f`-opties moet de in de wizard getoonde override als laatste bestand mee.
+3. Kies **Installeren en testen**. Olympra leest de publieke SSH-hostsleutel via Proxmox, installeert de routehelper en test de beperkte SSH-koppeling. Herhaal deze stap voor dezelfde koppeling als er nieuwe Coolify-servers bij komen.
+4. Verifieer in hetzelfde scherm een bestaande Cloudflare-hostnaam of richt een wildcard in via de aparte ingang op poort 8088. Schakel daarna domeinroutering in en wijs de koppeling toe aan de gewenste omgevingen. Op een automatisch gekoppelde edge trekt **Alleen intern** de publieke route in. Een aparte interne Traefik-ingang kun je met de handmatige methode hieronder inrichten.
+
+#### Handmatige koppeling met aparte interne ingang
 
 1. Upgrade de hub vanuit het nieuwe pakket met `sudo bash ./install.sh --upgrade`. De installer bouwt de applicatie en voert de meegeleverde databasemigraties uit. Maak vooraf een volledige snapshot/back-up.
 2. Maak onder **Instellingen → Domeinroutering** een aparte routingsleutel aan. De private sleutel blijft in de bestaande beschermde hubopslag; alleen de publieke sleutel wordt getoond.

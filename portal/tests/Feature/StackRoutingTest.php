@@ -117,6 +117,61 @@ class StackRoutingTest extends TestCase
         $this->assertSame(0, StackRoute::count());
     }
 
+    public function test_admin_can_install_a_verified_traefik_edge_through_proxmox(): void
+    {
+        $admin = $this->actor('admin');
+        $this->stack($admin);
+        $url = 'https://pve.example.test:8006';
+        $uuid = 'b02fe0be-d561-4a14-9ed8-97dad891bc22';
+        $hostKey = 'ssh-ed25519 '.str_repeat('A', 68);
+        Setting::saveCurrent([...Setting::current(), 'proxmox' => ['url' => $url, 'tokenId' => 'fixture', 'tokenSecret' => 'fixture']]);
+        $edge = ManagedServer::create(['name' => 'Traefik', 'host' => '192.168.45.12', 'port' => 22, 'ssh_user' => 'provisioner',
+            'groups' => [], 'subjects' => [], 'external_vmid' => 101, 'external_cluster' => hash('sha256', $url),
+            'external_identity' => hash('sha256', $uuid)]);
+        $commands = [];
+        Http::fake([
+            '*/cluster/resources' => Http::response(['data' => [['type' => 'qemu', 'vmid' => 101, 'node' => 'pve', 'status' => 'running']]]),
+            '*/qemu/101/config' => Http::response(['data' => ['smbios1' => 'uuid='.$uuid]]),
+            '*/agent/network-get-interfaces' => Http::response(['data' => ['result' => [['ip-addresses' => [['ip-address' => $edge->host]]]]]]),
+            '*/agent/file-read?*' => Http::response(['data' => ['content' => $hostKey.' root@traefik']]),
+            '*/agent/exec' => function ($request) use (&$commands) {
+                $commands[] = $request->data();
+
+                return Http::response(['data' => ['pid' => 7]]);
+            },
+            '*/agent/exec-status?*' => Http::response(['data' => ['exited' => true, 'exitcode' => 0,
+                'out-data' => json_encode(['entryPoint' => 'web', 'internalEntryPoint' => 'olympra-internal',
+                    'composeOverride' => '/opt/edge/compose.override.yaml', 'composeOverrideAutoLoad' => true])]]),
+        ]);
+        $transport = $this->mock(RoutingTransport::class);
+        $transport->shouldReceive('createKey')->twice()->andReturn($hostKey);
+        $transport->shouldReceive('send')->twice()
+            ->withArgs(fn (array $settings, array $payload) => $settings['hostKey'] === $hostKey && $payload === ['action' => 'ping'])
+            ->andReturn(['protocol' => 1, 'entryPoint' => 'web', 'internalEntryPoint' => 'olympra-internal', 'baseDomain' => 'example.test']);
+        $input = ['serverId' => $edge->id, 'hub' => '192.168.40.10', 'traefikPort' => 80, 'baseDomain' => 'example.test', 'confirm' => true, 'createDirectory' => true];
+        $this->actingAs($this->actor())->postJson('/api/routing/install', $input)->assertForbidden();
+        $this->actingAs($admin)->postJson('/api/routing/install', [...$input, 'confirm' => false])->assertUnprocessable();
+        Http::assertNothingSent();
+        $this->postJson('/api/routing/install', $input)->assertOk();
+        $this->assertSame(['/usr/bin/timeout', '100', '/usr/bin/python3', '-'], $commands[0]['command']);
+        $this->assertLessThan(65536, strlen($commands[0]['input-data']));
+        $routing = app(StackRouting::class);
+        $saved = $routing->settings();
+        $this->assertSame($hostKey, $saved['hostKey']);
+        $this->assertSame(80, $saved['externalPort']);
+        $this->assertTrue($saved['externalOnly']);
+        $this->assertSame('/opt/edge/compose.override.yaml', $saved['composeOverride']);
+        $this->assertTrue($saved['composeOverrideAutoLoad']);
+        $this->assertFalse($saved['enabled']);
+        $this->assertFalse($saved['cloudflareReady']);
+        $this->assertSame($routing->fingerprint($saved), $saved['verified']);
+        Setting::saveCurrent([...Setting::current(), 'routing' => [...$saved, 'enabled' => true, 'cloudflareReady' => true]]);
+        $this->postJson('/api/routing/install', $input)->assertOk();
+        $this->assertCount(2, $commands);
+        $this->assertTrue($routing->settings()['enabled']);
+        $this->assertTrue($routing->settings()['cloudflareReady']);
+    }
+
     public function test_edge_settings_require_confirmation_and_cannot_change_when_domains_exist(): void
     {
         $values = $this->configure();
@@ -136,9 +191,19 @@ class StackRoutingTest extends TestCase
         app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
         $transport = $this->mock(RoutingTransport::class);
         $transport->shouldReceive('send')->once()->andReturnUsing(fn ($settings, $payload) => $this->ack($payload));
-        Http::fake(['*/deployments/deploy-fixture' => Http::response(['application_id' => 1, 'deployment_uuid' => 'deploy-fixture', 'status' => 'finished'])]);
+        $sha = str_repeat('a', 40);
+        $server = ManagedServer::findOrFail($app->server_id);
+        $server->update(['coolify' => [...$server->coolify, 'origin' => app(CoolifyClient::class)->origin()]]);
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()->andReturn([]);
+        Http::fake([
+            '*/deployments/deploy-fixture' => Http::response(['application_id' => 1, 'deployment_uuid' => 'deploy-fixture', 'status' => 'finished', 'commit' => $sha]),
+            '*/servers/'.$server->coolify['uuid'] => Http::response(['ip' => $server->host, 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true]]),
+            '*/applications/'.$app->provider_uuid => Http::response(['id' => 1, 'description' => 'Olympra managed '.$app->id,
+                'destination' => ['server' => ['uuid' => $server->coolify['uuid']]]]),
+        ]);
         $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id, 'action' => 'deploy', 'state' => 'submitted',
-            'result' => ['origin' => app(CoolifyClient::class)->origin(), 'deployment' => 'deploy-fixture']]);
+            'sha' => $sha, 'result' => ['origin' => app(CoolifyClient::class)->origin(), 'deployment' => 'deploy-fixture']]);
         $this->assertSame(1, app(CoolifyIntegration::class)->poll());
         $this->assertSame('succeeded', $job->fresh()->state);
         $route = StackRoute::findOrFail($app->id);
@@ -341,6 +406,40 @@ class StackRoutingTest extends TestCase
     {
         return ['confirm' => true, 'token' => 'transient-cloudflare-fixture', 'accountId' => str_repeat('a', 32), 'zoneId' => str_repeat('b', 32),
             'tunnelId' => '11111111-1111-4111-8111-111111111111', 'service' => 'http://traefik:8088'];
+    }
+
+    public function test_existing_cloudflare_hostname_on_port_80_enables_only_its_traefik_route(): void
+    {
+        $settings = [...$this->configure(), 'cloudflareReady' => false];
+        Setting::saveCurrent([...Setting::current(), 'routing' => $settings]);
+        $input = [...$this->cloudflareInput(), 'hostname' => 'agent.apps.example.test', 'service' => 'http://traefik:80'];
+        $rule = ['hostname' => $input['hostname'], 'service' => $input['service']];
+        Http::fake([
+            '*/zones/'.$input['zoneId'] => Http::response(['success' => true, 'result' => ['name' => 'example.test', 'status' => 'active', 'account' => ['id' => $input['accountId']]]]),
+            '*/configurations' => Http::response(['success' => true, 'result' => ['source' => 'cloudflare', 'config' => ['ingress' => [$rule, ['service' => 'http_status:404']]]]]),
+            '*/dns_records?*' => Http::response(['success' => true, 'result' => [[
+                'name' => $input['hostname'], 'type' => 'CNAME', 'content' => $input['tunnelId'].'.cfargotunnel.com', 'proxied' => true,
+            ]]]),
+        ]);
+        $admin = $this->actor('admin');
+        $this->actingAs($admin)->postJson('/api/routing/cloudflare', $input)
+            ->assertOk()->assertJsonPath('hostname', $input['hostname'])->assertJsonMissingPath('token');
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        $this->assertArrayNotHasKey('token', Setting::current()['routing']['cloudflare']);
+        $app = $this->stack($admin);
+        $this->putJson('/api/stacks/'.$app->id.'/domain', [
+            'domain' => 'other.apps.example.test', 'exposure' => 'external', 'publish' => true,
+        ])->assertUnprocessable();
+        $routing = app(StackRouting::class);
+        $routing->reserve($app, $input['hostname'], 'external');
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->once()
+            ->withArgs(fn ($edge, $payload) => $edge['entryPoint'] === 'web' && $payload === [
+                'action' => 'apply', 'stack' => $app->id, 'sequence' => 1, 'exposure' => 'external',
+                'domain' => $input['hostname'], 'host' => '192.168.40.23', 'port' => 20080,
+            ])->andReturnUsing(fn ($edge, $payload) => $this->ack($payload));
+        $routing->apply($app, firstPublication: true);
+        $this->assertSame('configured', StackRoute::findOrFail($app->id)->state);
     }
 
     public function test_cloudflare_adds_a_scoped_wildcard_preserves_other_routes_and_never_stores_the_token(): void
