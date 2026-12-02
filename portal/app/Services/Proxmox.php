@@ -117,15 +117,16 @@ class Proxmox
         } while (true);
     }
 
-    public function waitExec(string $base, int $pid, int $timeout = 650): void
+    public function waitExec(string $base, int $pid, int $timeout = 650, ?string $failureMessage = null): array
     {
         $deadline = microtime(true) + $timeout;
         do {
             $status = $this->request('GET', $base.'/agent/exec-status', ['pid' => $pid]);
             if (! empty($status['exited'])) {
-                abort_unless(isset($status['exitcode']) && $status['exitcode'] === 0, 502, 'Gastconfiguratie mislukt; controleer /var/log/olympra-bootstrap.log op de gast.');
+                abort_unless(isset($status['exitcode']) && $status['exitcode'] === 0, 502,
+                    $failureMessage ?? 'Gastconfiguratie mislukt; controleer /var/log/olympra-bootstrap.log op de gast.');
 
-                return;
+                return $status;
             }
             abort_if(microtime(true) >= $deadline, 504, 'Gastconfiguratie duurt te lang.');
             sleep(3);

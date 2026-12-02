@@ -6,6 +6,35 @@ use Illuminate\Support\Facades\Http;
 
 class CloudflareRouting
 {
+    public function verifyHostname(array $input, array $settings): array
+    {
+        $hostname = $input['hostname'];
+        $zone = $this->request($input, 'GET', '/zones/'.$input['zoneId']);
+        $zoneName = $zone['name'] ?? '';
+        abort_unless(($zone['account']['id'] ?? '') === $input['accountId'] && ($zone['status'] ?? '') === 'active'
+            && $zoneName !== '' && str_ends_with($hostname, '.'.$zoneName)
+            && preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.'.preg_quote($settings['baseDomain'], '/').'$/D', $hostname),
+            422, 'Kies een subdomein binnen de opgeslagen routingbasis en actieve zone.');
+        $snapshot = $this->request($input, 'GET', '/accounts/'.$input['accountId'].'/cfd_tunnel/'.$input['tunnelId'].'/configurations');
+        $config = $snapshot['config'] ?? [];
+        abort_unless(($snapshot['source'] ?? '') === 'cloudflare' && is_array($config['ingress'] ?? null), 422, 'Gebruik een via Cloudflare beheerde tunnel.');
+        abort_if(! empty($config['originRequest']['httpHostHeader']) || ! empty($config['originRequest']['noTLSVerify']), 409, 'De globale tunnelinstellingen wijzigen de Host-header of TLS-controle.');
+        $rule = array_find($config['ingress'], function (array $candidate) use ($hostname): bool {
+            $host = strtolower($candidate['hostname'] ?? '');
+
+            return $host === '' || $host === '*' || $host === $hostname || (str_starts_with($host, '*.') && str_ends_with($hostname, substr($host, 1)));
+        });
+        abort_unless(($rule['hostname'] ?? '') === $hostname && ($rule['service'] ?? '') === $input['service']
+            && empty($rule['path']) && empty($rule['originRequest']['httpHostHeader']) && empty($rule['originRequest']['noTLSVerify']),
+            409, 'De eerste passende tunnelregel moet het hele hostname naar de opgegeven Traefik-service sturen met behoud van Host.');
+        $records = $this->request($input, 'GET', '/zones/'.$input['zoneId'].'/dns_records', ['name' => $hostname, 'per_page' => 100]);
+        abort_unless(count($records) === 1 && ($records[0]['name'] ?? '') === $hostname && ($records[0]['type'] ?? '') === 'CNAME'
+            && rtrim($records[0]['content'] ?? '', '.') === $input['tunnelId'].'.cfargotunnel.com' && ($records[0]['proxied'] ?? false) === true,
+            409, 'Het proxied DNS-record naar deze tunnel ontbreekt of wijkt af.');
+
+        return array_intersect_key($input, array_flip(['hostname', 'service', 'tunnelId', 'accountId', 'zoneId']));
+    }
+
     private function request(array $input, string $method, string $path, array $body = []): array
     {
         try {

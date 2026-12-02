@@ -3296,7 +3296,7 @@ async function stackRoutingPanel(data, direct = false) {
   if (direct && data.canManage && !data.routing) {
     section.append(node('p','Olympra past het domein toe zodra Coolify bevestigt dat de stack draait.','muted'));
   }
-  if(data.routing){const route=data.routing;const link=node('a',route.domain+' ↗','button');link.href=route.url;link.target='_blank';link.rel='noopener noreferrer';section.append(link);
+  if(data.routing){const route=data.routing;if(route.url){const link=node('a',route.domain+' ↗','button');link.href=route.url;link.target='_blank';link.rel='noopener noreferrer';section.append(link);}
     if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],route.exposure);const publish=field(fields,'Externe publicatie bevestigen','','checkbox');section.append(button('Beschikbaarheid toepassen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:route.domain,exposure:exposure.value,publish:publish.checked});await stackPage(data.id);notice('Beschikbaarheid opgeslagen. Controleer de bevestigde routestatus.');},'primary'),button(route.state==='configured'?'Route opnieuw toepassen':'Route toepassen',async()=>{await api('/stacks/'+data.id+'/domain/apply','POST',{});await stackPage(data.id);notice('Routebestand bevestigd. Controleer de applicatie afzonderlijk.');}));}}
   else if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const domain=field(fields,'Domein','');const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(section,'Externe publicatie bevestigen','','checkbox');section.append(button('Domein vastleggen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:domain.value,exposure:exposure.value,publish:publish.checked});await stackPage(data.id);notice(direct?'Domein vastgelegd. Olympra past de route toe zodra Coolify de draaiende stack bevestigt.':'Domein vastgelegd. De volgende geslaagde deployment past de route toe.');},'primary'));}
   const help=append(node('details'),node('summary','Internetoegang en interne DNS'));section.append(help);
@@ -3328,18 +3328,56 @@ async function routingSettingsPage(edge = 'default') {
     await routingSettingsPage(id);
   }), node('span',data.enabled?'Actief':data.tested?'SSH getest · niet actief':'Nog niet actief','tag neutral'));
   const grid=node('div',undefined,'grid');section.append(grid);
+  const inventory = data.inventory ?? [];
+  const installTargets = inventory.filter(server => server.canInstallEdge);
+  const setup = panel('Traefik via Proxmox koppelen');
+  section.before(setup);
+  if (installTargets.length) {
+    const setupFields = append(setup, node('div', undefined, 'grid'));
+    const target = selectInput(setupFields, 'Geregistreerde Proxmox-VM', [['', 'Kies de Traefik-VM'], ...installTargets.map(server => [server.id, server.name+' · '+server.host])], data.proxmoxServerId || '');
+    const hub = field(setupFields, 'LAN-adres van de Olympra-hub', '');
+    const originPort = selectInput(setupFields, 'Traefik-poort voor de tunnel', [['80','80'],['8088','8088']], String(data.externalPort || 80));
+    const baseDomain = field(setupFields, 'Domeinbasis', data.baseDomain);
+    const createDirectory = field(setup, 'Bewaakte map aanmaken als Traefik nog geen file provider heeft', '', 'checkbox');
+    setup.append(node('p', 'Voor een nieuwe map maakt Olympra een Compose-override en herstart het alleen Traefik. Verkeer via Traefik kan kort onderbroken zijn.', 'muted'));
+    if (data.composeOverride) {
+      setup.append(node('p', data.composeOverrideAutoLoad
+        ? 'Compose-override: '+data.composeOverride+'. Neem dit bestand ook mee als je Compose met expliciete -f-opties start.'
+        : 'Neem bij volgende Compose-updates ook deze override mee als laatste -f-bestand: '+data.composeOverride, 'muted'));
+    }
+    const confirm = field(setup, 'Beperkte routehelper op deze VM installeren', '', 'checkbox');
+    setup.append(node('p', data.proxmoxServerId ? 'Installeer opnieuw op dezelfde VM om nieuwe Coolify-servers toe te voegen. Bestaande routes en Cloudflare-instellingen blijven actief.' : 'Olympra haalt de hostkey op via Proxmox en zoekt de gekozen poort in de draaiende Traefik-container. Na de SSH-test kun je hieronder de Cloudflare-route bevestigen en routering inschakelen.', 'muted'),
+      button('Installeren en testen', async () => {
+        await api('/routing/install', 'POST', {edge, serverId: target.value, hub: hub.value.trim(), traefikPort: Number(originPort.value), baseDomain: baseDomain.value.trim().toLowerCase(), createDirectory: createDirectory.checked, confirm: confirm.checked});
+        notice('Traefik-helper geïnstalleerd en SSH gecontroleerd.');
+        await routingSettingsPage(edge);
+      }, 'primary'));
+  } else {
+    setup.append(node('p', 'Registreer eerst de bestaande Traefik-VM via Proxmox.', 'muted'), routeLink('servers/add', 'Bestaande VM toevoegen', 'button'));
+  }
+  const registered = inventory.find(server => server.host === data.host && Number(server.port) === Number(data.port));
+  const edgeServer = selectInput(grid, 'Geregistreerde Traefik-server', [['', 'Adres handmatig invoeren'], ...inventory.map(server => [server.id, server.name+' · '+server.host])], registered?.id || '');
   const host=field(grid,'IP-adres van de Traefik-VM',data.host);const port=field(grid,'SSH-poort',data.port,'number');
   const base=field(grid,'Domeinbasis voor stacks',data.baseDomain);base.placeholder='apps.jouwdomein.nl';
   const entrypoint=field(grid,'Externe Traefik-entrypoint',data.entryPoint);const internalEntry=field(grid,'Interne Traefik-entrypoint',data.internalEntryPoint);const internalPort=field(grid,'Interne webpoort voor gebruikers',data.internalPort,'number');const internalScheme=selectInput(grid,'Intern protocol',[['http','HTTP (privénetwerk)'],['https','HTTPS (TLS zelf in Traefik inrichten)']],data.internalScheme);const hostKey=field(section,'Publieke SSH-hostkey (ssh-ed25519 + sleutel)',data.hostKey);
+  edgeServer.addEventListener('change', () => {
+    const selected = inventory.find(server => server.id === edgeServer.value);
+    if (!selected) return;
+    if (host.value !== selected.host || Number(port.value) !== Number(selected.port)) hostKey.value = '';
+    host.value = selected.host;
+    port.value = String(selected.port);
+  });
   const enabled=field(section,'Domeinroutering inschakelen','','checkbox');enabled.checked=data.enabled;const allowExternal=field(section,'Externe publicatie van stacks toestaan','','checkbox');allowExternal.checked=data.allowExternal;
-  section.append(node('p','Sla eerst uitgeschakeld op. Installeer daarna eenmalig de beperkte edge-helper op de Traefik-VM, mount de configuratiemap in jullie bestaande Traefik-container en test SSH. Het account krijgt geen sudo- of Dockerrechten. Uitschakelen van automatisering verwijdert bestaande routes niet; zet een stack op intern om publicatie te stoppen.','muted'));
+  section.append(node('p', data.externalOnly ? 'Deze koppeling publiceert via Cloudflare. Zet de stack op intern om de externe Traefik-route in te trekken.' :
+    'Sla een handmatige koppeling eerst uitgeschakeld op en test SSH voordat je routering inschakelt. Zet een stack op intern om externe publicatie te stoppen.', 'muted'));
   section.append(button('Routinginstellingen opslaan',async()=>{await api('/routing/settings','POST',{edge,enabled:enabled.checked,host:host.value,port:Number(port.value),baseDomain:base.value.trim().toLowerCase(),entryPoint:entrypoint.value,internalEntryPoint:internalEntry.value,internalPort:Number(internalPort.value),internalScheme:internalScheme.value,allowExternal:allowExternal.checked,hostKey:hostKey.value.trim()});notice('Routinginstellingen opgeslagen.');await routingSettingsPage(edge);},'primary'),button('Opgeslagen SSH-koppeling testen',async()=>{const result=await api('/routing/test','POST',{edge});notice(result.message);await routingSettingsPage(edge);}));
   const key=panel('Beperkte routingsleutel');root.append(key);if(data.publicKey){const code=node('pre',data.publicKey);code.style.whiteSpace='pre-wrap';code.style.overflowWrap='anywhere';key.append(code);}else key.append(button('Routingsleutel aanmaken',async()=>{await api('/routing/key','POST',{});await routingSettingsPage(edge);}));
   key.append(node('p','De private sleutel blijft op de hub. Gebruik de getoonde publieke sleutel bij ops/install-routing-edge.sh op jullie aparte VM. Zie de README voor het installatiecommando en de Docker-mount. Neem de hostkey over vanuit een vertrouwde VM-console.','muted'));
-  const cf=panel('Cloudflare-wildcard eenmalig instellen');root.append(cf);cf.append(node('span',data.cloudflareReady?'Wildcardconfiguratie bevestigd':'Wildcard nog niet bevestigd','tag neutral'));
-  const fields=node('div',undefined,'grid');cf.append(fields);const account=field(fields,'Cloudflare-account-ID',data.cloudflare?.accountId || '');const zone=field(fields,'DNS-zone-ID',data.cloudflare?.zoneId || '');const tunnel=field(fields,'Tunnel-ID',data.cloudflare?.tunnelId || '');const service=field(fields,'cloudflared → Traefik-service',data.cloudflare?.service || 'http://traefik:8088');
-  const token=field(cf,'Tijdelijk Cloudflare API-token','','password');const confirmField=field(cf,'Wildcard publiceren en deze namespace exclusief voor Olympra gebruiken','','checkbox');
-  cf.append(node('p','Voegt *.domeinbasis als eerste tunnelregel toe en maakt een proxied wildcard-CNAME. Bestaande andere tunneldomeinen blijven behouden; conflicten worden geweigerd. Gebruik een token voor dit account en deze zone met Tunnel Write, DNS Edit en Zone Read. Het token wordt niet opgeslagen. De Docker-servicenaam moet vanuit cloudflared bereikbaar zijn; behoud de oorspronkelijke Host-header.','muted'));
+  const cf=panel('Cloudflare-tunnelroute');root.append(cf);cf.append(node('span',data.cloudflareReady?(data.cloudflare?.hostname || data.cloudflare?.wildcard || 'Cloudflare-route')+' bevestigd':'Cloudflare-route nog niet bevestigd','tag neutral'));
+  const fields=node('div',undefined,'grid');cf.append(fields);const account=field(fields,'Cloudflare-account-ID',data.cloudflare?.accountId || '');const zone=field(fields,'DNS-zone-ID',data.cloudflare?.zoneId || '');const tunnel=field(fields,'Tunnel-ID',data.cloudflare?.tunnelId || '');const service=field(fields,'cloudflared → Traefik-service',data.cloudflare?.service || 'http://traefik:'+(data.externalPort || 8088));
+  const hostname=field(fields,'Bestaande hostname (optioneel)',data.cloudflare?.hostname || '');
+  const token=field(cf,'Tijdelijk Cloudflare API-token','','password');const confirmField=field(cf,'Tunnelcontrole of wildcardpublicatie bevestigen','','checkbox');
+  cf.append(node('p','Vul een bestaande hostname in om de tunnelregel en het DNS-record alleen te controleren. Voor een bestaande tunnel naar Traefik is bijvoorbeeld http://traefik:80 mogelijk. Laat de hostname leeg om een wildcard via de aparte ingang op poort 8088 in te richten.','muted'));
   cf.append(node('p','Dit maakt geen Cloudflare Access-policy. Zorg vóór publicatie voor passende applicatie-authenticatie of Access en een Cloudflare-edgecertificaat dat de gekozen subdomeinen dekt. Wijzig de tunnel tijdens deze eenmalige inrichting niet tegelijk in het dashboard.','monitoring-warning'));
-  cf.append(button('Wildcard gecontroleerd inrichten',async()=>{try{await api('/routing/cloudflare','POST',{edge,confirm:confirmField.checked,accountId:account.value,zoneId:zone.value,tunnelId:tunnel.value,service:service.value,token:token.value});notice('Cloudflare-wildcardconfiguratie bevestigd. Je kunt routering nu activeren.');await routingSettingsPage(edge);}finally{token.value='';}},'primary'));
+  cf.append(button('Cloudflare-route bevestigen',async()=>{try{await api('/routing/cloudflare','POST',{edge,confirm:confirmField.checked,accountId:account.value,zoneId:zone.value,tunnelId:tunnel.value,service:service.value,hostname:hostname.value.trim().toLowerCase()||null,token:token.value});notice('Cloudflare-route bevestigd. Je kunt routering nu activeren.');await routingSettingsPage(edge);}finally{token.value='';}},'primary'));
 }

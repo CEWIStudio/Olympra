@@ -43,7 +43,12 @@ class StackRouting
 
     public function fingerprint(array $settings): string
     {
-        return hash('sha256', json_encode(array_map(fn ($key) => (string) ($settings[$key] ?? ''), ['host', 'port', 'hostKey', 'entryPoint', 'internalEntryPoint', 'internalPort', 'internalScheme', 'baseDomain']), JSON_THROW_ON_ERROR));
+        $keys = ['host', 'port', 'hostKey', 'entryPoint', 'internalEntryPoint', 'internalPort', 'internalScheme', 'baseDomain'];
+        if (! empty($settings['externalOnly'])) {
+            array_push($keys, 'externalOnly', 'externalPort');
+        }
+
+        return hash('sha256', json_encode(array_map(fn ($key) => (string) ($settings[$key] ?? ''), $keys), JSON_THROW_ON_ERROR));
     }
 
     public function active(bool $external = false, ?string $environment = null): array
@@ -62,6 +67,9 @@ class StackRouting
         $domain = strtolower(trim($domain));
         abort_unless(strlen($domain) <= 253 && preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.'.preg_quote($settings['baseDomain'], '/').'$/D', $domain), 422,
             'Kies één geldige subdomeinnaam onder '.$settings['baseDomain'].'.');
+        $verifiedHostname = $settings['cloudflare']['hostname'] ?? null;
+        abort_if($exposure === 'external' && $verifiedHostname !== null && $domain !== $verifiedHostname, 422,
+            'Deze Traefik-koppeling is extern alleen bevestigd voor '.$verifiedHostname.'.');
 
         return $domain;
     }
@@ -99,7 +107,8 @@ class StackRouting
             return null;
         }
         $settings = $this->settings($this->edgeFor($this->environmentFor($app)));
-        $url = $route->exposure === 'external' ? 'https://'.$route->domain : $settings['internalScheme'].'://'.$route->domain.':'.$settings['internalPort'];
+        $url = $route->exposure === 'external' ? 'https://'.$route->domain
+            : (empty($settings['externalOnly']) ? $settings['internalScheme'].'://'.$route->domain.':'.$settings['internalPort'] : null);
 
         return ['domain' => $route->domain, 'url' => $url, 'exposure' => $route->exposure, 'appliedExposure' => $route->applied_exposure, 'state' => $route->state,
             'updatedAt' => $route->updated_at->toIso8601String()];

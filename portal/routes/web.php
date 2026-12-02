@@ -75,6 +75,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/central-database/test', [StackCatalogController::class, 'testDatabase'])->middleware('throttle:3,1,central-db-test:');
     Route::get('/routing/settings', [RoutingController::class, 'settings']);
     Route::post('/routing/settings', [RoutingController::class, 'save'])->middleware('throttle:10,1,routing-settings:');
+    Route::post('/routing/install', [RoutingController::class, 'install'])->middleware('throttle:3,1,routing-install:');
     Route::put('/routing/assignments', [RoutingController::class, 'assignments'])->middleware('throttle:10,1,routing-assignments:');
     Route::post('/routing/key', [RoutingController::class, 'key'])->middleware('throttle:3,1,routing-key:');
     Route::post('/routing/test', [RoutingController::class, 'test'])->middleware('throttle:3,1,routing-test:');

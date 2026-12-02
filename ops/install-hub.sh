@@ -196,6 +196,7 @@ install -m 600 "$stage/package/portal/compose.yaml" /opt/olympra/compose.yaml
 install -d -m 755 "$stage/package/portal/resources/provisioning"
 mv "$stage/package/ansible" "$stage/package/portal/resources/ansible"
 install -m 644 "$SOURCE/ops/target.py" "$stage/package/portal/resources/provisioning/target.py"
+install -m 644 "$SOURCE/ops/traefik-routing.py" "$stage/package/portal/resources/provisioning/traefik-routing.py"
 install -m 644 "$SOURCE/ops/install-motd.sh" "$SOURCE/ops/olympra-motd.sh" "$stage/package/portal/resources/provisioning/"
 mv /opt/olympra/portal "$stage/previous-portal"
 mv "$stage/package/portal" /opt/olympra/portal
