@@ -66,6 +66,10 @@ class ManagedServer extends Model
 
     public function sshManageableBy(User $user): bool
     {
+        if ($this->isHub()) {
+            return $user->is_active && $user->isSuperUser() && ! $this->retiring_at;
+        }
+
         return $this->external_vmid === null ? $this->manageableBy($user)
             : $this->ansible_ready && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
     }

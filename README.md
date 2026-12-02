@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.22.102 · Ontwikkel- en testversie**
+**Pakketversie 0.24.0 · Ontwikkel- en testversie**
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -195,13 +195,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.22.102.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.24.0.zip` uit een gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.22.102.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.24.0.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -735,6 +735,17 @@ Belangrijke grenzen in het huidige ontwerp:
 - Persoonlijke, Ansible-, rootless-deploy- en Coolify-sleutels hebben verschillende doeleinden.
 - Remote root-login staat uit in de beheerde gastconfiguratie; technische sudo-accounts blijven krachtige beheertoegang.
 - TLS- en SSH-hostkeycontrole blijven aan. Vertrouw CA’s/hostkeys via een gecontroleerd kanaal.
+- De hub-installatie past persoonlijke SSH-toegang periodiek lokaal toe voor actieve Olympra-superusers met een geregistreerde publieke sleutel. De sleutel en rol bepaal je in Olympra. Bewaar bij een herinstallatie de identiteitsgegevens en de publieke sleutels als je bestaande accounts wilt blijven gebruiken.
+- Exporteer een hostsleutel voor je lokale `known_hosts` op de hub met `sudo docker compose exec -T app php artisan olympra:ssh-host-key <VM-IP>` vanuit `/opt/olympra`. De opdracht geeft de sleutel pas terug als die via de gekoppelde Proxmox Guest Agent overeenkomt met de geregistreerde sleutel. Een bestaande afwijkende lokale sleutel moet je apart beoordelen.
+- Download voor Windows de geverifieerde hostsleutel van de geselecteerde VM of hub via **Mijn SSH-sleutel → SSH instellen in Windows → Geverifieerde hostsleutel downloaden**. Gebruik alleen bestanden die je zo over HTTPS uit je eigen Olympra-installatie hebt gedownload. Importeer ze op je pc vanuit het uitgepakte installatiepakket:
+
+  ```powershell
+  Get-ChildItem "$env:USERPROFILE\Downloads\olympra-*.known_hosts" |
+    Select-Object -ExpandProperty FullName |
+    .\ops\import-ssh-host-key.ps1 -Username chrisw
+  ```
+
+  Gebruik je eigen Linux-account en plaats de eerder gedownloade persoonlijke sleutel in `~/.ssh/olympra-<account>-ed25519`. De import vult ook de lokale SSH-config in voor `ssh <account>@<ip>`. Zonder `-Username` importeert het script alleen de hostsleutels. Identieke hostsleutels worden overgeslagen en afwijkende vermeldingen worden geweigerd.
 - Gevoelige instellingen, tokens en plannen zijn versleuteld. De oorspronkelijke `APP_KEY` blijft essentieel voor herstel.
 - De hubwebapp krijgt geen host-Docker-socket. Native services hebben beperkte netwerkexposure.
 - OpenTofu-plannen en Compose worden op het ondersteunde contract gecontroleerd.
@@ -926,53 +937,11 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 ## Versiehistorie
 
 <details>
-<summary>Wijzigingen in 0.22.1 tot en met 0.22.102</summary>
+<summary>Wijzigingen in 0.22.1 tot en met 0.24.0</summary>
 
-**0.22.102** · Infrastructuur heeft aparte menu’s voor Proxmox-hosts, VM’s en beheerde systemen. Vanuit het VM-overzicht open je de stacks op een gekoppelde VM.
+**0.24.0** · De draaiende Olympra-versie is als bron vastgelegd op GitHub.
 
-**0.22.101** · Mijn databases toont technische applicatierollen onder verbindingsdetails en heeft aparte panelen voor pgAdmin en persoonlijke databases.
-
-**0.22.100** · Nieuwe pgAdmin-accounts gebruiken het e-mailadres van het Olympra-account en een apart pgAdmin-wachtwoord.
-
-**0.22.99** · Nieuwe centrale PostgreSQL-databases voor catalogusstacks krijgen een naam op basis van de stack en omgeving, zoals `agentos_productie`.
-
-**0.22.98** · Nieuwe persoonlijke pgAdmin-leesverbindingen tonen alleen de database van de gekozen stack.
-
-**0.22.97** · Onder Mijn databases kunnen Super users voor hun eigen centrale PostgreSQL-stack een persoonlijke pgAdmin-verbinding met leesrechten aanmaken.
-
-**0.22.96** · Stackdatabases zijn zichtbaar op de stackpagina en onder Mijn databases. Je kunt een persoonlijk pgAdmin-account aanmaken zonder een persoonlijke database te maken.
-
-**0.22.95** · De stackpagina heeft een compact statusoverzicht, een menu voor beheeracties en aparte panelen voor Git-updates en promoties.
-
-**0.22.94** · Bijwerken vanuit Git gebruikt het opgeslagen GitHub-token van de eerste uitrol voor dezelfde repository.
-
-**0.22.93** · Traefik is per omgeving instelbaar. De repositorywizard kan buildbestanden vinden en centrale PostgreSQL-omzetting voorvertonen. Productie-uitrol met centraal PostgreSQL is beschikbaar voor passende catalogusstacks.
-
-**0.22.86** · Compose stelt de stacknaam en een eenduidige containerpoort voor.
-
-**0.22.85** · GitHub-fouten vermelden de mislukte stap en de HTTP-status.
-
-**0.22.84** · Repository-stacks tonen een voorvertoning van het buildbestand en de uitrolinstellingen.
-
-**0.22.83** · Via Nieuwe stack uit repository kun je GitHub en GitLab gebruiken. GitHub-deployments start je handmatig.
-
-**0.22.82** · Olympra hergebruikt de bestaande Coolify-deploysleutel bij een nieuwe VM-koppeling. De stackdetailpagina is compacter.
-
-**0.22.81** · Applicaties toont een compacte lijst met server, bron en beschikbare poortinformatie.
-
-**0.22.80** · Het linkermenu is uitklapbaar bij Taken, Servers, Stacks en Instellingen.
-
-**0.22.79** · De periodieke Coolify-statuscontrole vult ook de status van Docker-image- en Compose-stacks in de overzichten in.
-
-**0.22.78** · Olympra reserveert per VM automatisch de eerste beschikbare hostpoort vanaf 20000.
-
-**0.22.77** · Docker-image- en Compose-stacks met één HTTP-hostpoort tussen 20000 en 40000 kunnen een domein krijgen.
-
-**0.22.76** · De YAML-parser wordt meegeïnstalleerd op de hub, zodat Stack controleren ook in productie werkt.
-
-**0.22.75** · Compose ondersteunt afgeschermde geheimen en een Unix-socketproxy voor Traefik met cloudflared. Gebruik hiervoor een aparte VM. Traefik kan via de proxy containergegevens van die VM lezen.
-
-**0.22.74** · Bij een Docker-image vul je poorten, benoemde volumes en omgevingsvariabelen in via velden. Stacknamen worden automatisch omgezet naar kleine letters.
+**0.23.0** · De hub past persoonlijke SSH-toegang automatisch toe. Olympra levert geverifieerde hostsleutels voor de hub en beheerde Proxmox-VM’s. Het Windows-script importeert die sleutels en stelt desgewenst de persoonlijke SSH-configuratie in.
 
 **0.22.73** · Het stackformulier toont compacte basisvelden, inklapbare instellingen en een groter Compose-invoerveld.
 
@@ -1130,7 +1099,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.22.102.
+- **Deze README:** huidige werking, installatie en operationele grenzen van 0.24.0.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

@@ -207,6 +207,7 @@ class ProvisionController extends Controller
         return response()->json(VmProvision::latest()->limit(30)->get()->map(fn ($row) => ['id' => $row->id, 'vmid' => $row->vmid,
             'name' => $row->plan['name'], 'displayName' => $row->plan['displayName'] ?? $row->plan['name'],
             'environment' => $row->environment(),
+            'databaseEngine' => $row->databaseEngine(),
             'kind' => $row->plan['kind'] ?? 'vm', 'state' => $row->state, 'stage' => $row->stage, 'serverId' => $row->server_id,
             'result' => $row->result, 'created' => $row->created_at->toIso8601String()]));
     }
@@ -217,7 +218,8 @@ class ProvisionController extends Controller
         $data = $request->validate(['name' => ['required', 'string', 'regex:/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/D'],
             'displayName' => ['nullable', 'string', 'max:80', 'not_regex:/[\p{C}\p{Zl}\p{Zp}]/u'],
             'profile' => 'sometimes|required|in:general,database,database-test',
-            'environment' => 'nullable|required_if:profile,database|in:test,acceptatie,productie',
+            'environment' => 'nullable|required_if:profile,database|in:test,acceptatie,productie,all',
+            'databaseEngine' => 'exclude_unless:profile,database|sometimes|required|in:postgresql,mariadb',
             'vmid' => 'required|integer|min:100|max:999999999', 'template' => 'required|integer|min:100',
             'node' => ['required', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/D'],
             'storage' => ['required', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/D'],
@@ -246,6 +248,7 @@ class ProvisionController extends Controller
             $data['environment'] = 'test';
         }
         if (($data['profile'] ?? '') === 'database') {
+            $data['databaseEngine'] ??= 'postgresql';
             $minimum = self::DATABASE_RESOURCES['minimum'];
             $errors = [];
             if ($data['cores'] < $minimum['cores']) {

@@ -118,7 +118,7 @@ class ProvisionVm implements ShouldQueue
             $guestScript = isset($plan['vmRoot']) ? $bootstrap->script($plan['sshUsers'], $plan['vmRoot']) : $bootstrap->script($plan['sshUsers']);
             $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s'], 'input-data' => $guestScript]);
             $api->waitExec($base, (int) $process['pid']);
-            $databaseHost = in_array($plan['profile'] ?? null, ['database', 'database-test'], true);
+            $databaseEngine = $row->databaseEngine();
             $interfaces = $api->request('GET', $base.'/agent/network-get-interfaces');
             preg_match('/(?:virtio=|macaddr=)([a-f0-9:]{17})/i', $config['net0'] ?? '', $mac);
             abort_unless(isset($mac[1]), 502, 'MAC-adres ontbreekt.');
@@ -130,18 +130,29 @@ class ProvisionVm implements ShouldQueue
             if (! empty($plan['ipv4'])) {
                 abort_unless(explode('/', $plan['ipv4'])[0] === $host, 409, 'Gast-IP wijkt af van aanvraag.');
             }
-            if ($databaseHost) {
+            if ($databaseEngine !== null) {
                 $row->update(['stage' => 'database_setup']);
-                $script = file_get_contents(resource_path('provisioning/database-host.sh'));
+                [$filename, $arguments] = match ($databaseEngine) {
+                    'postgresql' => ['database-host.sh', [$row->environment() ?? 'test', $host, Branding::pgAdminOrigin()]],
+                    'mariadb' => ['mariadb-host.sh', [$host]],
+                };
+                $script = file_get_contents(resource_path('provisioning/'.$filename));
                 abort_unless(is_string($script) && $script !== '', 503, 'Database-installatiescript ontbreekt.');
-                $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s', '--', $row->environment() ?? 'test', $host, Branding::pgAdminOrigin()], 'input-data' => $script]);
+                $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s', '--', ...$arguments], 'input-data' => $script]);
                 $api->waitExec($base, (int) $process['pid']);
+                if ($databaseEngine === 'mariadb') {
+                    $row->update(['stage' => 'adminer_setup']);
+                    $script = file_get_contents(resource_path('provisioning/adminer-host.sh'));
+                    abort_unless(is_string($script) && $script !== '', 503, 'Adminer-installatiescript ontbreekt.');
+                    $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '300', '/bin/bash', '-s', '--', $host, Branding::pgAdminOrigin()], 'input-data' => $script]);
+                    $api->waitExec($base, (int) $process['pid']);
+                }
             }
             $row->update(['stage' => 'registering']);
             $hostKey = $api->request('GET', $base.'/agent/file-read', ['file' => '/etc/ssh/ssh_host_ed25519_key.pub', 'count' => 4096]);
             $bootstrap->trustHost($host, $hostKey['content']);
             $server = new ManagedServer(['name' => $plan['displayName'] ?? $plan['name'], 'host' => $host, 'port' => 22, 'ssh_user' => 'olympra-apps',
-                ...($databaseHost ? ['database_host' => true] : []),
+                ...($databaseEngine !== null ? ['database_host' => true] : []),
                 'ansible_ready' => true, 'software_profile' => $plan['softwareProfile'] ?? null, 'ssh_access' => $plan['sshAccounts'] ?? [], 'ssh_sync_state' => 'applied', 'groups' => $plan['groups'], 'subjects' => $plan['subjects']]);
             $server->ssh_access = app(AutomaticSshAccess::class)->grants($server);
             $row->update(['stage' => 'ansible']);

@@ -306,7 +306,7 @@ class VmRetirement
             $socket->authenticate($token);
             $socket->awaitMonitorList();
             if ($monitor = $socket->monitors[$id] ?? null) {
-                abort_unless(str_ends_with($monitor['name'] ?? '', ' [olympra:'.$server->id.']')
+                abort_unless(app(KumaMonitoring::class)->ownsMonitor($server, $monitor)
                     && ($monitor['type'] ?? '') === 'port' && ($monitor['hostname'] ?? '') === $server->host && (int) ($monitor['port'] ?? 0) === 22,
                     409, 'De Kuma-monitor komt niet overeen met de Olympra-registratie.');
                 $result = $socket->call('deleteMonitor', [(int) $id]);

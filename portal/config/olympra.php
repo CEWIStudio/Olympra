@@ -13,4 +13,5 @@ return ['portal_image' => env('OLYMPRA_PORTAL_IMAGE', ''), 'network_profile' => 
     'ansible_runs_directory' => env('OLYMPRA_ANSIBLE_RUNS_DIRECTORY', '/run/olympra-ansible'),
     'proxmox_ca_directory' => env('OLYMPRA_PROXMOX_CA_DIRECTORY', '/var/lib/olympra/proxmox-ca'), 'branding_directory' => env('OLYMPRA_BRANDING_DIRECTORY', '/var/lib/olympra/branding'),
     'pending_ssh_directory' => env('OLYMPRA_PENDING_SSH_DIRECTORY', '/run/olympra-keys'),
+    'hub_ssh_ipv4' => env('OLYMPRA_HUB_SSH_IPV4'),
     'ssh_directory' => env('OLYMPRA_SSH_DIRECTORY', '/var/lib/olympra/.ssh')];

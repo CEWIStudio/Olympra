@@ -1,9 +1,16 @@
+param(
+    [ValidatePattern('^[a-zA-Z0-9-]+$')]
+    [string] $Label
+)
+
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 $outputDirectory = Join-Path $taskRoot 'Updates'
 $compose = [IO.File]::ReadAllText((Join-Path $taskRoot 'portal/compose.yaml'))
 if ($compose -notmatch '(?m)^\s*image: &portal-image olympra-portal:(\d+\.\d+\.\d+)\s*$') { throw 'Geen geldige portalversie in portal/compose.yaml.' }
-$packageName = "Olympra-testinstallatie-$($Matches[1]).zip"
+$packageName = "Olympra-testinstallatie-$($Matches[1])"
+if ($Label) { $packageName += "-$Label" }
+$packageName += '.zip'
 $outputPath = Join-Path $outputDirectory $packageName
 Add-Type -AssemblyName System.IO.Compression
 

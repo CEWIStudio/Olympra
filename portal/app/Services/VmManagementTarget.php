@@ -39,7 +39,7 @@ class VmManagementTarget
             return count($known) >= 3 && $known[0] === $server->host && $known[1] === $parts[0] && $known[2] === $parts[1];
         }), 409, 'De VM-hostsleutel komt niet overeen met de geregistreerde VM.');
 
-        return [$api, $base];
+        return [$api, $base, $parts[0].' '.$parts[1]];
     }
 
     public function prepare(ManagedServer $server): void

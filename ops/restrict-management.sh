@@ -58,10 +58,11 @@ systemctl enable --now olympra-management-firewall
 /usr/local/libexec/olympra-management-firewall
 if [[ ! -f /etc/olympra/foreman-restricted ]]; then
   foreman-installer --full-help > /root/olympra-secrets/network-installer-help.txt
-  for option in --foreman-server-port --foreman-server-ssl-port --foreman-foreman-url; do
+  for option in --foreman-server-port --foreman-server-ssl-port --foreman-foreman-url --foreman-proxy-foreman-base-url; do
     grep -Fq -- "$option" /root/olympra-secrets/network-installer-help.txt || { echo "Niet ondersteund: $option" >&2; exit 1; }
   done
   foreman-installer --foreman-server-port=9080 --foreman-server-ssl-port=9443 \
-    --foreman-foreman-url="https://$fqdn:9443" >> /root/olympra-secrets/network-installer.log 2>&1
+    --foreman-foreman-url="https://$fqdn:9443" \
+    --foreman-proxy-foreman-base-url="https://$fqdn:9443" >> /root/olympra-secrets/network-installer.log 2>&1
   printf 'restricted\n' > /etc/olympra/foreman-restricted
 fi

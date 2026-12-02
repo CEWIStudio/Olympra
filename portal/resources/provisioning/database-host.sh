@@ -26,6 +26,7 @@ if [[ ! -s "$state/servers.json" ]]; then
     test) environment=Test ;;
     acceptatie) environment=Acceptatie ;;
     productie) environment=Productie ;;
+    all) environment='Alle omgevingen' ;;
     *) exit 1 ;;
   esac
   printf '{"Servers":{"1":{"Name":"PostgreSQL · %s","Group":"%s","Host":"olympra-postgres","Port":5432,"MaintenanceDB":"postgres","Username":"postgres","SSLMode":"prefer"}}}\n' \
@@ -80,7 +81,7 @@ start_service olympra-postgres \
   postgres:19.0-trixie
 
 pgadmin_ip=127.0.0.1
-if [[ $1 == test && $2 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]; then
+if [[ ( $1 == test || $1 == all ) && $2 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]; then
   pgadmin_ip=$2
 fi
 pgadmin_image=dpage/pgadmin4:9.19.0

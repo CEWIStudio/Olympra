@@ -39,7 +39,7 @@ CA=/etc/puppetlabs/puppet/ssl/certs/ca.pem
 [[ -r $CERT && -r $KEY && -r $CA ]] || { echo 'Foreman TLS-bestanden ontbreken; herstel Foreman voordat Olympra wordt gebouwd.' >&2; exit 1; }
 install -d -m 755 /opt/olympra /opt/olympra/portal /usr/local/libexec /etc/apt/keyrings
 install -d -m 700 /root/olympra-secrets
-apt-get -o DPkg::Lock::Timeout=300 install -y openssh-server python3 uidmap dbus-user-session slirp4netns fuse-overlayfs
+apt-get -o DPkg::Lock::Timeout=300 install -y openssh-server python3 ansible-core uidmap dbus-user-session slirp4netns fuse-overlayfs
 systemctl enable --now ssh
 curl --fail --silent --show-error --location --proto '=https' "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/olympra-docker.asc
 chmod 644 /etc/apt/keyrings/olympra-docker.asc
@@ -234,7 +234,9 @@ else
   printf '\nDB_QUEUE_RETRY_AFTER=5700\n' >> .env
 fi
 # Keep the host/IP, but explicitly switch the public port when restricted is selected.
-python3 - "$network_profile" /opt/olympra/.env <<'PYNETWORK'
+hub_ssh_ipv4=$(getent ahostsv4 "$FQDN" | awk '{print $1}' | sort -u | grep -Fxf <(ip -4 -o addr show scope global | awk '{split($4,a,"/"); print a[1]}'))
+hub_ssh_ipv4=${hub_ssh_ipv4%%$'\n'*}
+python3 - "$network_profile" /opt/olympra/.env "$hub_ssh_ipv4" <<'PYNETWORK'
 from pathlib import Path
 import sys
 from urllib.parse import urlsplit, urlunsplit
@@ -247,8 +249,9 @@ if sys.argv[1] == 'restricted':
                 raise SystemExit('Ongeldige APP_URL')
             host='['+value.hostname+']' if ':' in value.hostname else value.hostname
             lines[index]='APP_URL='+urlunsplit(('https',host,'','',''))
-lines=[line for line in lines if not line.startswith('OLYMPRA_NETWORK_PROFILE=')]
+lines=[line for line in lines if not line.startswith(('OLYMPRA_NETWORK_PROFILE=', 'OLYMPRA_HUB_SSH_IPV4='))]
 lines.append('OLYMPRA_NETWORK_PROFILE='+sys.argv[1])
+lines.append('OLYMPRA_HUB_SSH_IPV4='+sys.argv[3])
 file.write_text('\n'.join(lines)+'\n')
 PYNETWORK
 # Preserve an explicitly configured IP URL on upgrades as well as FQDN URLs.
@@ -314,6 +317,38 @@ WantedBy=timers.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now olympra-ssh-keys-prune.timer
+
+# Run the existing personal account policy locally without giving the app container host SSH or sudo.
+install -d -o root -g root -m 0700 /opt/olympra/hub-access /opt/olympra/hub-access/tasks
+install -o root -g root -m 0600 "$SOURCE/ansible/managed-access.yml" /opt/olympra/hub-access/
+install -o root -g root -m 0600 "$SOURCE/ansible/tasks/personal-user.yml" "$SOURCE/ansible/tasks/revoke-user.yml" /opt/olympra/hub-access/tasks/
+printf '[managed]\nlocalhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n' >/opt/olympra/hub-access/inventory
+cat >/etc/systemd/system/olympra-hub-access.service <<'UNIT'
+[Unit]
+Description=Apply Olympra personal SSH access to the hub
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/olympra
+RuntimeDirectory=olympra-hub-access
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -ec '/usr/bin/docker compose exec -T app php artisan olympra:hub-ssh-policy --no-ansi > /run/olympra-hub-access/policy.json'
+ExecStart=/usr/bin/ansible-playbook -i /opt/olympra/hub-access/inventory -e @/run/olympra-hub-access/policy.json /opt/olympra/hub-access/managed-access.yml
+UNIT
+cat >/etc/systemd/system/olympra-hub-access.timer <<'UNIT'
+[Unit]
+Description=Reconcile Olympra hub SSH access
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now olympra-hub-access.timer
 
 mkdir -p "$stage/apache"
 for entry in "${ingress_configs[@]}"; do
