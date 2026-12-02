@@ -149,7 +149,11 @@ async function renderRoute() {
     if (route.startsWith('proxmox/')) { await proxmoxGuestPage(route.slice(8)); return; }
     if (route.startsWith('users/')) { await userPage(route.slice(6)); return; }
     if (route.startsWith('stack/')) { await stackPage(route.slice(6)); return; }
-    if (route.startsWith('server/')) { await serverPage(decodeURIComponent(route.slice(7))); return; }
+    if (route.startsWith('server/')) {
+      const [id, tab] = route.slice(7).split('/');
+      await serverPage(decodeURIComponent(id), tab === 'coolify' ? tab : null);
+      return;
+    }
     if (route.startsWith('account/')) { await accountPage(route.slice(8)); return; }
     const info = pageInfo[route];
     if (!info || (info[3] && me.actor.role !== 'admin')) { await dashboard(); return; }
@@ -370,7 +374,8 @@ function serverForm(existing) {
 async function serverPage(id, tab = null) {
   if (id !== selectedServer) currentServerTab = tab || 'overview'; else if (tab) currentServerTab = tab;
   selectedServer = id;
-  if (location.hash !== '#server/'+encodeURIComponent(id)) history.pushState(null, '', '#server/'+encodeURIComponent(id));
+  const serverHash = '#server/'+encodeURIComponent(id);
+  if (location.hash !== serverHash && location.hash !== serverHash+'/coolify') history.pushState(null, '', serverHash);
   clear('Server laden…', 'De inventaris en applicaties worden opgehaald.', 'servers');
   const data = await api(`/servers/${id}`);
   const inventoryTime=data.snapshot?.observedAt?new Date(data.snapshot.observedAt).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'nog niet opgehaald';
@@ -2691,7 +2696,27 @@ async function stacksPage(page = 'stacks') {
   }
   const options = await api('/stack-options');
   if (!options.servers.length) {
-    root.append(node('p', 'Een beheerder kan je toegang geven tot een deployment-VM. Daarna kun je hier een eigen stack aanmaken.', 'muted'));
+    const setup = options.deploymentSetup;
+    if (!setup) {
+      root.append(emptyState('Geen deployment-VM beschikbaar', 'Vraag een beheerder om toegang tot een deployment-VM waarop gebruikers eigen stacks mogen uitrollen.'));
+    } else if (!setup.coolifyEnabled) {
+      const state = emptyState('Coolify is uitgeschakeld', 'Schakel Coolify in om een deployment-VM te kunnen koppelen.');
+      state.append(routeLink('settings/coolify', 'Coolify-instellingen', 'button primary'));
+      root.append(state);
+    } else if (!setup.servers.length) {
+      const state = emptyState('Geen geschikte deployment-VM', 'Richt eerst een beheerde VM in met Ansible. Daarna kun je de VM aan Coolify koppelen.');
+      state.append(routeLink('servers', 'VM’s bekijken', 'button primary'));
+      root.append(state);
+    } else {
+      const setupPanel = panel('Deployment-VM instellen');
+      const states = {unlinked: 'Niet gekoppeld', queued: 'In wachtrij', running: 'Wordt ingericht', failed: 'Mislukt', unlinking: 'Ontkoppeling loopt', ready: 'Gereed'};
+      setupPanel.append(node('p', 'Koppel een deployment-VM aan Coolify. Geef gebruikers daarna toegang tot die VM en schakel daar ‘eigen stacks uitrollen’ in.', 'muted'));
+      setupPanel.append(table(['VM', 'Coolify', ''], setup.servers.map(server => [
+        server.name, states[server.state] || 'Onbekend',
+        routeLink('server/'+encodeURIComponent(server.id)+'/coolify', 'Coolify openen', 'button'),
+      ])));
+      root.append(setupPanel);
+    }
     return;
   }
   if (page === 'stacks/new') {

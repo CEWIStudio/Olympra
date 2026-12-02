@@ -63,6 +63,26 @@ class CoolifyIntegrationTest extends TestCase
             'provider_data' => ['stage' => 'new', 'origin' => app(CoolifyClient::class)->origin(), 'branch' => 'main', 'buildPack' => 'dockerfile', 'path' => '/Dockerfile', 'access' => []]]);
     }
 
+    public function test_only_super_users_see_eligible_vms_that_need_coolify_setup(): void
+    {
+        $admin = $this->actor('admin');
+        $server = $this->server();
+        $server->update(['coolify' => null]);
+        VmProvision::create(['server_id' => $server->id, 'user_id' => $admin->id, 'vmid' => 103,
+            'cluster_key' => str_repeat('c', 64), 'state' => 'succeeded', 'stage' => 'ready',
+            'plan' => ['name' => 'test-host', 'node' => 'pve']]);
+        $unmanaged = $this->server();
+        $unmanaged->update(['coolify' => null]);
+
+        $this->actingAs($admin)->getJson('/api/stack-options')->assertOk()
+            ->assertJsonCount(0, 'servers')
+            ->assertJsonCount(1, 'deploymentSetup.servers')
+            ->assertJsonPath('deploymentSetup.servers.0.id', $server->id)
+            ->assertJsonPath('deploymentSetup.servers.0.state', 'unlinked');
+        $this->actingAs($this->actor())->getJson('/api/stack-options')->assertOk()
+            ->assertJsonPath('deploymentSetup', null);
+    }
+
     public function test_self_service_requires_admin_opt_in_and_vm_access(): void
     {
         $server = $this->server();
