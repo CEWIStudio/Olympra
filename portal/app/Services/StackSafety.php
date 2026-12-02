@@ -5,20 +5,21 @@ namespace App\Services;
 use App\Models\Application;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Exception\ParseException;
-use Symfony\Component\Yaml\Yaml;
+use Symfony\Component\Yaml\Parser;
 
 class StackSafety
 {
-    public function summarize(string $content, string $buildPack): array
+    public function summarize(string $content, string $buildPack, array $selectedProfiles = []): array
     {
         abort_if(strlen($content) > 131072 || str_contains($content, "\0"), 422, 'Het buildbestand ontbreekt of is te groot.');
         if ($buildPack === 'dockerfile') {
+            abort_if($selectedProfiles, 422, 'Compose-profielen zijn alleen beschikbaar bij Docker Compose.');
             preg_match_all('/^\h*FROM\h+(?:--platform=\S+\h+)?([A-Za-z0-9_.\/:@-]+)(?=\s|$)/mi', $content, $images);
 
             return ['buildPack' => $buildPack, 'baseImages' => array_slice(array_values(array_unique($images[1])), 0, 30)];
         }
         try {
-            $compose = Yaml::parse($content, Yaml::PARSE_EXCEPTION_ON_ALIAS);
+            $compose = (new Parser(maxNestingLevel: 32, maxAliasesForCollections: 32))->parse($content);
         } catch (ParseException) {
             abort(422, 'Het Compose-bestand bevat ongeldige YAML.');
         }
@@ -26,6 +27,8 @@ class StackSafety
         abort_if(count($compose['services']) > 50, 422, 'Dit Compose-bestand bevat te veel services voor de voorvertoning.');
         $services = [];
         $ports = [];
+        $profiles = [];
+        $agentosOrigin = false;
         foreach ($compose['services'] as $name => $service) {
             abort_unless(preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/D', (string) $name) && is_array($service), 422, 'Een Compose-service is ongeldig.');
             $image = $service['image'] ?? null;
@@ -33,7 +36,17 @@ class StackSafety
             if (is_string($image) && preg_match('~^(?:(?:docker\.io/)?library/)?(postgres|mysql|mariadb)(?:[:@]|$)~i', $image, $match)) {
                 $databaseEngine = strtolower($match[1]) === 'postgres' ? 'pgsql' : 'mysql';
             }
-            if (empty($service['profiles'])) {
+            $serviceProfiles = $service['profiles'] ?? [];
+            abort_unless(is_array($serviceProfiles) && array_is_list($serviceProfiles), 422, 'Ongeldige Compose-profielen.');
+            foreach ($serviceProfiles as $profile) {
+                abort_unless(is_string($profile) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/D', $profile), 422, 'Ongeldige Compose-profielnaam.');
+                $profiles[$profile][] = (string) $name;
+            }
+            $active = ! $serviceProfiles || (bool) array_intersect($serviceProfiles, $selectedProfiles);
+            $environment = $service['environment'] ?? [];
+            $origin = is_array($environment) ? ($environment['AGENTOS_ORIGIN'] ?? null) : null;
+            $agentosOrigin = $agentosOrigin || ($active && is_string($origin) && preg_match('/^\$\{AGENTOS_ORIGIN(?::[-?][^}]*)?\}$/D', $origin));
+            if ($active) {
                 foreach (is_array($service['ports'] ?? null) ? $service['ports'] : [] as $mapping) {
                     $target = is_array($mapping) && ($mapping['protocol'] ?? 'tcp') === 'tcp' ? ($mapping['target'] ?? null) : null;
                     if ((is_string($mapping) || is_int($mapping)) && preg_match('~^(?:[^\s]+:)?([0-9]{1,5})(?:/tcp)?$~D', (string) $mapping, $match)) {
@@ -48,8 +61,9 @@ class StackSafety
                 'image' => is_string($image) && preg_match('~^[A-Za-z0-9_.:/@-]{1,255}$~D', $image) ? $image : null,
                 'build' => isset($service['build']), 'portMappings' => is_array($service['ports'] ?? null) ? count($service['ports']) : 0,
                 'mounts' => is_array($service['volumes'] ?? null) ? count($service['volumes']) : 0,
-                'envFile' => isset($service['env_file']), 'optional' => ! empty($service['profiles']), 'databaseEngine' => $databaseEngine];
+                'envFile' => isset($service['env_file']), 'optional' => (bool) $serviceProfiles, 'active' => $active, 'databaseEngine' => $databaseEngine];
         }
+        abort_if(array_diff($selectedProfiles, array_keys($profiles)), 422, 'Een gekozen Compose-profiel bestaat niet in dit bestand.');
 
         $databases = [];
         foreach ($services as $database) {
@@ -91,19 +105,26 @@ class StackSafety
         }
 
         return ['buildPack' => $buildPack, 'services' => $services, 'databases' => $databases,
+            'composeProfiles' => array_map(fn ($name, $members) => ['name' => (string) $name, 'services' => $members], array_keys($profiles), array_values($profiles)),
+            'agentosOrigin' => $agentosOrigin,
+            'agentosDashboard' => $agentosOrigin && ($compose['services']['app']['build']['context'] ?? null) === '.'
+                && ($compose['services']['app']['build']['dockerfile'] ?? null) === 'App/Dockerfile'
+                && ($compose['services']['app']['ports'] ?? null) === ['127.0.0.1:8788:8788']
+                && empty($compose['services']['app']['profiles']) && empty($compose['services']['app']['depends_on']),
             'composeName' => is_string($compose['name'] ?? null) ? $compose['name'] : null,
             'containerPorts' => array_keys($ports),
             'includesOtherFiles' => isset($compose['include']) || array_any($compose['services'], fn ($service) => isset($service['extends']))];
     }
 
-    public function verify(Application $app, string $sha): array
+    public function verify(Application $app, string $sha, GitLab|GitHubRepository|null $repository = null, ?string $content = null): array
     {
         $config = $app->provider_data;
-        $gitlab = GitLab::forApplication($app);
+        $repository ??= GitLab::forApplication($app);
         $path = ltrim($config['path'], '/');
-        $content = $gitlab->file($app->project, $path, $sha);
+        $content ??= $repository->file($app->project, $path, $sha);
         abort_unless(is_string($content) && strlen($content) <= 131072 && ! str_contains($content, "\0"), 422, 'Het buildbestand ontbreekt of is te groot.');
         if ($config['buildPack'] === 'dockercompose') {
+            $summary = $this->summarize($content, $config['buildPack'], $config['composeProfiles'] ?? []);
             $policy = [];
             if (! empty($config['resources'])) {
                 $policy = ['budget' => app(StackResources::class)->validate($config['resources']), 'environment' => app(StackResources::class)->environment($app)];
@@ -115,12 +136,12 @@ class StackSafety
             $directory = dirname($path);
             foreach ($result['dockerfiles'] as $dockerfilePath) {
                 $repositoryPath = $directory === '.' ? $dockerfilePath : $directory.'/'.$dockerfilePath;
-                $dockerfile = $gitlab->file($app->project, $repositoryPath, $sha);
+                $dockerfile = $repository->file($app->project, $repositoryPath, $sha);
                 abort_unless(is_string($dockerfile) && strlen($dockerfile) <= 131072 && ! str_contains($dockerfile, "\0"), 422, 'Dockerfile ontbreekt of is te groot.');
                 $this->assertDockerfileFrontend($dockerfile);
             }
 
-            return $result;
+            return [...$result, 'agentosOrigin' => $summary['agentosOrigin']];
         }
         abort_unless($config['buildPack'] === 'dockerfile', 422);
         app(StackResources::class)->native($app);

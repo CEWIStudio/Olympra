@@ -2756,15 +2756,49 @@ async function stacksPage(page = 'stacks') {
   const recipe=selectInput(grid,'Stackcatalogus',[['','Eigen configuratie'],...catalog.profiles.map(item=>[item.id,item.name])],'');
   const databaseMode=selectInput(grid,'Database',[['none','Geen database'],['stack','Database binnen de stack'],['central','Account op centrale database']],'none');
   const path=field(grid,'Bestand in repository','/Dockerfile');const container=field(grid,'Containerpoort',8080,'number');
-  const domain=field(grid,'Domein (optioneel)','');const exposure=selectInput(grid,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(form,'Externe publicatie bevestigen','','checkbox');
+  const domain=field(grid,'Stack-URL (optioneel)','');const exposure=selectInput(grid,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(form,'Externe publicatie bevestigen','','checkbox');
+  const profileFields = node('fieldset');
+  profileFields.hidden = true;
+  const dashboard = field(grid, 'Alleen AgentOS-dashboard op Test met een nieuw datavolume', '', 'checkbox');
+  dashboard.closest('.field').hidden = true;
+  let canDeployDashboard = false;
+  const updateDashboard = () => {
+    const target = options.servers.find(item => item.id === server.value);
+    const allowed = canDeployDashboard && target?.environment === 'test' && me.actor.role === 'admin';
+    dashboard.closest('.field').hidden = !allowed;
+    if (!allowed) dashboard.checked = false;
+    container.disabled = dashboard.checked;
+    profileFields.hidden = dashboard.checked || !profileFields.querySelector('input');
+  };
+  server.addEventListener('change', updateDashboard);
+  dashboard.addEventListener('change', updateDashboard);
+  const updateComposeProfiles = (profiles, selected) => {
+    profileFields.replaceChildren(node('legend', 'Compose-profielen'));
+    for (const profile of profiles) {
+      const input = field(profileFields, profile.name+' · '+profile.services.join(', '), '', 'checkbox');
+      input.value = profile.name;
+      input.checked = selected.includes(profile.name);
+    }
+    updateDashboard();
+  };
+  const routingHint = node('p', undefined, 'muted');
+  routingHint.id = domain.id+'-help';
+  domain.setAttribute('aria-describedby', routingHint.id);
+  const routingSettingsLink = routeLink('settings/routing', 'Domeinroutering openen', 'text-link');
+  routingSettingsLink.target = '_blank';
+  routingSettingsLink.rel = 'noopener';
   const updateRouting = () => {
     const selected = options.servers.find(item => item.id === server.value);
     const routing = options.routingByEnvironment?.[selected?.environment] || options.routing;
     domain.placeholder = 'app.'+(routing?.baseDomain || 'apps.jouwdomein.nl');
-    domain.disabled = !routing?.enabled;
-    exposure.options[1].disabled = domain.disabled || !routing?.allowExternal;
+    const routingEnabled = Boolean(routing?.enabled);
+    exposure.options[1].disabled = !routingEnabled || !routing?.allowExternal;
     if (exposure.options[1].disabled) { exposure.value = 'internal'; publish.checked = false; }
-    if (domain.disabled) domain.value = '';
+    else if (routing.externalOnly) { exposure.value = 'external'; }
+    routingHint.textContent = !routingEnabled
+      ? 'Je kunt de URL alvast invullen. Stel domeinroutering in voor '+(vmEnvironmentLabels[selected?.environment] || 'deze omgeving')+' voordat je de stack aanmaakt.'
+      : 'Vul een hostnaam of HTTPS-URL in onder '+routing.baseDomain+'. Olympra geeft het resulterende adres door als OLYMPRA_APP_URL.';
+    routingSettingsLink.hidden = routingEnabled || me.actor.role !== 'admin';
   };
   server.addEventListener('change', updateRouting);
   updateRouting();
@@ -2799,16 +2833,22 @@ async function stacksPage(page = 'stacks') {
     const url = repositoryUrl.value.trim();
     const source = url ? {repositoryUrl:url, ...(!repositoryToken.closest('.field').hidden ? {repositoryToken:repositoryToken.value} : {})}
       : (project.value ? {project:Number(project.value)} : {});
-    return {...source,serverId:server.value,ownerId:Number(owner.value),name:name.value,branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,domain:domain.value.trim()||null,exposure:exposure.value,publish:publish.checked,catalog:recipe.value || null,databaseMode:databaseMode.value,resources:budget(),containerPort:Number(container.value)};
+    const enteredDomain = domain.value.trim();
+    const hostname = enteredDomain.match(/^https:\/\/([a-z0-9.-]+)\/?$/i)?.[1] ?? enteredDomain;
+    const composeProfiles = dashboard.checked ? [] : [...profileFields.querySelectorAll('input:checked')].map(input => input.value);
+    return {...source,serverId:server.value,ownerId:Number(owner.value),name:name.value,branch:branch.value,buildPack:buildPack.value,path:path.value,profile:profile.value || null,domain:hostname||null,exposure:exposure.value,publish:publish.checked,catalog:recipe.value || null,databaseMode:databaseMode.value,resources:budget(),containerPort:Number(container.value),composeProfiles,agentosDashboard:dashboard.checked};
   };
   let previewRevision = 0;
   let previewCommit;
+  let previewValidationError;
+  let previewSource;
   let currentStep = 0;
   let editedContainerPort = false;
   container.addEventListener('input', () => { editedContainerPort = true; });
   const resetPreview = () => {
     previewRevision++;
     previewCommit = undefined;
+    previewValidationError = undefined;
     previewBody.replaceChildren(node('p', currentStep === 0
       ? 'Kies een repository en branch om de buildbestanden op te halen.'
       : 'Lees het gekozen bestand uit om de voorvertoning te actualiseren.', 'muted'));
@@ -2817,16 +2857,36 @@ async function stacksPage(page = 'stacks') {
   form.addEventListener('change', resetPreview);
   resetPreview();
   const readPreview = async () => {
+    if (!path.value.trim()) {
+      previewBody.replaceChildren(node('p', 'Kies een gevonden buildbestand of voer het pad in de repository in.', 'monitoring-warning'));
+      path.focus();
+      return false;
+    }
     const revision = previewRevision;
+    const payload = repositoryPayload();
+    const source = JSON.stringify([payload.repositoryUrl, payload.project, payload.ownerId, payload.branch, payload.profile, payload.buildPack, payload.path]);
+    if (source !== previewSource) {
+      payload.composeProfiles = [];
+      payload.agentosDashboard = false;
+      dashboard.checked = false;
+    }
     previewCommit = undefined;
     previewBody.replaceChildren(node('p', 'Bestand ophalen…', 'muted'));
     try {
-      const plan = await api('/stacks/repository-preview', 'POST', repositoryPayload());
+      const plan = await api('/stacks/repository-preview', 'POST', payload);
       if (revision !== previewRevision || !preview.isConnected) return false;
       previewCommit = plan.commit;
+      previewValidationError = plan.validationError;
+      previewSource = source;
+      canDeployDashboard = Boolean(plan.agentosDashboard);
+      updateComposeProfiles(plan.composeProfiles || [], payload.composeProfiles);
       previewBody.replaceChildren(node('p', plan.path+' · '+plan.commit.slice(0, 12), 'muted'));
       if (plan.validationError) {
         previewBody.append(node('p', plan.validationError, 'warning'));
+      }
+      if (payload.agentosDashboard) {
+        container.value = String(plan.containerPort);
+        previewBody.append(node('p', 'Testuitrol van het dashboard met een nieuw datavolume op /data. De overige Compose-services starten niet.', 'muted'));
       }
       const repoName = repositoryUrl.value.trim().replace(/\/+$/, '').split('/').pop().replace(/\.git$/i, '');
       if (!name.value.trim()) {
@@ -2836,7 +2896,7 @@ async function stacksPage(page = 'stacks') {
           .find(Boolean);
         if (suggestedName) name.value = suggestedName;
       }
-      if (plan.buildPack === 'dockercompose') {
+      if (plan.buildPack === 'dockercompose' && !payload.agentosDashboard) {
         const ports = plan.containerPorts || [];
         if (ports.length === 1 && !editedContainerPort && !recipe.value && !profile.value) {
           container.value = String(ports[0]);
@@ -2844,7 +2904,7 @@ async function stacksPage(page = 'stacks') {
         previewBody.append(table(['Service','Image of build','Configuratie'], plan.services.map(service => [
           service.name, [service.image, service.build ? 'Build uit repository' : null].filter(Boolean).join(' · ') || 'Wordt ingevuld bij uitrol',
           [service.portMappings ? service.portMappings+' poortkoppeling(en)' : null, service.mounts ? service.mounts+' mount(s)' : null,
-            service.envFile ? 'Omgevingsbestand nodig' : null, service.optional ? 'Optioneel profiel' : null,
+            service.envFile ? 'Omgevingsbestand nodig' : null, service.optional ? (service.active ? 'Profiel ingeschakeld' : 'Optioneel profiel uitgeschakeld') : null,
             service.databaseEngine === 'pgsql' ? 'PostgreSQL' : service.databaseEngine === 'mysql' ? 'MySQL / MariaDB' : null].filter(Boolean).join(' · ') || '—',
         ])));
         if (plan.includesOtherFiles) previewBody.append(node('p', 'Dit bestand verwijst naar andere Compose-bestanden. Alleen de gekozen bron staat in dit overzicht.', 'muted'));
@@ -2860,7 +2920,7 @@ async function stacksPage(page = 'stacks') {
           }
         }
         if (ports.length > 1) previewBody.append(node('p', 'Kies de containerpoort van je webapp. Compose bevat '+ports.join(', ')+'.', 'muted'));
-      } else {
+      } else if (plan.baseImages) {
         previewBody.append(node('p', 'Basisimages '+(plan.baseImages.join(', ') || 'worden bepaald bij de build'), 'muted'));
       }
       const database = ({none:'Compose bepaalt welke databases draaien', stack:'Database binnen de stack', central:'Centrale database'})[plan.databaseMode];
@@ -2877,6 +2937,10 @@ async function stacksPage(page = 'stacks') {
   };
   const createStack = async () => {
     if (!previewCommit && !await readPreview()) return;
+    if (previewValidationError) {
+      notice('Los de Compose-afwijzing in de voorvertoning op voordat je de stack aanmaakt.');
+      return;
+    }
     const result=await api('/stacks','POST',{...repositoryPayload(), ...(previewCommit ? {previewCommit} : {})});
     repositoryToken.value = '';
     await navigate('stack/'+result.id);
@@ -2889,28 +2953,41 @@ async function stacksPage(page = 'stacks') {
       path.value = option.value;
     }
   });
+  let discoveredSource;
   const findFiles = async () => {
     const revision = previewRevision;
+    const payload = repositoryPayload();
+    const source = JSON.stringify([payload.repositoryUrl, payload.project, payload.ownerId, payload.branch, payload.profile]);
     previewBody.replaceChildren(node('p', 'Repositorybestanden ophalen…', 'muted'));
     try {
-      const {files} = await api('/stacks/repository-files', 'POST', repositoryPayload());
+      const {files, recommendedPath} = await api('/stacks/repository-files', 'POST', {...payload, path: '/Dockerfile', domain: null, exposure: 'internal', publish: false, composeProfiles: [], agentosDashboard: false});
       if (!form.isConnected || revision !== previewRevision) return false;
       detected.replaceChildren(append(node('option', 'Pad handmatig invullen')));
       detected.options[0].value = '';
       for (const file of files) {
-        const option = node('option', file.path);
+        const option = node('option', file.path+(file.validationError ? ' · afgewezen' : ''));
         option.value = file.path;
         option.dataset.buildPack = file.buildPack;
         detected.append(option);
       }
-      if (files.length === 1 && !profile.value && !recipe.value) {
-        detected.value = files[0].path;
-        buildPack.value = files[0].buildPack;
-        path.value = files[0].path;
+      if (!profile.value && !recipe.value && (source !== discoveredSource || !path.value)) {
+        const selected = files.find(file => file.path === recommendedPath);
+        detected.value = selected?.path || '';
+        if (selected) buildPack.value = selected.buildPack;
+        path.value = selected?.path || '';
+      } else {
+        detected.value = files.some(file => file.path === path.value) ? path.value : '';
       }
+      discoveredSource = source;
       detected.disabled = Boolean(profile.value || recipe.value);
-      previewBody.replaceChildren(node('p', files.length ? 'Kies een gevonden bestand of geef zelf het pad op.'
+      previewBody.replaceChildren(node('p', files.length ? 'Olympra heeft de bestanden op geschiktheid voor deze deploymentomgeving gecontroleerd.'
         : 'Geen buildbestand in de hoofdmap gevonden. Vul zelf het pad in.', 'muted'));
+      if (files.length) {
+        if (!recommendedPath) previewBody.append(node('p', 'Kies een gevonden buildbestand in de keuzelijst om het uit te lezen.', 'muted'));
+        previewBody.append(table(['Buildbestand', 'Beoordeling'], files.map(file => [
+          file.path, file.validationError || (file.path === recommendedPath ? 'Voorgesteld' : 'Geschikt'),
+        ])));
+      }
       return true;
     } catch (error) {
       if (form.isConnected && revision === previewRevision) previewBody.replaceChildren(node('p', error.message, 'monitoring-warning'));
@@ -2920,16 +2997,23 @@ async function stacksPage(page = 'stacks') {
   const moveFields = (step, fields) => steps[step].querySelector('.grid').append(...fields.map(field => field.closest('.field')));
   moveFields(0, [repositoryUrl, repositoryToken, owner, profile, project, branch]);
   moveFields(1, [buildPack, path]);
-  moveFields(2, [name, server, recipe, databaseMode, container, domain, exposure, publish]);
+  moveFields(2, [name, server, recipe, databaseMode, container, domain, exposure, publish, dashboard]);
+  domain.closest('.field').append(routingHint, routingSettingsLink);
   steps[0].append(loadProjects);
-  steps[2].append(node('p', 'Voor een centrale database kies je een passend catalogusprofiel en een geteste centrale koppeling. Bij eigen Compose-configuratie bepaalt het bestand welke databases starten.', 'muted'),
+  steps[2].append(profileFields, node('p', 'Voor een centrale database kies je een passend catalogusprofiel en een geteste centrale koppeling. Bij eigen Compose-configuratie bepaalt het bestand welke databases starten.', 'muted'),
     resourceFields, instructions, download);
   steps[3].append(node('p', 'Controleer rechts welke services en uitrolinstellingen je hebt gekozen.', 'muted'));
   const navigation = node('div', undefined, 'form-actions');
   const back = button('Vorige', () => showStep(currentStep - 1));
   const next = button('Volgende', async () => {
     if (currentStep === 3) { await createStack(); return; }
-    if (currentStep === 0 ? await findFiles() : await readPreview()) showStep(currentStep + 1);
+    if (currentStep === 0) {
+      if (!await findFiles()) return;
+      showStep(1);
+      if (detected.value && !detected.disabled && await readPreview()) showStep(2);
+      return;
+    }
+    if (await readPreview()) showStep(currentStep + 1);
   }, 'primary');
   navigation.append(back, next);
   form.append(progress, ...steps, navigation);

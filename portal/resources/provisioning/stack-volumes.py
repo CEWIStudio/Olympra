@@ -52,9 +52,17 @@ def workspace(move):
     return directory
 
 
+def volume_suffix(name, app):
+    if name.startswith(app+'_') and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,80}', name[len(app)+1:]):
+        return name[len(app)+1:], '_'
+    if name.startswith(app+'-') and re.fullmatch(r'olympra-[a-f0-9]{32}-agentos', name[len(app)+1:]):
+        return name[len(app)+1:], '-'
+    return None
+
+
 def volume(name, app):
     identifier(app)
-    require(name.startswith(app+'_') and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,80}', name[len(app)+1:]), 'Foreign volume refused')
+    require(volume_suffix(name, app) is not None, 'Foreign volume refused')
     data = json.loads(docker('volume', 'inspect', name))[0]
     require(data.get('Name') == name and data.get('Driver') == 'local' and not data.get('Options'), 'Only plain local named volumes supported')
     mount = pathlib.Path(data['Mountpoint'])
@@ -171,7 +179,7 @@ def restore_release_image(move, target_app, revision, image_digest):
 
 def inspect(app):
     identifier(app)
-    names = [name for name in docker('volume', 'ls', '--format', '{{.Name}}').splitlines() if name.startswith(app+'_')]
+    names = [name for name in docker('volume', 'ls', '--format', '{{.Name}}').splitlines() if volume_suffix(name, app) is not None]
     require(len(names) <= 20, 'Too many volumes')
     running = 0
     for container in containers():
@@ -183,7 +191,8 @@ def inspect(app):
     for name in names:
         mount = volume(name, app)
         size = int(subprocess.check_output(['du', '-sb', str(mount)], timeout=60).decode().split()[0])
-        result.append({'name': name, 'suffix': name[len(app)+1:], 'bytes': size})
+        suffix, separator = volume_suffix(name, app)
+        result.append({'name': name, 'suffix': suffix, 'separator': separator, 'bytes': size})
     require(sum(item['bytes'] for item in result) <= LIMIT // 2, 'Cold-copy limit is 2 GiB of volume data')
     return {'volumes': result, 'bytes': sum(item['bytes'] for item in result), 'running': running, 'free': shutil.disk_usage(ROOT.parent).free}
 
@@ -259,7 +268,10 @@ def restore(move, app):
         for item in manifest['volumes']:
             suffix = item['suffix']
             require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,80}', suffix), 'Unsafe volume suffix')
-            name = app+'_'+suffix
+            separator = item.get('separator', '_')
+            require(separator in ('_', '-') and volume_suffix(app+separator+suffix, app) == (suffix, separator), 'Unsafe volume name')
+            require(suffix not in mapping, 'Duplicate volume suffix')
+            name = app+separator+suffix
             require(not docker('volume', 'ls', '--format', '{{.Name}}', '--filter', 'name=^'+name+'$'), 'Target volume exists; no automatic overwrite')
             mapping[suffix] = name
         seen = set()

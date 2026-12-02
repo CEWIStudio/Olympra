@@ -40,10 +40,12 @@ def validate(document, host_port, policy=None):
                 'Gebruik alleen eigen stacknetwerken zonder external, name of driver-opties.')
     port_used = False
     dockerfiles = set()
-    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period', 'networks', 'cap_drop', 'security_opt'}
+    allowed = {'image', 'build', 'restart', 'ports', 'expose', 'environment', 'volumes', 'depends_on', 'healthcheck', 'command', 'entrypoint', 'working_dir', 'user', 'mem_limit', 'memswap_limit', 'pids_limit', 'cpus', 'init', 'read_only', 'stop_grace_period', 'networks', 'cap_drop', 'security_opt', 'profiles'}
     for name, service in services.items():
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,50}', name), 'Ongeldige servicenaam.')
         require(isinstance(service, dict) and set(service) <= allowed, 'Onveilige of niet-ondersteunde service-opties. Gebruik geen hostmounts, sockets, privileged of container_name.')
+        profiles = service.get('profiles', [])
+        require(isinstance(profiles, list) and all(isinstance(profile, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{1,63}', profile) for profile in profiles), 'Ongeldige Compose-profielen.')
         attached = service.get('networks', [])
         require(isinstance(attached, list) and all(isinstance(network, str) and network in networks for network in attached),
                 'Verwijs alleen naar eigen stacknetwerken.')

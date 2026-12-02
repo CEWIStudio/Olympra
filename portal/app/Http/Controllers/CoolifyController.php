@@ -180,7 +180,7 @@ class CoolifyController extends Controller
         $routingByEnvironment = [];
         foreach (['test', 'acceptatie', 'productie'] as $environment) {
             $settings = $routing->settings($routing->edgeFor($environment));
-            $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal']));
+            $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal', 'externalOnly']));
         }
 
         $settings = $client->settings();
@@ -512,6 +512,18 @@ class CoolifyController extends Controller
         return $this->createRepository($request, $client, preview: true);
     }
 
+    private function repositoryCandidate(array $data, int $port): Application
+    {
+        return new Application([
+            'project' => $data['project'], 'port' => $port, 'container_port' => $data['containerPort'],
+            'provider_data' => [
+                'path' => $data['path'], 'buildPack' => $data['buildPack'], 'resources' => $data['resources'],
+                'catalog' => $data['catalog'] ?? null, 'databaseMode' => $data['databaseMode'],
+                'composeProfiles' => $data['composeProfiles'] ?? [],
+            ],
+        ]);
+    }
+
     public function discoverRepository(Request $request, CoolifyClient $client): JsonResponse
     {
         return $this->createRepository($request, $client, preview: true, discover: true);
@@ -525,6 +537,9 @@ class CoolifyController extends Controller
         $data = $request->validate(['serverId' => 'required|uuid', 'project' => 'required_without_all:repositoryUrl,profile|nullable|integer|min:1',
             'repositoryUrl' => 'nullable|string|max:500', 'repositoryToken' => 'nullable|string|max:512',
             'previewCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'],
+            'composeProfiles' => 'sometimes|list|max:12',
+            'agentosDashboard' => 'sometimes|boolean',
+            'composeProfiles.*' => ['required', 'string', 'distinct', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/D'],
             'name' => [$preview ? 'nullable' : 'required', 'regex:/^[a-z][a-z0-9-]{0,39}$/D'], 'branch' => ['required', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,119}$/D'],
             'buildPack' => 'required|in:dockerfile,dockercompose', 'path' => ['required', 'regex:/^\/[A-Za-z0-9_.\/-]{1,199}$/D'],
             'port' => 'sometimes|integer|min:20000|max:40000', 'containerPort' => 'required|integer|min:1|max:65535',
@@ -584,6 +599,7 @@ class CoolifyController extends Controller
         }
         $sha = $repository->commit((int) $data['project'], $data['branch']);
         if ($discover) {
+            $standardPaths = array_flip(['/compose.yaml', '/compose.yml', '/docker-compose.yaml', '/docker-compose.yml', '/Dockerfile']);
             $files = [];
             foreach ($repository->rootFiles((int) $data['project'], $sha) as $file) {
                 if (is_string($file) && preg_match('/^(?:docker-)?compose(?:[._-][a-z0-9_-]+)*\.ya?ml$/iD', $file)) {
@@ -593,16 +609,55 @@ class CoolifyController extends Controller
                 }
             }
 
-            return response()->json(['files' => array_slice($files, 0, 50)]);
+            usort($files, fn ($left, $right) => ($standardPaths[$left['path']] ?? PHP_INT_MAX) <=> ($standardPaths[$right['path']] ?? PHP_INT_MAX)
+                ?: strcmp($left['path'], $right['path']));
+            $files = array_slice($files, 0, 12);
+            $port = $data['port'] ?? app(StackReservations::class)->nextPort($server);
+            $safety = app(StackSafety::class);
+            foreach ($files as &$file) {
+                $candidate = $this->repositoryCandidate([...$data, ...$file, 'composeProfiles' => []], $port);
+                try {
+                    $safety->verify($candidate, $sha, $repository);
+                    $file['validationError'] = null;
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                    if ($error->getStatusCode() !== 422) {
+                        throw $error;
+                    }
+                    $file['validationError'] = $error->getMessage();
+                }
+            }
+            unset($file);
+
+            $standard = array_find($files, fn ($file) => isset($standardPaths[$file['path']]) && $file['validationError'] === null);
+
+            return response()->json(['files' => $files, 'recommendedPath' => $standard['path'] ?? null]);
         }
-        if ($preview) {
+        $dashboard = (bool) ($data['agentosDashboard'] ?? false);
+        if ($preview || $dashboard) {
             $content = $repository->file((int) $data['project'], ltrim($data['path'], '/'), $sha);
             $safety = app(StackSafety::class);
-            $summary = $safety->summarize($content, $data['buildPack']);
+            $summary = $safety->summarize($content, $data['buildPack'], $data['composeProfiles'] ?? []);
+        }
+        if ($dashboard) {
+            $this->admin($request);
+            abort_unless(($server->coolify['environment'] ?? '') === 'test' && ($summary['agentosDashboard'] ?? false)
+                && empty($data['composeProfiles']) && empty($data['catalog']) && empty($data['profile']), 422,
+                'De dashboarduitrol met eigen volumes is beschikbaar voor het oorspronkelijke AgentOS-bestand op Test, zonder optionele diensten.');
+            abort_unless(! empty($data['domain']), 422, 'Vul de HTTPS-URL van het AgentOS-dashboard in.');
+            $routeSettings = app(StackRouting::class)->active($data['exposure'] === 'external', 'test');
+            abort_unless($data['exposure'] === 'external' || $routeSettings['internalScheme'] === 'https', 422, 'AgentOS vereist een HTTPS-route.');
+            $data['buildPack'] = 'dockerfile';
+            $data['path'] = '/App/Dockerfile';
+            $data['containerPort'] = 8788;
+            $candidate = $this->repositoryCandidate($data, $data['port'] ?? app(StackReservations::class)->nextPort($server));
+            $safety->verify($candidate, $sha, $repository);
+        }
+        if ($preview) {
             $validationError = null;
             if ($data['buildPack'] === 'dockercompose') {
                 try {
-                    $safety->validateCompose($content, $data['port'] ?? app(StackReservations::class)->nextPort($server));
+                    $candidate = $this->repositoryCandidate($data, $data['port'] ?? app(StackReservations::class)->nextPort($server));
+                    $safety->verify($candidate, $sha, $repository, $content);
                 } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
                     if ($error->getStatusCode() !== 422) {
                         throw $error;
@@ -616,6 +671,10 @@ class CoolifyController extends Controller
                 'validationError' => $validationError, ...$summary]);
         }
         abort_if(isset($data['previewCommit']) && $data['previewCommit'] !== $sha, 409, 'De branch is gewijzigd. Lees het bestand opnieuw uit.');
+        if (! empty($data['composeProfiles'])) {
+            $content = $repository->file((int) $data['project'], ltrim($data['path'], '/'), $sha);
+            app(StackSafety::class)->summarize($content, $data['buildPack'], $data['composeProfiles']);
+        }
         $data['repositoryData'] = $repositoryData;
         $app = Cache::lock('stack-reservation', 10)->block(2, function () use ($server, $data, $owner, $client, $request): Application {
             abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
@@ -632,6 +691,7 @@ class CoolifyController extends Controller
                         ...$data['repositoryData'],
                         'origin' => $client->origin(), 'branch' => $data['branch'], 'buildPack' => $data['buildPack'], 'path' => $data['path'], 'profile' => $data['profile'] ?? null, 'stage' => 'new', 'access' => [],
                         'catalog' => $data['catalog'] ?? null, 'databaseMode' => $data['databaseMode'], 'resources' => $data['resources'],
+                        'composeProfiles' => $data['composeProfiles'] ?? [], 'agentosDashboard' => (bool) ($data['agentosDashboard'] ?? false),
                         ...(! empty($data['catalog']) ? app(StackCatalog::class)->credentials($data['catalog'], $data['databaseMode'], $data['name']) : [])]]);
                 if (! empty($data['domain'])) {
                     app(StackRouting::class)->reserve($app, $data['domain'], $data['exposure']);

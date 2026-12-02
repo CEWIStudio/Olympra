@@ -12,6 +12,6 @@ class StackVolumeHelperTest extends TestCase
         $process = new Process([getenv('OLYMPRA_TEST_PYTHON') ?: 'python', base_path('tests/Fixtures/stack-volume-probe.py'), resource_path('provisioning/stack-volumes.py')]);
         $process->setTimeout(30)->run();
         $this->assertTrue($process->isSuccessful(), $process->getOutput().$process->getErrorOutput());
-        $this->assertStringContainsString('Ran 7 tests', $process->getErrorOutput());
+        $this->assertStringContainsString('Ran 8 tests', $process->getErrorOutput());
     }
 }

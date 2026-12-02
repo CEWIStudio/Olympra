@@ -76,6 +76,17 @@ class VolumeProbe(unittest.TestCase):
             bounded.write(b'two')
         self.assertEqual(sink.getvalue(), b'')
 
+    def test_coolify_native_agentos_volume_is_restored_under_the_target_application(self):
+        suffix = 'olympra-' + 'a'*32 + '-agentos'
+        name = 'sourceapp-' + suffix
+        self.volumes = {name: self.source}
+        helper.inspect = lambda app: {'bytes': 2, 'volumes': [{'name': name, 'suffix': suffix, 'separator': '-', 'bytes': 2}]}
+        helper.export('sourceapp', 'native')
+        self.assertTrue(helper.restore('native', 'targetapp')['ok'])
+        self.assertEqual((self.volumes['targetapp-' + suffix]/'visits.txt').read_text(), '42')
+        self.assertIsNone(helper.volume_suffix('otherapp-' + suffix, 'sourceapp'))
+        self.assertIsNone(helper.volume_suffix('sourceapp-home', 'sourceapp'))
+
     def test_foreign_volumes_and_identifiers_are_refused(self):
         with self.assertRaises(ValueError):
             helper.volume('otherstack_data', 'sourceapp')
