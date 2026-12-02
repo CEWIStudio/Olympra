@@ -23,6 +23,13 @@ class VmProvision extends Model
 
     public function isTestDatabaseHost(): bool
     {
-        return $this->environment() === 'test' && in_array($this->plan['profile'] ?? null, ['database', 'database-test'], true);
+        return $this->databaseEngine() === 'postgresql' && in_array($this->environment(), ['test', 'all'], true);
+    }
+
+    public function databaseEngine(): ?string
+    {
+        return in_array($this->plan['profile'] ?? null, ['database', 'database-test'], true)
+            ? ($this->plan['databaseEngine'] ?? 'postgresql')
+            : null;
     }
 }

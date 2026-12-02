@@ -13,6 +13,26 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class BrandingController extends Controller
 {
+    public function adminerCss(): \Illuminate\Http\Response
+    {
+        $branding = Branding::publicSettings();
+        $stored = Branding::current();
+        $origin = Branding::pgAdminOrigin();
+        abort_if($origin === '', 404);
+        $logo = $origin.($stored['logoFile'] ? '/branding/media/'.$stored['logoFile'] : '/favicon.svg');
+        $background = $origin.($stored['backgroundFile'] ? '/branding/media/'.$stored['backgroundFile'] : '/images/observatory.png');
+        $css = ':root { --olympra-logo: url("'.$logo.'"); --olympra-background: url("'.$background.'");'
+            .' --olympra-accent: '.$branding['accentColor'].'; --olympra-primary: '.$branding['primaryColor'].';'
+            .' --olympra-primary-text: '.$branding['primaryText'].'; }';
+
+        return response($css, 200, [
+            'Content-Type' => 'text/css; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cross-Origin-Resource-Policy' => 'cross-origin',
+        ]);
+    }
+
     public function pgAdminCss(): \Illuminate\Http\Response
     {
         $branding = Branding::current();

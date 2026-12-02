@@ -37,6 +37,7 @@ Route::get('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::clas
 Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::class, 'reset'])->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1,local-password-reset:');
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
 Route::get('/branding/pgadmin.css', [BrandingController::class, 'pgAdminCss']);
+Route::get('/branding/adminer.css', [BrandingController::class, 'adminerCss']);
 Route::get('/health', fn () => response()->json(['status' => 'ok']));
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
@@ -125,6 +126,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/groups', [UserManagementController::class, 'saveGroup']);
     Route::delete('/groups/{id}', [UserManagementController::class, 'deleteGroup'])->whereNumber('id');
     Route::get('/me/ssh-key', [SshAccessController::class, 'show']);
+    Route::get('/me/ssh-host-keys/{id}', [SshAccessController::class, 'hostKey'])->middleware('throttle:20,1');
     Route::post('/me/ssh-key/download', [SshAccessController::class, 'download'])->middleware('throttle:5,1,ssh-download:');
     Route::post('/users/{id}/ssh-key', [SshAccessController::class, 'generate'])->whereNumber('id')->middleware('throttle:10,1,ssh-generate:');
     Route::get('/servers/{id}/ssh-access', [SshAccessController::class, 'access']);
@@ -144,8 +146,6 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/my-databases', [MyDatabasesController::class, 'show']);
     Route::post('/my-databases', [MyDatabasesController::class, 'create'])->middleware('throttle:5,1,my-databases:');
     Route::post('/my-databases/pgadmin-password', [MyDatabasesController::class, 'resetPgAdmin'])->middleware('throttle:3,1,my-pgadmin-password:');
-    Route::post('/my-databases/pgadmin-account', [MyDatabasesController::class, 'activatePgAdmin'])->middleware('throttle:3,1,my-pgadmin-account:');
-    Route::post('/my-databases/stack-reader', [MyDatabasesController::class, 'grantStackReader'])->middleware('throttle:3,1,my-stack-reader:');
     Route::post('/welcome-mail', [WelcomeMailController::class, 'store'])->middleware('throttle:10,1,welcome-mail:');
     Route::post('/welcome-mail/test', [WelcomeMailController::class, 'test'])->middleware('throttle:3,1,welcome-mail-test:');
     Route::post('/branding', [BrandingController::class, 'store'])->middleware('throttle:15,1,branding:');

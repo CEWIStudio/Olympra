@@ -39,20 +39,11 @@ class ComposeImageRelease
         $this->environment($app, $actor, 'test');
         abort_unless(collect($app->provider_data['images'] ?? [])->contains('service', $input['service']), 422, 'Kies een service in de Test-stack.');
         abort_if(in_array('..', explode('/', $input['context']), true), 422, 'Kies een buildmap binnen de repository.');
-        $config = $app->provider_data;
-        $saved = $config['imageRepositories'][$input['service']] ?? [];
+        $saved = $app->provider_data['imageRepositories'][$input['service']] ?? [];
         if (preg_match('~^https://github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9_][a-z0-9_.-]*?)(?:\.git)?/?$~iD', $input['repositoryUrl'], $match)) {
             $name = $match[1];
-            $token = $input['repositoryToken'] ?? null;
-            if ($token === null && strcasecmp($saved['name'] ?? '', $name) === 0) {
-                $token = $saved['token'] ?? null;
-            }
-            if ($token === null && ($config['repositoryProvider'] ?? null) === 'github'
-                && strcasecmp($config['repository'] ?? '', $name) === 0) {
-                $token = $config['repositoryToken'] ?? null;
-            }
-            abort_unless(is_string($token) && preg_match('/^[A-Za-z0-9_]{1,512}$/D', $token), 422,
-                'Voor deze repository is een GitHub-token met leestoegang nodig. Vul het in om de koppeling te gebruiken.');
+            $token = $input['repositoryToken'] ?? (($saved['name'] ?? null) === $name ? ($saved['token'] ?? null) : null);
+            abort_unless(is_string($token) && preg_match('/^[A-Za-z0-9_]{1,512}$/D', $token), 422, 'Gebruik een GitHub-token met leestoegang tot de repository.');
             $repository = new GitHubRepository($name, $token);
             $project = $repository->project()['id'];
             $settings = ['provider' => 'github', 'name' => $name, 'token' => $token, 'project' => $project];

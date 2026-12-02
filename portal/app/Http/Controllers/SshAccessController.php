@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\AutomaticSshAccess;
 use App\Services\PersonalSshKeys;
+use App\Services\VmManagementTarget;
 use App\Services\VmSshAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,10 +23,41 @@ class SshAccessController extends Controller
         $ids = VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id');
         $servers = ManagedServer::where(fn ($query) => $query->whereIn('id', $ids)->orWhereNotNull('external_vmid'))
             ->where('ansible_ready', true)->get()->filter(fn ($server) => $server->sshManageableBy($user) && $user->ssh_public_key)
-            ->map(fn ($server) => ['name' => $server->name, 'host' => $server->host, 'state' => $server->ssh_sync_state,
+            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'host' => $server->host, 'state' => $server->ssh_sync_state,
                 'sudo' => $server->external_vmid === null])->values();
+        $hub = ManagedServer::where('host', 'host.docker.internal')->first();
+        $hubIp = config('olympra.hub_ssh_ipv4');
+        if ($hub && $user->ssh_public_key && $hub->sshManageableBy($user) && filter_var($hubIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $servers->prepend(['id' => $hub->id, 'name' => $hub->displayName(), 'host' => $hubIp, 'state' => null, 'sudo' => true]);
+        }
 
         return response()->json([...$keys->status($user), 'servers' => $servers])->header('Cache-Control', 'no-store');
+    }
+
+    public function hostKey(Request $request, string $id, VmManagementTarget $target): Response
+    {
+        abort_unless($request->isSecure(), 422, 'Gebruik HTTPS voor de hostsleutel.');
+        $server = ManagedServer::findOrFail($id);
+        $user = $request->user();
+        abort_unless($user->ssh_public_key && ($server->ansible_ready || $server->isHub()) && $server->sshManageableBy($user), 403);
+        $address = $server->isHub() ? config('olympra.hub_ssh_ipv4') : $server->host;
+        abort_unless(filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4), 422, 'Een geregistreerd IPv4-adres is vereist.');
+        if ($server->isHub()) {
+            $knownHosts = config('olympra.ssh_directory').'/known_hosts';
+            abort_unless(is_readable($knownHosts) && preg_match('/^host\.docker\.internal,127\.0\.0\.1 (ssh-ed25519 [A-Za-z0-9+\/=]+)(?:[ \t][^\r\n]*)?\r?$/m', file_get_contents($knownHosts), $matches), 503, 'De lokale hostsleutel ontbreekt.');
+            $key = $matches[1];
+        } else {
+            [, , $key] = $target->inspect($server, true);
+        }
+        abort_unless(preg_match('/^ssh-ed25519 [A-Za-z0-9+\/=]+$/D', $key), 409, 'Ongeldige hostsleutel.');
+        $host = $server->port === 22 ? $address : '['.$address.']:'.$server->port;
+
+        return response($host.' '.$key."\n", 200, [
+            'Content-Type' => 'text/plain; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="olympra-'.$address.'.known_hosts"',
+            'Cache-Control' => 'no-store, private',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function download(Request $request, PersonalSshKeys $keys): Response

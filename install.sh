@@ -185,6 +185,16 @@ OPTIONS=(
   --foreman-proxy-manage-puppet-group=false
   --foreman-proxy-groups=puppet
 )
+FOREMAN_HTTPS_PORT=443
+if [[ ${1:-} == --resume && -f /etc/systemd/system/olympra-management-firewall.service ]]; then
+  FOREMAN_HTTPS_PORT=9443
+  OPTIONS+=(
+    --foreman-server-port=9080
+    --foreman-server-ssl-port=9443
+    "--foreman-foreman-url=https://$FQDN:9443"
+    "--foreman-proxy-foreman-base-url=https://$FQDN:9443"
+  )
+fi
 for option in "${OPTIONS[@]}"; do
   name=${option%%=*}
   # Help commonly renders boolean options as --[no-]enable-...
@@ -216,7 +226,7 @@ dpkg-query -W > "$STATE/packages.tsv"
 # Verify TLS using the local Puppet CA, rather than disabling verification.
 CA=/etc/puppetlabs/puppet/ssl/certs/ca.pem
 [[ -r $CA ]] || die 'Foreman CA niet gevonden; controleer certificaatconfiguratie.'
-HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-connrefused --cacert "$CA" --output /dev/null --write-out '%{http_code}' "https://$FQDN/users/login")
+HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-connrefused --cacert "$CA" --output /dev/null --write-out '%{http_code}' "https://$FQDN:$FOREMAN_HTTPS_PORT/users/login")
 [[ $HTTP_CODE == 200 ]] || die "Loginpagina geeft HTTP $HTTP_CODE."
 systemctl is-active --quiet foreman-proxy || die 'Smart Proxy is niet actief.'
 runuser -u foreman-proxy -- test -r "/etc/puppetlabs/puppet/ssl/private_keys/$FQDN.pem" || die 'Smart Proxy kan zijn TLS-sleutel niet lezen; controleer het puppet-groepslidmaatschap.'

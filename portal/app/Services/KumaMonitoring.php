@@ -36,6 +36,7 @@ class KumaMonitoring
         try {
             $socket->authenticate($config['controlToken']);
             $this->ingest($socket);
+            $this->migrateLegacyNames($socket);
         } catch (\Throwable) {
             Cache::put('kuma:health', ['ok' => false, 'observedAt' => now()->toIso8601String(), 'error' => 'Kuma kon niet worden uitgelezen. Controleer de service en koppel zo nodig opnieuw.'], now()->addDays(2));
         } finally {
@@ -125,6 +126,63 @@ class KumaMonitoring
         $server->update(['kuma_registration_state' => ! $config['enabled'] || ! $config['autoRegister'] ? 'not_configured' : (! $config['controlToken'] ? 'needs_connection' : 'queued')]);
     }
 
+    private function ownershipMarker(ManagedServer $server): string
+    {
+        return '[olympra:'.$server->id.']';
+    }
+
+    public function ownsMonitor(ManagedServer $server, array $monitor): bool
+    {
+        $marker = $this->ownershipMarker($server);
+
+        return str_ends_with($monitor['name'] ?? '', ' '.$marker)
+            || in_array($marker, preg_split('/\r?\n/', $monitor['description'] ?? ''), true);
+    }
+
+    private function migrateLegacyNames(KumaSocket $socket): void
+    {
+        $legacy = array_filter($socket->monitors, fn ($monitor) => str_contains($monitor['name'] ?? '', ' [olympra:'));
+        if (! $legacy) {
+            return;
+        }
+        foreach (ManagedServer::whereIn('kuma_monitor_id', array_keys($legacy))->whereNull('retiring_at')->get() as $server) {
+            $id = (int) $server->kuma_monitor_id;
+            $suffix = ' '.$this->ownershipMarker($server);
+            if (! str_ends_with($legacy[$id]['name'] ?? '', $suffix)) {
+                continue;
+            }
+            $lock = Cache::lock('kuma:register:'.$server->id, 60);
+            if (! $lock->get()) {
+                continue;
+            }
+            try {
+                $details = $socket->call('getMonitor', [$id]);
+                $monitor = $details['monitor'] ?? [];
+                $matchesTarget = $server->isHub()
+                    ? ($monitor['type'] ?? '') === 'http' && ($monitor['url'] ?? '') === self::HUB_HEALTH_URL
+                    : ($monitor['type'] ?? '') === 'port' && ($monitor['hostname'] ?? '') === $server->host
+                        && (int) ($monitor['port'] ?? 0) === ($server->external_vmid !== null ? $server->port : 22);
+                if (($details['ok'] ?? false) !== true || (int) ($monitor['id'] ?? 0) !== $id
+                    || ! $matchesTarget || ! str_ends_with($monitor['name'] ?? '', $suffix)) {
+                    continue;
+                }
+                $monitor['name'] = substr($monitor['name'], 0, -strlen($suffix));
+                $description = rtrim($monitor['description'] ?? '');
+                $marker = $this->ownershipMarker($server);
+                if (! in_array($marker, preg_split('/\r?\n/', $description), true)) {
+                    $monitor['description'] = $description === '' ? $marker : $description."\n".$marker;
+                }
+                $result = $socket->call('editMonitor', [$monitor]);
+                abort_unless(($result['ok'] ?? false) === true, 502);
+                AuditEvent::record('system', 'kuma.monitor.name_migrated', $server->id);
+            } catch (\Throwable) {
+                logger()->warning('Kuma-monitornaam kon niet worden bijgewerkt.', ['monitorId' => $id]);
+            } finally {
+                $lock->release();
+            }
+        }
+    }
+
     public function registerPending(): void
     {
         $config = $this->settings();
@@ -160,8 +218,11 @@ class KumaMonitoring
                 $server->update(['kuma_registration_state' => 'running']);
                 $socket->authenticate($config['controlToken']);
                 $socket->awaitMonitorList();
-                $marker = ' [olympra:'.$server->id.']';
-                $existing = collect($socket->monitors)->first(fn ($monitor) => str_ends_with($monitor['name'] ?? '', $marker) || (int) ($monitor['id'] ?? 0) === (int) $server->kuma_monitor_id);
+                $matches = array_filter($socket->monitors, fn ($monitor) => $this->ownsMonitor($server, $monitor));
+                abort_if(count($matches) > 1, 409);
+                $existing = reset($matches);
+                abort_if(isset($socket->monitors[$server->kuma_monitor_id])
+                    && (int) ($existing['id'] ?? 0) !== (int) $server->kuma_monitor_id, 409);
                 if ($existing) {
                     $matchesTarget = $hub ? ($existing['url'] ?? '') === self::HUB_HEALTH_URL
                         : ($existing['hostname'] ?? '') === $server->host && (int) ($existing['port'] ?? 0) === $port;
@@ -169,7 +230,7 @@ class KumaMonitoring
                     $id = (int) $existing['id'];
                 } else {
                     $result = $socket->call('add', [[
-                        'name' => $displayName.$marker, 'type' => $type, ...$target,
+                        'name' => $displayName, 'description' => $this->ownershipMarker($server), 'type' => $type, ...$target,
                         'interval' => 60, 'retryInterval' => 60, 'resendInterval' => 0, 'maxretries' => 1, 'timeout' => 10,
                         'active' => true, 'accepted_statuscodes' => ['200-299'], 'notificationIDList' => [], 'parent' => null,
                         'kafkaProducerBrokers' => [], 'kafkaProducerSaslOptions' => [], 'conditions' => [], 'rabbitmqNodes' => [],

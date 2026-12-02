@@ -32,29 +32,6 @@ class CentralDatabase
         return $settings;
     }
 
-    public static function validPostgresName(string $name): bool
-    {
-        return preg_match('/^[a-z][a-z0-9_]{0,62}$/D', $name) === 1 && ! str_starts_with($name, 'pg_');
-    }
-
-    public function postgresName(array $settings, string $slug, string $environment): string
-    {
-        abort_unless(in_array($environment, ['test', 'acceptatie', 'productie'], true)
-            && preg_match('/^[a-z][a-z0-9-]{0,39}$/D', $slug), 422, 'Ongeldige stacknaam of omgeving.');
-        $name = str_replace('-', '_', $slug).'_'.$environment;
-        if (str_starts_with($name, 'pg_')) {
-            $name = 'app_'.$name;
-        }
-        $reserved = Application::where('engine', 'coolify')->lazyById()->contains(
-            fn (Application $stack): bool => ($stack->provider_data['centralDatabase']['database'] ?? null) === $name
-        );
-        $query = app(CentralDatabaseConnection::class)->connect($settings)
-            ->prepare('SELECT datname FROM pg_database WHERE datname = ?');
-        $query->execute([$name]);
-
-        return $reserved || $query->fetchColumn() !== false ? $name.'_'.bin2hex(random_bytes(4)) : $name;
-    }
-
     public function provision(Application $app): void
     {
         $data = $app->fresh()->provider_data;
@@ -68,9 +45,9 @@ class CentralDatabase
         abort_unless(($plan['state'] ?? '') === 'pending', 409, 'De centrale databaseaanmaak is niet bevestigd. Controleer de database; geen automatische herhaling of verwijdering.');
         $settings = $this->active();
         abort_unless(hash_equals($plan['fingerprint'], $this->fingerprint($settings)), 409, 'De centrale koppeling is na de stackaanvraag gewijzigd.');
-        abort_unless(preg_match('/^op_[a-f0-9]{20}$/D', $plan['username'])
-            && ($settings['engine'] === 'pgsql' ? self::validPostgresName($plan['database'])
-                : preg_match('/^op_[a-f0-9]{20}$/D', $plan['database'])), 422, 'Ongeldig beheerd database-ID.');
+        foreach (['database', 'username'] as $key) {
+            abort_unless(preg_match('/^op_[a-f0-9]{20}$/D', $plan[$key]), 422, 'Ongeldig beheerd database-ID.');
+        }
         $password = $data['environment']['DB_PASSWORD'];
         abort_unless(preg_match('/^[a-f0-9]{64}$/D', $password), 422);
         $this->state($app, 'creating', 'pending');
