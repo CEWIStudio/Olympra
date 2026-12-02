@@ -321,7 +321,10 @@ class CoolifyIntegrationTest extends TestCase
         $candidate = str_repeat('b', 40);
         Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
             'action' => 'deploy', 'sha' => $deployed, 'state' => 'succeeded']);
-        Http::fake(['https://gitlab.example.test/api/v4/projects/42/repository/commits/*' => Http::response(['id' => $candidate])]);
+        Http::fake([
+            'https://gitlab.example.test/api/v4/projects/42/repository/commits/*' => Http::response(['id' => $candidate]),
+            'https://gitlab.example.test/api/v4/projects/42/repository/files/Dockerfile/raw?ref='.$candidate => Http::response("FROM alpine:3.22\n"),
+        ]);
         $base = '/api/stacks/'.$app->id;
 
         $this->actingAs($owner)->getJson($base.'/update-candidate')->assertOk()
