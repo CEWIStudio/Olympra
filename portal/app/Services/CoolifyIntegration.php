@@ -291,13 +291,22 @@ class CoolifyIntegration
     public function deploy(Application $app, string $sha): array
     {
         $inventory = app(StackSafety::class)->verify($app, $sha);
+        $dashboard = (bool) ($app->provider_data['agentosDashboard'] ?? false);
+        $url = app(StackRouting::class)->shape($app)['url'] ?? '';
+        if ($dashboard) {
+            abort_unless(str_starts_with($url, 'https://'), 422, 'Het AgentOS-dashboard vereist een HTTPS-route.');
+        }
         app(CentralDatabase::class)->provision($app);
         $this->provision($app, $sha);
         $this->remote($app);
+        if ($dashboard) {
+            $this->ensureAgentosVolume($app);
+        }
         $variables = [];
-        foreach ([...($app->provider_data['environment'] ?? []), ...app(StackResources::class)->environment($app)] as $key => $value) {
+        $environment = $this->repositoryEnvironment($app, $inventory);
+        foreach ($environment as $key => $value) {
             $variables[] = ['key' => $key, 'value' => $value, 'is_preview' => false, 'is_literal' => true, 'is_shown_once' => true,
-                'is_runtime' => true, 'is_buildtime' => str_starts_with($key, 'OLYMPRA_')];
+                'is_runtime' => true, 'is_buildtime' => str_starts_with($key, 'OLYMPRA_') || in_array($key, ['COMPOSE_PROFILES', 'AGENTOS_ORIGIN'], true)];
         }
         if ($variables) {
             $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
@@ -309,6 +318,37 @@ class CoolifyIntegration
 
         return ['provider' => 'coolify', 'deployment' => $id, 'origin' => $this->client->origin(), 'submittedAt' => now()->toIso8601String(),
             'declaredImages' => $inventory['images'] ?? []];
+    }
+
+    public function repositoryEnvironment(Application $app, array $inventory): array
+    {
+        $environment = [...($app->provider_data['environment'] ?? []), ...app(StackResources::class)->environment($app)];
+        $url = app(StackRouting::class)->shape($app)['url'] ?? '';
+        $environment['OLYMPRA_APP_URL'] = $url;
+        if ($profiles = $app->provider_data['composeProfiles'] ?? []) {
+            $environment['COMPOSE_PROFILES'] = implode(',', $profiles);
+        }
+        if ((! empty($app->provider_data['agentosDashboard']) || ($inventory['agentosOrigin'] ?? false)) && $url !== '') {
+            $environment['AGENTOS_ORIGIN'] = $url;
+        }
+
+        return $environment;
+    }
+
+    public function ensureAgentosVolume(Application $app, ?string $targetUuid = null): void
+    {
+        $providerUuid = $this->client->id($targetUuid ?? $app->provider_uuid);
+        $path = '/applications/'.$providerUuid.'/storages';
+        $name = 'olympra-'.str_replace('-', '', $app->id).'-agentos';
+        $storages = $this->client->request('GET', $path);
+        $mounted = collect($storages['persistent_storages'] ?? [])->firstWhere('mount_path', '/data');
+        if ($mounted) {
+            abort_unless(($mounted['name'] ?? '') === $providerUuid.'-'.$name && empty($mounted['host_path']), 409, 'Het AgentOS-datavolume is buiten Olympra gewijzigd.');
+
+            return;
+        }
+        abort_if(collect($storages['file_storages'] ?? [])->contains('mount_path', '/data'), 409, 'Het AgentOS-datapad is al in gebruik.');
+        $this->client->request('POST', $path, ['type' => 'persistent', 'name' => $name, 'mount_path' => '/data']);
     }
 
     public function action(Application $app, string $action): array

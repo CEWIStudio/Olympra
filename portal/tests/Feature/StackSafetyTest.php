@@ -53,6 +53,18 @@ class StackSafetyTest extends TestCase
         $this->assertFalse($this->validate($valid));
     }
 
+    public function test_optional_profiles_keep_the_same_shared_host_checks(): void
+    {
+        $compose = ['services' => [
+            'web' => ['image' => 'nginx:alpine'],
+            'worker' => ['image' => 'busybox:stable', 'profiles' => ['pilot']],
+        ]];
+        $this->assertTrue($this->validate($compose));
+
+        $compose['services']['worker']['network_mode'] = 'host';
+        $this->assertFalse($this->validate($compose));
+    }
+
     private function validate(array $data): bool
     {
         $python = getenv('OLYMPRA_TEST_PYTHON') ?: 'python';

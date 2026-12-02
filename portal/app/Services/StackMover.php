@@ -23,11 +23,12 @@ class StackMover
         return hash('sha256', json_encode([$app->server_id, $app->provider_uuid, $data], JSON_THROW_ON_ERROR));
     }
 
-    private function environments(Application $app): array
+    private function environments(Application $app, array $safety): array
     {
         $variables = $this->client->request('GET', '/applications/'.$this->client->id($app->provider_uuid).'/envs');
         abort_unless(is_array($variables) && count($variables) <= 200, 422, 'Te veel omgevingsvariabelen voor deze verhuisworkflow.');
         $result = [];
+        $managed = $this->integration->repositoryEnvironment($app, $safety);
         foreach ($variables as $variable) {
             if (! empty($variable['is_preview'])) {
                 continue;
@@ -37,10 +38,11 @@ class StackMover
             if (str_starts_with($key, 'COOLIFY_')) {
                 continue;
             }
-            $shadow = app(StackResources::class)->environment($app)[$key] ?? ($app->provider_data['environment'][$key] ?? null);
+            $shadow = $managed[$key] ?? null;
             $value = ! empty($variable['is_shown_once']) ? $shadow : ($variable['value'] ?? $shadow);
             abort_unless(is_string($value) && strlen($value) <= 8192, 422, 'Een secret is niet beschikbaar voor overdracht. Sla die eerst opnieuw op via Olympra.');
-            $result[] = ['key' => $key, 'value' => $value, 'is_literal' => (bool) ($variable['is_literal'] ?? true), 'is_preview' => false, 'is_shown_once' => true, 'is_runtime' => true, 'is_buildtime' => str_starts_with($key, 'OLYMPRA_')];
+            $result[] = ['key' => $key, 'value' => $value, 'is_literal' => (bool) ($variable['is_literal'] ?? true), 'is_preview' => false, 'is_shown_once' => true, 'is_runtime' => true,
+                'is_buildtime' => str_starts_with($key, 'OLYMPRA_') || in_array($key, ['COMPOSE_PROFILES', 'AGENTOS_ORIGIN'], true)];
         }
 
         return $result;
@@ -65,7 +67,7 @@ class StackMover
         $capabilities = $this->volumes->capabilities($target);
         abort_unless(($snapshot['free'] ?? 0) > 5368709120, 422, 'De bron heeft minimaal 5 GiB vrije archiefruimte nodig.');
         abort_unless(($capabilities['free'] ?? 0) > $snapshot['bytes'] * 2 + 1073741824 && ($capabilities['dockerFree'] ?? 0) > $snapshot['bytes'] + 1073741824, 422, 'Onvoldoende vrije schijfruimte op de doelserver voor archief, volumes en reserve.');
-        $environment = $this->environments($app);
+        $environment = $this->environments($app, $safety);
         $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $target->id, 'target_port' => $app->port, 'user_id' => $actor->id, 'state' => 'planned',
             'plan' => ['origin' => $this->client->origin(), 'fingerprint' => $this->fingerprint($app), 'sourceUuid' => $app->provider_uuid,
                 'sourceHost' => ManagedServer::findOrFail($app->server_id)->host, 'targetHost' => $target->host,
@@ -106,6 +108,9 @@ class StackMover
         ]);
         $plan['targetUuid'] = $this->client->id($remote['uuid'] ?? null);
         $move->update(['plan' => $plan, 'state' => 'configuring_target']);
+        if (! empty($config['agentosDashboard'])) {
+            $this->integration->ensureAgentosVolume($app, $plan['targetUuid']);
+        }
         if ($plan['environment']) {
             $this->client->request('PATCH', '/applications/'.$plan['targetUuid'].'/envs/bulk', ['data' => $plan['environment']]);
         }

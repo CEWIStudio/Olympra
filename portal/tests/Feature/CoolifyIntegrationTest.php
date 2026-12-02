@@ -10,6 +10,7 @@ use App\Models\GitlabAccount;
 use App\Models\LocalGroup;
 use App\Models\ManagedServer;
 use App\Models\Setting;
+use App\Models\StackRoute;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\AnsibleRunner;
@@ -81,6 +82,88 @@ class CoolifyIntegrationTest extends TestCase
             ->assertJsonPath('deploymentSetup.servers.0.state', 'unlinked');
         $this->actingAs($this->actor())->getJson('/api/stack-options')->assertOk()
             ->assertJsonPath('deploymentSetup', null);
+    }
+
+    public function test_repository_discovery_assesses_existing_files_at_the_resolved_commit(): void
+    {
+        $admin = $this->actor('admin');
+        $server = $this->server();
+        $sha = str_repeat('d', 40);
+        $base = 'https://api.github.com/repos/example/project';
+        config(['olympra.stack_python' => '/usr/bin/python3']);
+        Http::fake([
+            $base => Http::response(['id' => 42, 'full_name' => 'example/project']),
+            $base.'/commits/main' => Http::response(['sha' => $sha]),
+            $base.'/contents?ref='.$sha => Http::sequence()
+                ->push([
+                    ['name' => 'compose.desktop.yaml', 'type' => 'file'],
+                    ['name' => 'compose.yaml', 'type' => 'file'],
+                ])
+                ->push([['name' => 'compose.desktop.yaml', 'type' => 'file']]),
+            $base.'/contents/compose.yaml?ref='.$sha => Http::response([
+                'type' => 'file', 'encoding' => 'base64',
+                'content' => base64_encode("services:\n  app:\n    image: nginx:alpine\n    mem_limit: 512m\n    memswap_limit: 512m\n    cpus: 1\n    pids_limit: 128\n"),
+            ]),
+            $base.'/contents/compose.desktop.yaml?ref='.$sha => Http::response([
+                'type' => 'file', 'encoding' => 'base64',
+                'content' => base64_encode("services:\n  app:\n    image: nginx:alpine\n    network_mode: host\n"),
+            ]),
+        ]);
+
+        $payload = [
+            'serverId' => $server->id, 'repositoryUrl' => 'https://github.com/example/project.git',
+            'repositoryToken' => 'fixture_token', 'branch' => 'main', 'buildPack' => 'dockerfile',
+            'path' => '/Dockerfile', 'containerPort' => 8080,
+        ];
+        $result = $this->actingAs($admin)->postJson('/api/stacks/repository-files', $payload)
+            ->assertOk()->assertJsonCount(2, 'files')->assertJsonPath('recommendedPath', '/compose.yaml')
+            ->assertJsonPath('files.0.path', '/compose.yaml')
+            ->assertJsonPath('files.0.validationError', null)
+            ->assertJsonPath('files.1.path', '/compose.desktop.yaml');
+        $this->assertStringContainsString('niet-ondersteunde service-opties', $result->json('files.1.validationError'));
+        $this->postJson('/api/stacks/repository-files', $payload)
+            ->assertOk()->assertJsonPath('recommendedPath', null)->assertJsonPath('files.0.path', '/compose.desktop.yaml');
+        $this->assertDatabaseCount('applications', 0);
+    }
+
+    public function test_repository_preview_reads_compose_profiles_and_anchors_without_approving_the_file(): void
+    {
+        $admin = $this->actor('admin');
+        $server = $this->server();
+        $sha = str_repeat('d', 40);
+        $base = 'https://api.github.com/repos/example/project';
+        config(['olympra.stack_python' => '/usr/bin/python3']);
+        $compose = <<<'YAML'
+services:
+  app: &dashboard
+    image: nginx:alpine
+    ports: ['${OLYMPRA_PORT}:8788']
+    environment:
+      AGENTOS_ORIGIN: '${AGENTOS_ORIGIN:-http://127.0.0.1:8788}'
+  worker:
+    <<: *dashboard
+    profiles: [pilot]
+    ports: []
+YAML;
+        Http::fake([
+            $base => Http::response(['id' => 42, 'full_name' => 'example/project']),
+            $base.'/commits/main' => Http::response(['sha' => $sha]),
+            $base.'/contents/compose.agentos.yaml?ref='.$sha => Http::response([
+                'type' => 'file', 'encoding' => 'base64', 'content' => base64_encode($compose),
+            ]),
+        ]);
+        $payload = ['serverId' => $server->id, 'repositoryUrl' => 'https://github.com/example/project.git',
+            'repositoryToken' => 'fixture_token', 'branch' => 'main', 'buildPack' => 'dockercompose',
+            'path' => '/compose.agentos.yaml', 'containerPort' => 8788];
+
+        $result = $this->actingAs($admin)->postJson('/api/stacks/repository-preview', $payload)
+            ->assertOk()->assertJsonPath('composeProfiles.0.name', 'pilot')->assertJsonPath('composeProfiles.0.services.0', 'worker')
+            ->assertJsonPath('services.1.active', false)->assertJsonPath('containerPorts.0', 8788)->assertJsonPath('agentosOrigin', true);
+        $this->assertStringContainsString('anchors', $result->json('validationError'));
+        $this->postJson('/api/stacks/repository-preview', [...$payload, 'composeProfiles' => ['pilot']])
+            ->assertOk()->assertJsonPath('services.1.active', true);
+        $this->postJson('/api/stacks/repository-preview', [...$payload, 'composeProfiles' => ['unknown']])
+            ->assertUnprocessable();
     }
 
     public function test_self_service_requires_admin_opt_in_and_vm_access(): void
@@ -262,7 +345,8 @@ class CoolifyIntegrationTest extends TestCase
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
-        $app->update(['provider_uuid' => 'application-fixture']);
+        $app->update(['provider_uuid' => 'application-fixture',
+            'provider_data' => [...$app->provider_data, 'buildPack' => 'dockercompose', 'path' => '/compose.yaml', 'composeProfiles' => ['pilot', 'agents']]]);
         GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
         $sha = str_repeat('d', 40);
         Http::fake(function (Request $request) use ($app, $sha) {
@@ -283,6 +367,10 @@ class CoolifyIntegrationTest extends TestCase
             }
             if ($path === '/api/v1/applications/application-fixture/envs/bulk') {
                 $this->assertSame('OLYMPRA_PORT', $request['data'][0]['key']);
+                $profiles = collect($request['data'])->firstWhere('key', 'COMPOSE_PROFILES');
+                $this->assertSame('pilot,agents', $profiles['value']);
+                $this->assertTrue($profiles['is_buildtime']);
+                $this->assertTrue($profiles['is_runtime']);
 
                 return Http::response([]);
             }
@@ -374,8 +462,10 @@ class CoolifyIntegrationTest extends TestCase
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
+        StackRoute::create(['application_id' => $app->id, 'domain' => 'demo.example.test', 'exposure' => 'external', 'state' => 'pending']);
         $grantee = $this->actor();
-        $app->update(['provider_data' => [...$app->provider_data, 'resources' => ['memoryMiB' => 512, 'cpus' => 1.0, 'pids' => 128], 'environment' => ['APP_SECRET' => 'runtime-secret-fixture']]]);
+        $app->update(['container_port' => 8788, 'provider_data' => [...$app->provider_data, 'path' => '/App/Dockerfile', 'agentosDashboard' => true,
+            'resources' => ['memoryMiB' => 512, 'cpus' => 1.0, 'pids' => 128], 'environment' => ['APP_SECRET' => 'runtime-secret-fixture']]]);
         GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
         $this->mock(StackSafety::class)->shouldReceive('verify')->once()->andReturn(['ok' => true]);
         Http::fake(function (Request $request) use ($app, $grantee) {
@@ -404,6 +494,8 @@ class CoolifyIntegrationTest extends TestCase
             }
             if ($path === '/api/v1/applications/private-deploy-key') {
                 $this->assertSame('stack-network', $request['destination_uuid']);
+                $this->assertSame('/App/Dockerfile', $request['dockerfile_location']);
+                $this->assertSame('8788', $request['ports_exposes']);
                 $this->assertSame('512m', $request['limits_memory']);
                 $this->assertSame('512m', $request['limits_memory_swap']);
                 $this->assertSame('1', $request['limits_cpus']);
@@ -419,11 +511,29 @@ class CoolifyIntegrationTest extends TestCase
             if ($path === '/api/v1/applications/new-application' && $request->method() === 'GET') {
                 return Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]);
             }
+            if ($path === '/api/v1/applications/new-application/storages') {
+                if ($request->method() === 'GET') {
+                    return Http::response(['persistent_storages' => [], 'file_storages' => []]);
+                }
+                $this->assertSame('POST', $request->method());
+                $this->assertSame('/data', $request['mount_path']);
+                $this->assertSame('persistent', $request['type']);
+                $this->assertSame('olympra-'.str_replace('-', '', $app->id).'-agentos', $request['name']);
+                $this->assertArrayNotHasKey('host_path', $request->data());
+
+                return Http::response([], 201);
+            }
             if ($path === '/api/v1/applications/new-application/envs/bulk') {
                 $secret = collect($request['data'])->firstWhere('key', 'APP_SECRET');
                 $this->assertTrue($secret['is_runtime']);
                 $this->assertFalse($secret['is_buildtime']);
                 $this->assertTrue($secret['is_shown_once']);
+                $url = collect($request['data'])->firstWhere('key', 'OLYMPRA_APP_URL');
+                $this->assertSame('https://demo.example.test', $url['value']);
+                $this->assertTrue($url['is_runtime']);
+                $this->assertTrue($url['is_buildtime']);
+                $origin = collect($request['data'])->firstWhere('key', 'AGENTOS_ORIGIN');
+                $this->assertSame('https://demo.example.test', $origin['value']);
 
                 return Http::response([], 201);
             }
