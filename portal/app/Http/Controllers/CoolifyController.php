@@ -107,7 +107,7 @@ class CoolifyController extends Controller
         $data = $request->validate(['confirm' => 'required|accepted', 'environment' => 'required|in:test,acceptatie,productie']);
         $server = ManagedServer::findOrFail($id);
         abort_if($server->database_host, 422, 'Een databasehost wordt niet aan Coolify gekoppeld.');
-        abort_unless(! $server->isHub() && $server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $server->port === 22
+        abort_unless($this->supportsCoolifyConnection($server)
             && VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
         abort_unless($client->settings()['enabled'], 422, 'Schakel Coolify eerst in.');
 
@@ -183,10 +183,30 @@ class CoolifyController extends Controller
             $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal']));
         }
 
-        return response()->json(['routing' => $routingByEnvironment['test'], 'routingByEnvironment' => $routingByEnvironment, 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $client->settings()['profiles'] ?? [], 'servers' => ManagedServer::all()
-            ->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
-            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values(),
+        $settings = $client->settings();
+        $servers = ManagedServer::all();
+        $deploymentServers = $servers->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
+            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values();
+        $setup = null;
+        if ($request->user()->isSuperUser() && $deploymentServers->isEmpty()) {
+            $provisionedIds = VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->distinct()->pluck('server_id')->flip();
+            $setup = [
+                'coolifyEnabled' => (bool) $settings['enabled'],
+                'servers' => $servers
+                    ->filter(fn (ManagedServer $server) => ! $server->retiring_at && $provisionedIds->has($server->id) && $this->supportsCoolifyConnection($server))
+                    ->map(fn (ManagedServer $server) => ['id' => $server->id, 'name' => $server->name, 'state' => $server->coolify['state'] ?? 'unlinked'])
+                    ->values(),
+            ];
+        }
+
+        return response()->json(['routing' => $routingByEnvironment['test'], 'routingByEnvironment' => $routingByEnvironment, 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $settings['profiles'] ?? [], 'servers' => $deploymentServers, 'deploymentSetup' => $setup,
             'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
+    }
+
+    private function supportsCoolifyConnection(ManagedServer $server): bool
+    {
+        return ! $server->isHub() && ! $server->database_host
+            && $server->ansible_ready && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && $server->port === 22;
     }
 
     public function projects(Request $request): JsonResponse
