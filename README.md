@@ -11,9 +11,8 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Gepubliceerd testpakket: [0.24.2](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.2)**
-
-De functie-uitleg op deze pagina volgt de code op `main`.
+- **Broncode op `main`** · portalversie `0.24.6`. De functie-uitleg hieronder volgt deze broncode.
+- **Gepubliceerd installatiepakket** · [0.24.2 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.2). Bouw met `package.ps1` een installatiepakket als je een nieuwere checkout van `main` wilt installeren.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -74,7 +73,7 @@ GitHub host de broncode en releases van **Olympra zelf**. Applicatiestacks kunne
 | Zabbix | Centrale agentinstellingen en optionele API-hostregistratie | Bestaande externe Zabbix-server/proxy nodig |
 | Coolify | VM-koppeling, GitHub- en GitLab-applicaties, Compose-stacks, bediening en logs | Begrensde set native functies |
 | Stackrechten | Eigenaar plus bekijken/beheren voor gebruikers en groepen | Hostbeheerders kunnen hostdata benaderen |
-| Stackverhuizing | Gecontroleerde cold copy met behouden bron | Ondersteunde lokale named volumes, maximaal 2 GiB samen |
+| Stackverhuizing | Gecontroleerde verhuizing door een superuser, met behoud van brondata | Downtime en maximaal 2 GiB aan ondersteunde lokale named volumes |
 | Branding | Naam, slogan, kleuren, logo en achtergrond | Centrale instellingen |
 | Foreman | Meegenomen in het installatiepakket | Eigen interface, geen automatische RBAC-synchronisatie |
 
@@ -95,7 +94,8 @@ flowchart TB
         Foreman[Foreman en Smart Proxy]
     end
     Web -. optionele SSO .-> Authentik[Bestaande Authentik]
-    Queue --> GitLab[Eigen GitLab]
+    Queue --> Repos[GitHub / GitLab voor applicatiecode]
+    Ansible --> GitLab[GitLab voor eigen playbooks]
     Tofu --> Proxmox[Proxmox-cluster]
     Proxmox --> VMs[Test / Acceptatie / Productie VM’s]
     Ansible --> VMs
@@ -443,18 +443,17 @@ Coolify gebruikt rootful Docker op de deploymenthost. De eerdere rootless deploy
 
 ### Een stack aanmaken en deployen
 
-Voor zelfbediening activeert een Super user op een gereedstaande deployment-VM onder **Stacks & Coolify** de optie waarmee gebruikers met VM-toegang eigen stacks mogen uitrollen. Wijs de VM toe aan de bedoelde gebruikers of groepen. Zij kunnen dan hun eigen GitLab-projecten deployen met een Viewer-account.
+Voor zelfbediening activeert een superuser op een gereedstaande deployment-VM onder **Stacks & Coolify** de optie waarmee gebruikers met VM-toegang eigen stacks mogen uitrollen. Wijs de VM toe aan de bedoelde gebruikers of groepen.
 
-1. Koppel het persoonlijke GitLab-account van de eigenaar.
-2. Kies onder **Stacks** een gekoppelde host en eigenaar.
-3. Kies project, branch, buildtype en bestandspad, eventueel via een standaardstackprofiel.
-4. Reserveer een hostpoort en sla omgevingsvariabelen/secrets op.
-5. Start de deployment en controleer taakresultaat en logs.
-6. Ken als Super user de gewenste gebruikers-/groepsrechten toe.
+1. Open **Stacks → Nieuwe stack uit repository**. Kies de eigenaar en bron. Voor GitLab kan de eigenaar zijn gekoppelde account gebruiken. Bij een GitHub-URL vul je het token voor die repository in. Een fine-grained GitHub-token heeft **Contents: read** nodig om bronbestanden te lezen en **Administration: write** om de alleen-lezen deploysleutel te registreren. Beperk het token tot die repository. [GitHub-documentatie over deploysleutels](https://docs.github.com/en/rest/deploy-keys/deploy-keys#create-a-deploy-key)
+2. Kies de branch en klik op **Bestanden zoeken**. Olympra stelt een geschikt gebruikelijk buildbestand voor. Je kunt ook een bestand uit de lijst kiezen of het pad invullen. Bij Compose toont de voorvertoning de gevonden services, profielen en eventuele validatiefouten.
+3. Kies de deployment-VM, eventuele Compose-profielen en desgewenst een stack-URL. Na het aanmaken toont **Domeinroutering** welke hostpoort Traefik nodig heeft. Een superuser ziet ook de concrete IP-adressen voor de lokale firewallregel.
+4. Controleer de voorvertoning, maak de stack aan en kies **Deployen**. Bekijk daarna de taakstatus en het deploymentlog. Voor een vastgelegd domein past Olympra de Traefik-route toe nadat Coolify de deployment heeft bevestigd.
+5. Geef indien nodig gebruikers of groepen toegang via **Stackrechten instellen**. Beheerrechten op de stack geven toegang tot bediening en logs.
 
-Standaardprofielen staan bij **Instellingen → Coolify en stackprofielen** en leggen project, ref, buildtype en pad vast. Een profiel maakt niet vanzelf voor iedere gebruiker dezelfde repository toegankelijk; diens GitLab-rechten blijven nodig.
+Standaardprofielen staan bij **Instellingen → Coolify en stackprofielen** en leggen project, ref, buildtype en pad vast. Toegang tot de gekozen repository blijft nodig.
 
-Een deployment gebruikt een gecontroleerde GitLab-commit. API-aanvaarding is nog geen geslaagde build: de taak blijft ingediend totdat de engine het resultaat meldt. Start/stop/herstart en logs zijn beschikbaar voor wie de stack mag beheren. Er is geen ingebouwde browsershell.
+Deployments bouwen de gecontroleerde repositorycommit. Een ingediende taak krijgt pas de status **Gereed** nadat Olympra het resultaat heeft bevestigd.
 
 Na een geslaagde deployment toont de stack de Git-commit, de images uit de bronconfiguratie en de op de VM gemeten images met hun digest of lokale image-ID. De meting gebruikt de meegeleverde hosthelper. Werk die helper op bestaande deployment-VM’s bij om ook daar metingen te krijgen. Het stackoverzicht kan op image of digest zoeken.
 
@@ -685,8 +684,7 @@ sequenceDiagram
 
 Voor behoud van dezelfde hostnaam gebruiken Test en Productie dezelfde Traefik-koppeling. Traefik moet de toegewezen TCP-poort op beide VM's kunnen bereiken. Controleer bij applicaties die een vaste hostnaam afdwingen het doel met die hostnaam. De Cloudflare-tunnel blijft naar Traefik wijzen.
 
-De stackpagina en het verhuisplan tonen de firewallregel met Traefik als bron en de hostpoort van de gekozen VM als TCP-bestemming. Superusers zien de concrete IP-adressen. Configureer deze regel in je eigen firewall vóór de routewissel. Sta retourverkeer toe en laat de bronpoort vrij. Olympra toont de benodigde regel en controleert daarmee nog geen bereikbaarheid.
-
+De stackpagina en het verhuisplan tonen de firewallregel met Traefik als bron en de hostpoort van de gekozen VM als TCP-bestemming. Superusers zien de concrete IP-adressen uit de Traefik-koppeling en de VM-inventaris. Configureer de doelregel in je eigen firewall **vóór je de verhuizing start**. Sta retourverkeer toe en laat de bronpoort vrij. Test de verbinding apart nadat de doelstack draait.
 
 Alleen een Super user kan een stack naar een andere gekoppelde host verhuizen. Het is een **cold move met onderbreking**:
 
@@ -980,10 +978,11 @@ Voer vóór productiegebruik deze proeven op een wegwerpopstelling uit:
 6. GitLab-playbooks vastleggen, toegang/software/updates uitvoeren en onbereikbare bron testen.
 7. Kuma-registratie, grafiek, achtergrondinventaris en intervalwijziging controleren.
 8. Zabbix-agent testen; API-registratie afzonderlijk aanzetten en uitschakelen.
-9. Test-VM expliciet aan Coolify koppelen, voorbeeldstack deployen en push/webhook testen.
+9. Koppel een Test-VM aan Coolify, deploy een voorbeeldrepo en push een nieuwe commit. Controleer de updatemelding en voer de update handmatig uit.
 10. Met twee accounts aantonen dat stack A geen beheer/logs van B geeft, ook niet via directe API-verzoeken.
-11. Persistente teller verhogen, stack verhuizen en data controleren vóór afronden; herstel apart testen.
+11. Verhoog een persistente teller, verhuis de stack via Olympra en controleer data en URL. Test ook het herstellen van de bronstack.
 12. Een volledige back-up terugzetten en sleutels, state, configuratie en externe identiteiten controleren.
+13. Verwijder een wegwerpstack via Olympra. Controleer dat de Traefik-route weg is, de naam en poort vrijkomen en het volume bewaard blijft.
 
 ## Publiceren op GitHub
 
