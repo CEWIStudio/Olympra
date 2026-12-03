@@ -103,6 +103,20 @@ class StackRoutingTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_only_superusers_see_local_firewall_addresses_on_the_stack_page(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => null]);
+        app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        $path = '/api/stacks/'.$app->id;
+        $this->actingAs($owner)->getJson($path)->assertOk()->assertJsonMissingPath('routing.firewall');
+        $this->actingAs($this->actor('admin'))->getJson($path)->assertOk()
+            ->assertJsonPath('routing.firewall.source', '192.168.40.10')
+            ->assertJsonPath('routing.firewall.destination', '192.168.40.23')
+            ->assertJsonPath('routing.firewall.port', 20080);
+    }
+
     public function test_foreign_names_and_disabled_routing_cannot_be_reserved(): void
     {
         $owner = $this->actor();

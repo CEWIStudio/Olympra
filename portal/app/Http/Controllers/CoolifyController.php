@@ -177,16 +177,21 @@ class CoolifyController extends Controller
     public function options(Request $request, CoolifyClient $client): JsonResponse
     {
         $routing = app(StackRouting::class);
+        $showFirewall = $request->user()->isSuperUser();
         $routingByEnvironment = [];
         foreach (['test', 'acceptatie', 'productie'] as $environment) {
             $settings = $routing->settings($routing->edgeFor($environment));
             $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal', 'externalOnly']));
+            if ($showFirewall && $settings['enabled']) {
+                $routingByEnvironment[$environment]['traefikHost'] = $settings['host'];
+            }
         }
 
         $settings = $client->settings();
         $servers = ManagedServer::all();
         $deploymentServers = $servers->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
-            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment']])->values();
+            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment'],
+                ...($showFirewall ? ['host' => $server->host] : [])])->values();
         $setup = null;
         if ($request->user()->isSuperUser() && $deploymentServers->isEmpty()) {
             $provisionedIds = VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->distinct()->pluck('server_id')->flip();
@@ -234,6 +239,12 @@ class CoolifyController extends Controller
         $server = ManagedServer::findOrFail($app->server_id);
         $config = $app->provider_data ?? [];
         $move = $user->isSuperUser() ? StackMove::where('application_id', $app->id)->latest()->first() : null;
+        $routing = app(StackRouting::class);
+        $route = $routing->shape($app);
+        if ($route && $user->isSuperUser()) {
+            $route['firewall'] = ['source' => $routing->settings($routing->edgeFor($routing->environmentFor($app)))['host'],
+                'destination' => $server->host, 'port' => $app->port];
+        }
 
         return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'environment' => $server->coolify['environment'] ?? 'test',
             'source' => $config['source'] ?? 'gitlab', 'ports' => $config['ports'] ?? [], 'images' => $config['images'] ?? [],
@@ -245,7 +256,7 @@ class CoolifyController extends Controller
             'status' => $config['status'] ?? ($app->provider_uuid ? 'unknown' : 'not-deployed'), 'statusObservedAt' => $config['statusObservedAt'] ?? null,
             'catalog' => $config['catalog'] ?? null, 'databaseMode' => $config['databaseMode'] ?? 'none', 'resources' => $config['resources'] ?? null,
             'database' => app(StackCatalog::class)->connection($app),
-            'routing' => app(StackRouting::class)->shape($app), 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
+            'routing' => $route, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch,
             'canRouteDirect' => $app->isDirectStack() && app(StackRouting::class)->supportsDirectStack($app),
             'canPromoteImage' => $user->isSuperUser() && $app->isDirectStack()
                 && ($server->coolify['environment'] ?? '') === 'test' && (! empty($config['repositoryRevision']) || ! empty($config['serviceRevisions'])),

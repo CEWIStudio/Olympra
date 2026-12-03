@@ -2782,6 +2782,7 @@ async function stacksPage(page = 'stacks') {
     updateDashboard();
   };
   const routingHint = node('p', undefined, 'muted');
+  const firewallHint = node('p', undefined, 'muted');
   routingHint.id = domain.id+'-help';
   domain.setAttribute('aria-describedby', routingHint.id);
   const routingSettingsLink = routeLink('settings/routing', 'Domeinroutering openen', 'text-link');
@@ -2799,6 +2800,8 @@ async function stacksPage(page = 'stacks') {
       ? 'Je kunt de URL alvast invullen. Stel domeinroutering in voor '+(vmEnvironmentLabels[selected?.environment] || 'deze omgeving')+' voordat je de stack aanmaakt.'
       : 'Vul een hostnaam of HTTPS-URL in onder '+routing.baseDomain+'. Olympra geeft het resulterende adres door als OLYMPRA_APP_URL.';
     routingSettingsLink.hidden = routingEnabled || me.actor.role !== 'admin';
+    firewallHint.hidden = !routingEnabled;
+    firewallHint.textContent = firewallRuleText({source:routing?.traefikHost,destination:selected?.host})+' De gekozen hostpoort staat na het aanmaken op de stackpagina.';
   };
   server.addEventListener('change', updateRouting);
   updateRouting();
@@ -2998,7 +3001,7 @@ async function stacksPage(page = 'stacks') {
   moveFields(0, [repositoryUrl, repositoryToken, owner, profile, project, branch]);
   moveFields(1, [buildPack, path]);
   moveFields(2, [name, server, recipe, databaseMode, container, domain, exposure, publish, dashboard]);
-  domain.closest('.field').append(routingHint, routingSettingsLink);
+  domain.closest('.field').append(routingHint, firewallHint, routingSettingsLink);
   steps[0].append(loadProjects);
   steps[2].append(profileFields, node('p', 'Voor een centrale database kies je een passend catalogusprofiel en een geteste centrale koppeling. Bij eigen Compose-configuratie bepaalt het bestand welke databases starten.', 'muted'),
     resourceFields, instructions, download);
@@ -3363,6 +3366,7 @@ async function stackMovePanel(stack) {
     const move=await api('/stack-moves/'+id);if(!card.isConnected)return;
     result.replaceChildren(node('h3',move.source+' → '+move.target),node('p',labels[move.state] || 'Onbekende status','tag neutral'));
     result.append(table(['Overdracht','Gegevens'],[['Repositorycommit',move.sha.slice(0,12)],['Named volumes',move.volumes.map(volume=>volume.name+' · '+Math.ceil(volume.bytes/1048576)+' MiB').join(', ') || 'Geen'],['Omgevingsvariabelen',move.environmentKeys.join(', ') || 'Geen']]));
+    if (move.firewall) result.append(node('p',firewallRuleText(move.firewall),'monitoring-warning'));
     if(move.state==='failed' && move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
     if(move.state==='planned')result.append(button('Verhuizing uitvoeren',async()=>{if(!confirm('Bronstack stoppen en met downtime verhuizen naar '+move.target+'? Alleen data in de getoonde named volumes worden gekopieerd.'))return;await api('/stack-moves/'+id+'/execute','POST',{confirm:true,downtimeAccepted:true});await showMove(id);},'primary'));
     if(move.state==='awaiting_verification'){
@@ -3376,7 +3380,19 @@ async function stackMovePanel(stack) {
     if(!['planned','completed','cancelled','failed','awaiting_verification','verifying_source','finalizing_route','recovering_source'].includes(move.state))setTimeout(()=>{if(card.isConnected)showMove(id).catch(error=>notice(error.message));},5000);
   }
   if(stack.move && !['completed','cancelled'].includes(stack.move.state))await showMove(stack.move.id);
-  else if(targets.length){const target=selectInput(card,'Doelserver',targets.map(server=>[server.id,server.name+' · '+server.environment]),targets[0].id);card.append(button('Verhuisplan maken',async()=>{const move=await api('/stacks/'+stack.id+'/move-plan','POST',{targetId:target.value});await showMove(move.id);}));}
+  else if(targets.length){
+    const target=selectInput(card,'Doelserver',targets.map(server=>[server.id,server.name+' · '+server.environment]),targets[0].id);
+    if (stack.routing) {
+      const firewall=node('p',undefined,'monitoring-warning');
+      const updateRule=()=>{
+        const destination=targets.find(server=>server.id===target.value);
+        const edge=options.routingByEnvironment?.[destination?.environment];
+        firewall.textContent=firewallRuleText({source:edge?.traefikHost,destination:destination?.host,port:stack.routing.firewall?.port});
+      };
+      target.addEventListener('change',updateRule);updateRule();card.append(firewall);
+    }
+    card.append(button('Verhuisplan maken',async()=>{const move=await api('/stacks/'+stack.id+'/move-plan','POST',{targetId:target.value});await showMove(move.id);}));
+  }
   else card.append(node('p','Koppel eerst een andere deploymenthost aan Coolify.','muted'));
 }
 function stackStatusLabel(status) {
@@ -3420,9 +3436,16 @@ function routingStateLabel(route) {
   const state=({pending:'Nog niet toegepast',applying:'Route wordt geschreven',configured:'Routebestand bevestigd',failed:'Route niet bevestigd · controleer de centrale koppeling'})[route.state] || 'Onbekend';
   return (route.exposure==='external'?'Extern via Cloudflare':'Alleen intern')+' · '+state+(route.appliedExposure==='external'&&route.exposure==='internal'&&route.state!=='configured'?' · LET OP: de laatst bevestigde route is nog extern':'');
 }
+function firewallRuleText(rule = {}) {
+  const source = rule.source ? 'Traefik '+rule.source : 'Traefik';
+  const target = rule.destination || 'de gekozen deployment-VM';
+  const port = rule.port ? ' op bestemmingspoort '+rule.port : ' op de toegewezen hostpoort';
+  return 'Lokale firewall: sta TCP toe van '+source+' naar '+target+port+'. Laat de bronpoort vrij en sta retourverkeer toe.';
+}
 async function stackRoutingPanel(data, direct = false) {
   const section=panel('Domeinroutering');root.append(section);
   const status=node('p',routingStateLabel(data.routing),'muted');status.dataset.routingStatus='true';section.append(status);
+  if (data.routing) section.append(node('p',firewallRuleText(data.routing.firewall),'muted'));
   if (direct && data.canManage && !data.routing) {
     section.append(node('p','Olympra past het domein toe zodra Coolify bevestigt dat de stack draait.','muted'));
   }
