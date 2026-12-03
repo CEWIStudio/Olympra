@@ -19,6 +19,7 @@ class ExistingProxmoxVmTest extends TestCase
         $admin = User::factory()->create(['subject' => 'local:existing-vm-admin', 'role' => 'admin']);
         $server = ManagedServer::create([
             'name' => 'Existing VM', 'host' => '192.0.2.20', 'port' => 22, 'ssh_user' => 'olympra-apps',
+            'groups' => [], 'subjects' => [],
             'external_cluster' => str_repeat('a', 64), 'external_identity' => str_repeat('b', 64), 'external_vmid' => 1306,
         ]);
 

@@ -151,6 +151,8 @@ class OpenTofuTest extends TestCase
         $taskFailed = false;
         $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
         $this->postJson('/api/monitoring/servers/'.$server->id.'/register')->assertConflict();
+        $this->postJson($path, $input)->assertTooManyRequests();
+        $this->travel(61)->seconds();
         $this->postJson($path, $input)->assertOk()->assertJsonPath('state', 'pending');
         $this->assertNotNull($server->fresh()->retiring_at);
         $this->assertDatabaseHas('kuma_monitors', ['id' => 25]);

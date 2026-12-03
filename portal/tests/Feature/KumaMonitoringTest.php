@@ -187,7 +187,8 @@ class KumaMonitoringTest extends TestCase
         $this->assertCount(1, $adds);
         $this->assertSame('http', $adds[0]['type']);
         $this->assertSame('http://app:8000/up', $adds[0]['url']);
-        $this->assertSame('Olympra-hub [olympra:'.$hub->id.']', $adds[0]['name']);
+        $this->assertSame('Olympra-hub', $adds[0]['name']);
+        $this->assertStringContainsString('[olympra:'.$hub->id.']', $adds[0]['description']);
         $this->assertSame('registered', $hub->fresh()->kuma_registration_state);
         $this->assertSame($hub->id, KumaMonitor::findOrFail(101)->server_id);
         $this->assertDatabaseCount('vm_provisions', 0);

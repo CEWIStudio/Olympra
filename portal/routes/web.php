@@ -38,7 +38,7 @@ Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::cla
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
 Route::get('/branding/pgadmin.css', [BrandingController::class, 'pgAdminCss']);
 Route::get('/branding/adminer.css', [BrandingController::class, 'adminerCss']);
-Route::get('/health', fn () => response()->json(['status' => 'ok']));
+Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMiddleware(\App\Http\Middleware\ApplyPublicUrl::class);
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
 Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,1'])->group(function (): void {
