@@ -124,6 +124,31 @@ class StackRouting
         }
     }
 
+    public function withdraw(Application $app): void
+    {
+        Cache::lock('edge-routing-write', 60)->block(2, function () use ($app): void {
+            $route = StackRoute::find($app->id);
+            if (! $route || $route->state === 'withdrawn') {
+                return;
+            }
+            if ($route->sequence === 0) {
+                $route->update(['state' => 'withdrawn']);
+
+                return;
+            }
+            $settings = $this->settings($this->edgeFor($this->environmentFor($app)));
+            abort_unless(hash_equals($settings['verified'], $this->fingerprint($settings)), 409, 'Bevestig de oorspronkelijke Traefik-koppeling voordat je de route intrekt.');
+            $route->update(['sequence' => $route->state === 'withdrawing' ? $route->sequence : $route->sequence + 1, 'state' => 'withdrawing']);
+            $payload = ['action' => 'withdraw', 'stack' => $app->id, 'sequence' => $route->sequence,
+                'domain' => $route->domain, 'host' => $route->applied_host ?? ManagedServer::findOrFail($app->server_id)->host,
+                'port' => $app->port, 'exposure' => $route->exposure];
+            $result = app(RoutingTransport::class)->send($settings, $payload);
+            abort_unless(($result['stack'] ?? null) === $app->id && ($result['sequence'] ?? null) === $route->sequence
+                && ($result['checksum'] ?? '') === hash('sha256', "{\"http\":{}}\n"), 502, 'Traefik heeft het intrekken van de route niet bevestigd.');
+            $route->update(['state' => 'withdrawn', 'applied_exposure' => null, 'applied_host' => null, 'checksum' => $result['checksum']]);
+        });
+    }
+
     public function apply(Application $app, ?ManagedServer $target = null, ?StackMove $cutover = null, bool $restoreSource = false, bool $firstPublication = false): void
     {
         if (! StackRoute::find($app->id)) {
@@ -132,6 +157,7 @@ class StackRouting
             return;
         }
         Cache::lock('edge-routing-write', 60)->block(2, function () use ($app, $target, $cutover, $restoreSource, $firstPublication): void {
+            abort_if(! empty(Application::findOrFail($app->id)->provider_data['deleting']), 409, 'De stack wordt verwijderd.');
             if ($firstPublication) {
                 $current = Application::find($app->id);
                 $route = StackRoute::find($app->id);
@@ -146,6 +172,7 @@ class StackRouting
                 409, 'Rond eerst de onderbroken routewissel van deze verhuizing af.');
             $server = $target ?? ManagedServer::findOrFail(Application::findOrFail($app->id)->server_id);
             $route = StackRoute::findOrFail($app->id);
+            abort_if(in_array($route->state, ['withdrawing', 'withdrawn'], true), 409, 'De stackroute wordt verwijderd.');
             $this->assertMoveEdge($app, $server);
             $environment = $server->coolify['environment'] ?? 'test';
             $settings = $this->active($route->exposure === 'external', $environment);

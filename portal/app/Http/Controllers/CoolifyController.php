@@ -219,10 +219,11 @@ class CoolifyController extends Controller
         return response()->json(GitLab::forUser($owner)->projects((string) $request->query('search', '')));
     }
 
-    private function stack(Request $request, string $id, bool $write = false): Application
+    private function stack(Request $request, string $id, bool $write = false, bool $deleting = false): Application
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
         abort_unless($write ? $app->manageableBy($request->user()) : $app->visibleTo($request->user()), 404);
+        abort_if($write && ! $deleting && ! empty($app->provider_data['deleting']), 409, 'Rond de verwijdering van deze stack af.');
         abort_if($write && StackMove::where('application_id', $id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Er loopt een niet-afgeronde stackverhuizing.');
 
         return $app;
@@ -255,6 +256,7 @@ class CoolifyController extends Controller
             'productionRelease' => ! $app->isDirectStack() && ($server->coolify['environment'] ?? '') === 'test'
                 && ($config['databaseMode'] ?? '') === 'central' && ! empty($config['catalog']),
             'promotedProduction' => isset($config['promotionSource']),
+            'deleting' => ! empty($config['deleting']),
             'url' => app(StackRouting::class)->shape($app)['url'] ?? (($config['buildPack'] ?? '') === 'dockerfile' ? 'http://'.$server->host.':'.$app->port : null)];
     }
 
@@ -457,7 +459,7 @@ class CoolifyController extends Controller
 
     private function assertActiveStack(Application $app): void
     {
-        abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor GitLab-stacks.');
+        abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor repositorystacks.');
         $status = $app->provider_data;
         abort_unless(str_starts_with($status['status'] ?? '', 'running') && ! empty($status['statusObservedAt'])
             && \Carbon\CarbonImmutable::parse($status['statusObservedAt'])->gt(now()->subMinutes(2)), 409, 'Deze stack heeft geen recente actieve status.');
@@ -467,6 +469,7 @@ class CoolifyController extends Controller
     {
         $app = $this->stack($request, $id, true);
         $this->assertActiveStack($app);
+        abort_if(isset($app->provider_data['promotionSource']), 422, 'Controleer updates via de gekoppelde Test-stack.');
         $release = $this->latestRelease($app);
         abort_unless($release && $release->sha, 409, 'Er is geen bevestigde deployment om te vergelijken.');
         $owner = User::findOrFail($app->user_id);
@@ -803,6 +806,39 @@ class CoolifyController extends Controller
         return response()->json(['id' => $app->id], 201);
     }
 
+    public function destroy(Request $request, string $id, CoolifyClient $client, CoolifyIntegration $integration, StackRouting $routing): JsonResponse
+    {
+        $this->admin($request);
+        $request->validate(['confirm' => 'required|accepted']);
+        Cache::lock('stack-reservation', 180)->block(2, function () use ($request, $id, $client, $integration, $routing): void {
+            $app = $this->stack($request, $id, true, true);
+            abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de actieve deployment klaar is.');
+            $config = $app->provider_data;
+            $remote = $app->provider_uuid ? $integration->remote($app, ! empty($config['deleting'])) : null;
+            abort_if(! $app->provider_uuid && ($config['stage'] ?? 'new') !== 'new', 409, 'Controleer eerst de onvoltooide inrichting in Coolify.');
+            $app->update(['provider_data' => [...$config, 'deleting' => true], 'auto_deploy' => false]);
+            $routing->withdraw($app);
+            if ($remote !== null) {
+                abort_if(! empty($config['deleteRequestedAt']) && now()->diffInSeconds(\Carbon\CarbonImmutable::parse($config['deleteRequestedAt']), true) < 300,
+                    409, 'Coolify verwerkt de verwijdering nog. Ververs en probeer later opnieuw.');
+                $resource = $app->isDirectStack() ? '/services/' : '/applications/';
+                $client->request('DELETE', $resource.$client->id($app->provider_uuid)
+                    .'?delete_volumes=false&delete_backups=false&delete_connected_networks=false&docker_cleanup=false', allowMissing: true);
+                $app->update(['provider_data' => [...$app->provider_data, 'deleteRequestedAt' => now()->toIso8601String()]]);
+                abort_if($integration->remote($app, true) !== null, 409, 'Coolify verwerkt de verwijdering. Gebruik Verwijdering afronden zodra Coolify klaar is.');
+            }
+            DB::transaction(function () use ($app, $request, $id): void {
+                \App\Models\StackRoute::whereKey($id)->delete();
+                $app->update(['slug' => 'retired-'.$id, 'port' => null, 'provider_uuid' => null, 'webhook_secret_hash' => null,
+                    'provider_data' => ['retiredName' => $app->slug]]);
+                $app->delete();
+                AuditEvent::record($request->user()->subject, 'coolify.stack.deleted', $id);
+            });
+        });
+
+        return response()->json(['state' => 'deleted']);
+    }
+
     public function action(Request $request, string $id): JsonResponse
     {
         $app = $this->stack($request, $id, true);
@@ -813,16 +849,25 @@ class CoolifyController extends Controller
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
         abort_if($app->isDirectStack() && (! $request->user()->isSuperUser() || isset($data['expectedCommit'])), 403);
         $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forApplication($app)->commit($app->project, $app->provider_data['branch']) : null;
+        if ($sha && ! isset($data['expectedCommit'])) {
+            $deployed = $this->latestRelease($app)?->sha;
+            abort_if($deployed && $deployed !== $sha, 409, 'Er is een nieuwe repositorycommit. Controleer die onder Repository-update en kies Update uitvoeren.');
+        }
         if (isset($data['expectedCommit'])) {
             $this->assertActiveStack($app);
             $server = ManagedServer::findOrFail($app->server_id);
-            abort_unless(($server->coolify['environment'] ?? 'test') === $data['environment'] && $sha === $data['expectedCommit'], 409, 'De omgeving of GitLab-commit is gewijzigd. Controleer opnieuw.');
+            abort_unless(($server->coolify['environment'] ?? 'test') === $data['environment'] && $sha === $data['expectedCommit'], 409, 'De omgeving of repositorycommit is gewijzigd. Controleer opnieuw.');
             $release = $this->latestRelease($app);
             abort_unless($release?->sha && $release->sha !== $sha, 409, 'Geen eerdere deployment gevonden of deze commit is al gedeployd.');
         }
-        abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Er loopt al een stacktaak.');
-        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $request->user()->id,
-            'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued']);
+        $job = Cache::lock('stack-reservation', 20)->block(2, function () use ($request, $id, $app, $data, $sha): Deployment {
+            $current = $this->stack($request, $id, true);
+            abort_unless($current->server_id === $app->server_id && $current->provider_uuid === $app->provider_uuid, 409, 'De stackkoppeling is gewijzigd.');
+            abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Er loopt al een stacktaak.');
+
+            return Deployment::create(['server_id' => $current->server_id, 'application_id' => $id, 'user_id' => $request->user()->id,
+                'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued']);
+        });
         RunDeployment::dispatch($job->id);
         AuditEvent::record($request->user()->subject, 'coolify.stack.'.$data['action'].'.queued', $app->id);
 

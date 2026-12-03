@@ -3241,18 +3241,64 @@ async function stackPage(id) {
   if(data.url){const link=node('a','Applicatie openen ↗','button');link.href=data.url;link.target='_blank';link.rel='noopener noreferrer';overview.append(link);}
   const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');grid.append(jobs);const jobList=node('div');jobs.append(jobList);const showJobs=rows=>jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',statusTag(job.state),...(data.canManage?[button('Deploymentlog',async()=>{const details=await api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,details.logs);})]:[])])):node('p','Nog geen deployment gestart.','muted'));showJobs(data.jobs);
   if(data.maintenance)root.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
-  if(data.canManage && !data.maintenance){const controls=panel('Beheren');root.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
+  if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');root.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
     actions.append(button('Logs bekijken',async()=>{const result=await api('/stacks/'+id+'/logs');openStackLogs(data.name,result.logs);}));
-    if (data.repositoryProvider !== 'github' && !data.promotedProduction) {
-    const automation=append(node('details'),node('summary','Automatisch deployen na een GitLab-push'));controls.append(automation);const autoBranch=field(automation,'GitLab-branch voor auto-deploy',data.autoBranch || data.branch);automation.append(button(data.autoDeploy?'Webhook vernieuwen':'Auto-deploy inschakelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:true,branch:autoBranch.value});notice('GitLab-webhook ingesteld.');}));if(data.autoDeploy)automation.append(button('Auto-deploy uitschakelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:false});notice('Auto-deploy uitgeschakeld.');}));
+    if (data.autoDeploy && data.repositoryProvider !== 'github' && !data.promotedProduction) {
+      controls.append(button('Oude GitLab-webhook ontkoppelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:false});await stackPage(id);}));
     }
     const environment=append(node('details'),node('summary','Omgevingsvariabelen en secrets'));controls.append(environment);const values=field(environment,'Nieuwe waarden · KEY=VALUE per regel','','textarea');environment.append(node('p','Bestaande secretwaarden worden niet teruggelezen. Na opslaan moet je opnieuw deployen om wijzigingen toe te passen.','muted'),button('Waarden veilig opslaan',async()=>{const variables=values.value.split('\n').filter(line=>line.trim()).map(line=>{const split=line.indexOf('=');if(split<1)throw new Error('Gebruik KEY=VALUE per regel.');return {key:line.slice(0,split),value:line.slice(split+1)};});await api('/stacks/'+id+'/environment','PUT',{variables});values.value='';notice('Omgevingsvariabelen opgeslagen.');}));
+  }
+  if (data.canManage && !data.maintenance && !data.deleting && data.release?.commit && data.branch && !data.promotedProduction) {
+    const updates = panel('Repository-update');
+    const result = node('div');
+    root.append(updates);
+    async function checkUpdate() {
+      try {
+        const update = await api('/stacks/'+id+'/update-candidate');
+        if (!updates.isConnected) return;
+        result.replaceChildren(node('p', update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
+        if (update.validationError) result.append(node('p', update.validationError, 'monitoring-warning'));
+        if (update.available && !update.validationError) {
+          result.append(button('Update uitvoeren', async () => {
+            await api('/stacks/'+id+'/actions','POST',{action:'deploy',expectedCommit:update.candidate,environment:data.environment});
+            notice('Repository-update ingepland.');
+            await stackPage(id);
+          }, 'primary'));
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError' && updates.isConnected) result.replaceChildren(node('p',error.message,'muted'));
+      }
+    }
+    updates.append(result,button('Op update controleren',checkUpdate));
+    checkUpdate();
+    const refreshUpdates = async () => {
+      if (!updates.isConnected) return;
+      await checkUpdate();
+      if (updates.isConnected) setTimeout(refreshUpdates,60000);
+    };
+    setTimeout(refreshUpdates,60000);
+  }
+  if (data.canAssign && !data.maintenance) {
+    const removal = panel('Stack verwijderen');
+    removal.append(node('p','Olympra trekt de Traefik-route in en verwijdert de Coolify-stack. Docker-volumes, back-ups en Cloudflare-regels blijven beschikbaar.','muted'));
+    removal.append(button(data.deleting?'Verwijdering afronden':'Stack verwijderen',async()=>{
+      if (!confirm('Stack '+data.name+' verwijderen? De applicatie en Traefik-route verdwijnen. Volumes en back-ups blijven bewaard.')) return;
+      try {
+        await api('/stacks/'+id,'DELETE',{confirm:true});
+        navigate('stacks');
+        notice('Stack verwijderd.');
+      } catch (error) {
+        await stackPage(id);
+        notice(error.message);
+      }
+    },'danger'));
+    root.append(removal);
   }
   if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));root.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+groupLabel(name),[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}
   await stackRoutingPanel(data);
   await stackResourcePanel(data);
-  if(data.canAssign)await stackMovePanel(data);
+  if(data.canAssign && !data.deleting && data.branch)await stackMovePanel(data);
   const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status);showJobs(latest.jobs);showRelease(latest.release);const routeState=root.querySelector('[data-routing-status]');if(routeState)routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name,logs) {
@@ -3264,7 +3310,7 @@ function openStackLogs(name,logs) {
 async function stackMovePanel(stack) {
   const section=append(node('details'),node('summary','Verhuizen of uitrollen naar Productie'));root.append(section);
   const card=panel('Gecontroleerd verhuizen');section.append(card);
-  card.append(node('p','Deze cold-copy stopt de bronstack en kopieert de configuratie, secrets en eigen named volumes. Daarna deployt het doel dezelfde GitLab-commit. Na jouw controle schakelt Olympra de koppeling om. Brondata en archieven blijven behouden. Er is downtime.','muted'));
+  card.append(node('p','De verhuizing stopt de bronstack en kopieert de configuratie, secrets en eigen named volumes. Daarna deployt het doel dezelfde repositorycommit. Na jouw controle schakelt Olympra de stackkoppeling en Traefik-route om. Brondata en archieven blijven behouden. Er is downtime.','muted'));
   card.append(node('p','Ondersteund: lokale named volumes tot samen 2 GiB. Bindmounts, anonieme volumes en data in de beschrijfbare containerlaag vragen een afzonderlijke migratie. Externe databases en DNS worden hiermee niet verhuisd.','muted'));
   const options=await api('/stack-options');const targets=options.servers.filter(server=>server.id!==stack.serverId);const result=node('div');card.append(result);
   const productionTargets = targets.filter(server => server.environment === 'productie');
@@ -3316,7 +3362,7 @@ async function stackMovePanel(stack) {
   async function showMove(id) {
     const move=await api('/stack-moves/'+id);if(!card.isConnected)return;
     result.replaceChildren(node('h3',move.source+' → '+move.target),node('p',labels[move.state] || 'Onbekende status','tag neutral'));
-    result.append(table(['Overdracht','Gegevens'],[['GitLab-commit',move.sha.slice(0,12)],['Named volumes',move.volumes.map(volume=>volume.name+' · '+Math.ceil(volume.bytes/1048576)+' MiB').join(', ') || 'Geen'],['Omgevingsvariabelen',move.environmentKeys.join(', ') || 'Geen']]));
+    result.append(table(['Overdracht','Gegevens'],[['Repositorycommit',move.sha.slice(0,12)],['Named volumes',move.volumes.map(volume=>volume.name+' · '+Math.ceil(volume.bytes/1048576)+' MiB').join(', ') || 'Geen'],['Omgevingsvariabelen',move.environmentKeys.join(', ') || 'Geen']]));
     if(move.state==='failed' && move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
     if(move.state==='planned')result.append(button('Verhuizing uitvoeren',async()=>{if(!confirm('Bronstack stoppen en met downtime verhuizen naar '+move.target+'? Alleen data in de getoonde named volumes worden gekopieerd.'))return;await api('/stack-moves/'+id+'/execute','POST',{confirm:true,downtimeAccepted:true});await showMove(id);},'primary'));
     if(move.state==='awaiting_verification'){

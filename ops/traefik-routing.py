@@ -54,7 +54,7 @@ def atomic(path, content, mode):
             os.unlink(temporary)
 
 def handle(payload, config):
-    require(isinstance(payload, dict) and payload.get('action') in ('ping', 'apply'))
+    require(isinstance(payload, dict) and payload.get('action') in ('ping', 'apply', 'withdraw'))
     base = config['baseDomain']
     entrypoint = config['entryPoint']
     dynamic = Path(config['directory'])
@@ -77,7 +77,7 @@ def handle(payload, config):
     name = 'olympra-' + stack
     document = {'http': {'routers': {name: {'rule': 'Host(`' + domain + '`)', 'entryPoints': [entrypoint], 'service': name}},
                          'services': {name: {'loadBalancer': {'passHostHeader': True, 'servers': [{'url': 'http://' + str(address) + ':' + str(payload['port'])}]}}}}}
-    if config.get('externalOnly') and payload['exposure'] == 'internal':
+    if payload['action'] == 'withdraw' or (config.get('externalOnly') and payload['exposure'] == 'internal'):
         document = {'http': {}}
     content = (json.dumps(document, sort_keys=True, separators=(',', ':')) + '\n').encode()
     checksum = hashlib.sha256(content).hexdigest()

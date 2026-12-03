@@ -417,6 +417,7 @@ YAML;
 
         $this->actingAs($owner)->getJson($base.'/update-candidate')->assertOk()
             ->assertJsonPath('deployed', $deployed)->assertJsonPath('candidate', $candidate)->assertJsonPath('available', true);
+        $this->postJson($base.'/actions', ['action' => 'deploy'])->assertConflict();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $deployed, 'environment' => 'test'])->assertConflict();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'productie'])->assertConflict();
         Queue::assertNothingPushed();
