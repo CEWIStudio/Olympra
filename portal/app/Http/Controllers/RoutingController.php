@@ -170,24 +170,34 @@ class RoutingController extends Controller
     {
         abort_unless($request->user()->isSuperUser(), 403);
         $edge = $this->edge($request);
-        $input = $request->validate(['confirm' => 'required|accepted', 'token' => 'required|string|max:512',
-            'accountId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'zoneId' => ['required', 'regex:/^[a-f0-9]{32}$/D'], 'tunnelId' => 'required|uuid',
+        $input = $request->validate(['confirm' => 'required|accepted', 'existingOnly' => 'sometimes|boolean']);
+        $existingOnly = (bool) ($input['existingOnly'] ?? false);
+        $required = $existingOnly ? 'nullable' : 'required';
+        $input += $request->validate(['token' => [$required, 'string', 'max:512'],
+            'accountId' => [$required, 'regex:/^[a-f0-9]{32}$/D'], 'zoneId' => [$required, 'regex:/^[a-f0-9]{32}$/D'], 'tunnelId' => [$required, 'uuid'],
             'hostname' => ['nullable', 'max:253', 'regex:/^[a-z0-9.-]+$/D'],
             'service' => ['required', 'regex:/^http:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}:(?:80|8088)$/D']]);
+        abort_if(empty($input['hostname']) && $existingOnly, 422, 'Vul de bestaande Cloudflare-hostnaam in.');
         abort_if(empty($input['hostname']) && ! str_ends_with($input['service'], ':8088'), 422, 'Gebruik voor een wildcard de aparte Traefik-ingang op poort 8088.');
-        $result = Cache::lock('edge-routing-write', 180)->block(2, function () use ($input, $routing, $cloudflare, $edge): array {
+        $result = Cache::lock('edge-routing-write', 180)->block(2, function () use ($input, $existingOnly, $routing, $cloudflare, $edge): array {
             $values = $routing->settings($edge);
             abort_unless($values['verified'] === $routing->fingerprint($values), 422, 'Test eerst de opgeslagen edge-koppeling.');
             abort_if(! empty($values['externalOnly']) && parse_url($input['service'], PHP_URL_PORT) !== $values['externalPort'],
                 422, 'Gebruik de tunnelpoort die bij de automatische Traefik-koppeling is gevonden.');
             abort_if($values['cloudflareReady'] && ($values['cloudflare']['hostname'] ?? null) !== ($input['hostname'] ?? null),
                 409, 'Gebruik een aparte Traefik-koppeling om het eerder bevestigde Cloudflare-bereik te behouden.');
-            $result = empty($input['hostname']) ? $cloudflare->prepare($input, $values) : $cloudflare->verifyHostname($input, $values);
+            if ($existingOnly) {
+                abort_unless(preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.'.preg_quote($values['baseDomain'], '/').'$/D', $input['hostname']),
+                    422, 'Kies één bestaande hostnaam onder de ingestelde domeinbasis.');
+                $result = ['hostname' => $input['hostname'], 'service' => $input['service'], 'operatorConfirmed' => true];
+            } else {
+                $result = empty($input['hostname']) ? $cloudflare->prepare($input, $values) : $cloudflare->verifyHostname($input, $values);
+            }
             $this->persist([...$values, 'cloudflareReady' => true, 'cloudflare' => $result], $edge);
 
             return $result;
         });
-        AuditEvent::record($request->user()->subject, 'routing.cloudflare.prepared');
+        AuditEvent::record($request->user()->subject, $existingOnly ? 'routing.cloudflare.hostname.confirmed' : 'routing.cloudflare.prepared');
 
         return response()->json(['ok' => true, ...$result]);
     }

@@ -199,7 +199,10 @@ class StackRoutingTest extends TestCase
             '*/deployments/deploy-fixture' => Http::response(['application_id' => 1, 'deployment_uuid' => 'deploy-fixture', 'status' => 'finished', 'commit' => $sha]),
             '*/servers/'.$server->coolify['uuid'] => Http::response(['ip' => $server->host, 'user' => 'olympra-coolify',
                 'settings' => ['is_reachable' => true, 'is_usable' => true]]),
-            '*/applications/'.$app->provider_uuid => Http::response(['id' => 1, 'description' => 'Olympra managed '.$app->id,
+            '*/deployments/applications/'.$app->provider_uuid => Http::response(['deployments' => [
+                ['deployment_uuid' => 'deploy-fixture', 'commit' => $sha, 'status' => 'finished'],
+            ]]),
+            '*/applications/'.$app->provider_uuid => Http::response(['description' => 'Olympra managed '.$app->id,
                 'destination' => ['server' => ['uuid' => $server->coolify['uuid']]]]),
         ]);
         $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id, 'action' => 'deploy', 'state' => 'submitted',
@@ -406,6 +409,23 @@ class StackRoutingTest extends TestCase
     {
         return ['confirm' => true, 'token' => 'transient-cloudflare-fixture', 'accountId' => str_repeat('a', 32), 'zoneId' => str_repeat('b', 32),
             'tunnelId' => '11111111-1111-4111-8111-111111111111', 'service' => 'http://traefik:8088'];
+    }
+
+    public function test_admin_can_confirm_one_existing_hostname_without_cloudflare_api_access(): void
+    {
+        $settings = [...$this->configure(), 'cloudflareReady' => false];
+        Setting::saveCurrent([...Setting::current(), 'routing' => $settings]);
+        Http::fake();
+        $input = ['confirm' => true, 'existingOnly' => true, 'service' => 'http://traefik:80'];
+        $this->actingAs($this->actor())->postJson('/api/routing/cloudflare', [...$input, 'hostname' => 'agent.apps.example.test'])->assertForbidden();
+        $this->actingAs($this->actor('admin'))->postJson('/api/routing/cloudflare', $input)->assertUnprocessable();
+        $this->postJson('/api/routing/cloudflare', [...$input, 'hostname' => '*.apps.example.test'])->assertUnprocessable();
+        $this->postJson('/api/routing/cloudflare', [...$input, 'hostname' => 'agent.apps.example.test'])->assertOk()
+            ->assertJsonPath('operatorConfirmed', true);
+        $routing = app(StackRouting::class);
+        $this->assertSame('agent.apps.example.test', $routing->domain('agent.apps.example.test', 'external'));
+        $this->assertTrue($routing->settings()['cloudflareReady']);
+        Http::assertNothingSent();
     }
 
     public function test_existing_cloudflare_hostname_on_port_80_enables_only_its_traefik_route(): void
