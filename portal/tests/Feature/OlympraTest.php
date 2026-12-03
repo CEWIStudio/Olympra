@@ -57,7 +57,9 @@ class OlympraTest extends TestCase
         $url = 'https://olympra.example.test';
         $payload = [...Setting::current(), 'publicUrl' => $url.'/'];
 
-        $this->actingAs($this->person('operator'))->postJson('/api/settings', $payload)->assertForbidden();
+        $operator = $this->person('operator');
+        $operator->update(['subject' => 'local:operator']);
+        $this->actingAs($operator)->postJson('/api/settings', $payload)->assertForbidden();
         $this->actingAs($this->person('admin', 'admin'));
         $this->postJson('/api/settings', [...$payload, 'publicUrl' => $url.'/login'])->assertJsonValidationErrors('publicUrl');
         $this->postJson('/api/settings', $payload)->assertOk();
