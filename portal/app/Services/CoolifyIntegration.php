@@ -407,8 +407,10 @@ class CoolifyIntegration
                 if ($state === 'succeeded') {
                     $actualCommit = $remote['commit'] ?? null;
                     $providerApplication = $this->remote($app);
-                    if (! is_string($actualCommit) || $actualCommit !== $job->sha
-                        || (string) ($providerApplication['id'] ?? '') !== (string) $remote['application_id']) {
+                    $sameApplication = isset($providerApplication['id'])
+                        ? (string) $providerApplication['id'] === (string) $remote['application_id']
+                        : $this->deploymentInApplicationHistory($app, $remote);
+                    if (! is_string($actualCommit) || $actualCommit !== $job->sha || ! $sameApplication) {
                         $job->update(['state' => 'unconfirmed', 'result' => [...$job->result,
                             'observedAt' => now()->toIso8601String(),
                             'error' => 'Coolify bevestigt de aangevraagde commit of applicatie niet.']]);
@@ -435,6 +437,16 @@ class CoolifyIntegration
         }
 
         return $count;
+    }
+
+    private function deploymentInApplicationHistory(Application $app, array $deployment): bool
+    {
+        $history = $this->client->request('GET', '/deployments/applications/'.$this->client->id($app->provider_uuid));
+
+        return collect($history['deployments'] ?? [])->contains(fn ($record) => is_array($record)
+            && ($record['deployment_uuid'] ?? null) === $deployment['deployment_uuid']
+            && ($record['commit'] ?? null) === ($deployment['commit'] ?? null)
+            && ($record['status'] ?? null) === 'finished');
     }
 
     public function refreshStatuses(): int
