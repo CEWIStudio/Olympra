@@ -685,6 +685,8 @@ sequenceDiagram
 
 Voor behoud van dezelfde hostnaam gebruiken Test en Productie dezelfde Traefik-koppeling. Traefik moet de toegewezen TCP-poort op beide VM's kunnen bereiken. Controleer bij applicaties die een vaste hostnaam afdwingen het doel met die hostnaam. De Cloudflare-tunnel blijft naar Traefik wijzen.
 
+De stackpagina en het verhuisplan tonen de firewallregel met Traefik als bron en de hostpoort van de gekozen VM als TCP-bestemming. Superusers zien de concrete IP-adressen. Configureer deze regel in je eigen firewall vóór de routewissel. Sta retourverkeer toe en laat de bronpoort vrij. Olympra toont de benodigde regel en controleert daarmee nog geen bereikbaarheid.
+
 
 Alleen een Super user kan een stack naar een andere gekoppelde host verhuizen. Het is een **cold move met onderbreking**:
 

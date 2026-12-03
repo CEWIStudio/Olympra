@@ -26,12 +26,17 @@ class StackMoveController extends Controller
     private function shape(StackMove $move): array
     {
         $plan = $move->plan;
+        $routing = app(\App\Services\StackRouting::class);
+        $stack = Application::findOrFail($move->application_id);
+        $target = ManagedServer::findOrFail($move->target_id);
 
         return ['id' => $move->id, 'state' => $move->state, 'source' => ManagedServer::findOrFail($move->source_id)->name,
-            'target' => ManagedServer::findOrFail($move->target_id)->name, 'sha' => $plan['sha'],
+            'target' => $target->name, 'sha' => $plan['sha'],
             'volumes' => array_map(fn ($volume) => ['name' => $volume['suffix'], 'bytes' => $volume['bytes']], $plan['volumes']['volumes']),
             'environmentKeys' => array_column($plan['environment'], 'key'), 'result' => $move->result,
-            'targetUrl' => 'http://'.ManagedServer::findOrFail($move->target_id)->host.':'.Application::findOrFail($move->application_id)->port,
+            'targetUrl' => 'http://'.$target->host.':'.$move->target_port,
+            'firewall' => $routing->shape($stack) ? ['source' => $routing->settings($routing->edgeFor($target->coolify['environment'] ?? 'test'))['host'],
+                'destination' => $plan['targetHost'] ?? $target->host, 'port' => $move->target_port] : null,
             'expiresAt' => $plan['expiresAt']];
     }
 
