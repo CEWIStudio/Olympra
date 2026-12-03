@@ -2,16 +2,18 @@
 
 **Olympra** combineert **Olympus**, de berg waar volgens de Griekse mythologie de goden woonden, met **infra**, kort voor infrastructuur. De naam verwijst naar wat de hub biedt: één plek vanwaar je je servers, applicaties en databases overziet en beheert.
 
-Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit één hub rol je VM’s uit op Proxmox, beheer je Linux-servers en deploy je applicaties vanuit GitLab.
+Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit één hub rol je VM’s uit op Proxmox, beheer je Linux-servers en deploy je applicaties vanuit GitHub, GitLab of een Docker-image via Coolify.
 
 - **Servers** · Richt VM’s in met OpenTofu en Ansible en beheer SSH- en sudo-toegang per server.
-- **Applicaties** · Rol GitLab-projecten en Docker-stacks uit via Coolify en volg hun status.
+- **Applicaties** · Rol repositorystacks en Docker-stacks uit via Coolify. Controleer updates, beheer toegang en verhuis ondersteunde stacks tussen omgevingen.
 - **Databases voor Test** · Laat gebruikers hun eigen PostgreSQL-databases aanmaken en beheren via pgAdmin.
 - **Monitoring** · Bekijk beschikbaarheid via Uptime Kuma en koppel desgewenst een bestaande Zabbix-server.
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-**Pakketversie 0.24.2 · Ontwikkel- en testversie**
+**Gepubliceerd testpakket: [0.24.2](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.2)**
+
+De functie-uitleg op deze pagina volgt de code op `main`.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -30,6 +32,7 @@ Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configurati
 - [Stackcatalogus en centrale database](#stackcatalogus-en-centrale-database)
 - [Domeinroutering voor stacks](#domeinroutering-voor-stacks)
 - [Stacks verhuizen](#stacks-verhuizen)
+- [Stack verwijderen](#stack-verwijderen)
 - [Monitoring en inventarisatie](#monitoring-en-inventarisatie)
 - [Branding](#branding)
 - [Mappen en persistente gegevens](#mappen-en-persistente-gegevens)
@@ -50,11 +53,11 @@ Olympra geeft beheerders en gebruikers één plek voor het dagelijkse beheer van
 3. OpenTofu maakt de VM; de bootstrap en Ansible richten de gast in.
 4. De hub verzamelt inventaris en voert de ingestelde monitoringregistraties uit.
 5. Een Super user kan de VM expliciet aan Coolify koppelen voor applicatiestacks.
-6. Een stackeigenaar deployt vanuit zijn eigen GitLab-project en ziet alleen de toegestane stacks.
+6. Een stackeigenaar deployt vanuit een GitHub- of GitLab-repository en ziet alleen de toegestane stacks.
 
 Olympra heeft een Laravel/PHP-backend met Filament en een eigen vormgegeven werkruimte op `/workspace`. Langdurige acties draaien in achtergrondworkers. De browser toont taakstatussen en laatst opgehaalde gegevens.
 
-GitHub kan de broncode en releases van **Olympra zelf** huisvesten. De huidige integraties voor applicatierepositories en Ansible-playbooks gebruiken **GitLab**. Publiceren op GitHub voegt niet automatisch een GitHub-deploymentintegratie toe.
+GitHub host de broncode en releases van **Olympra zelf**. Applicatiestacks kunnen ook rechtstreeks uit GitHub of GitLab komen. Eigen Ansible-playbooks gebruiken een afzonderlijke GitLab-koppeling.
 
 ## Functies en huidige grenzen
 
@@ -69,7 +72,7 @@ GitHub kan de broncode en releases van **Olympra zelf** huisvesten. De huidige i
 | Inventarisatie | Containers binnen de beheerde deployomgeving, pakketten en services | Geen volledige Linux-activiteitenaudit |
 | Uptime Kuma | Centrale service, statuslijst, grafiekpopup en VM-monitorregistratie | Eigen beheerlogin |
 | Zabbix | Centrale agentinstellingen en optionele API-hostregistratie | Bestaande externe Zabbix-server/proxy nodig |
-| Coolify | VM-koppeling, GitLab-applicaties, Compose-stacks, bediening en logs | Begrensde set native functies |
+| Coolify | VM-koppeling, GitHub- en GitLab-applicaties, Compose-stacks, bediening en logs | Begrensde set native functies |
 | Stackrechten | Eigenaar plus bekijken/beheren voor gebruikers en groepen | Hostbeheerders kunnen hostdata benaderen |
 | Stackverhuizing | Gecontroleerde cold copy met behouden bron | Ondersteunde lokale named volumes, maximaal 2 GiB samen |
 | Branding | Naam, slogan, kleuren, logo en achtergrond | Centrale instellingen |
@@ -455,7 +458,17 @@ Een deployment gebruikt een gecontroleerde GitLab-commit. API-aanvaarding is nog
 
 Na een geslaagde deployment toont de stack de Git-commit, de images uit de bronconfiguratie en de op de VM gemeten images met hun digest of lokale image-ID. De meting gebruikt de meegeleverde hosthelper. Werk die helper op bestaande deployment-VM’s bij om ook daar metingen te krijgen. Het stackoverzicht kan op image of digest zoeken.
 
-Een Super user kan onder **Stacks → Stackupdates** actieve stacks per omgeving vergelijken met hun GitLab-branch en geselecteerde commits tegelijk inplannen. Iedere stack krijgt een eigen deploymenttaak. Versiewijzigingen van images en pakketten worden via de GitLab-repository aangeleverd.
+Op de detailpagina van een actieve repositorystack toont **Repository-update** een melding als de GitHub- of GitLab-branch afwijkt van de bevestigde deployment. Olympra controleert bij het openen en zolang de pagina openstaat ongeveer elke minuut. Met **Update uitvoeren** plant de beheerder de getoonde commit in. Als de branch intussen is gewijzigd, vraagt Olympra opnieuw te controleren. Onder **Stacks → Stackupdates** kun je ook meerdere actieve stacks per omgeving vergelijken.
+
+```mermaid
+flowchart LR
+    Repo["GitHub of GitLab"] --> Compare["Vergelijk branch met bevestigde commit"]
+    Compare --> Notice["Meld beschikbare update"]
+    Notice --> Approve["Beheerder kiest Update uitvoeren"]
+    Approve --> Queue["Valideer en plan de gekozen commit"]
+    Queue --> Deploy["Coolify bouwt en deployt"]
+    Deploy --> Confirm["Olympra bevestigt commit en past Traefik-route toe"]
+```
 
 Elke stack krijgt een eigen netwerk en ondersteunde named volumes. De Compose-policy weigert privileged mode, hostmounts, Docker-sockets, eigen container-namen, externe netwerken/volumes en andere hostpoorten. Niet ieder willekeurig Compose-project wordt dus ondersteund.
 
@@ -477,7 +490,7 @@ volumes:
 
 ### Automatisch na een push
 
-Configureer automatische deployments op de applicatie en registreer de GitLab-webhook via Olympra. GitLab moet de HTTPS-hook op de hub kunnen bereiken en het certificaat vertrouwen.
+Voor oudere lokaal beheerde applicaties kan de GitLab-webhook een deployment starten. GitLab moet de HTTPS-hook op de hub kunnen bereiken en het certificaat vertrouwen. Voor Coolify-stacks gaat een nieuwe repositorycommit via de handmatige updatebevestiging. Bestaande Coolify-webhooks plannen geen deployment meer in.
 
 Olympra controleert hooksecret, branch, commit en dubbele leveringen. De worker controleert bevoegdheden opnieuw en slaat achterhaalde automatische commits over. Native automatische Coolify-deployments en previews staan uit, zodat deze workflow via Olympra blijft lopen.
 
@@ -564,6 +577,15 @@ Vanaf 0.22.0 beheert Olympra domeinen via jullie afzonderlijke centrale Traefik/
 
 ## Domeinroutering voor stacks
 
+```mermaid
+flowchart LR
+    Browser["Bezoeker via HTTPS"] --> Cloudflare["Cloudflare Tunnel"]
+    Cloudflare --> Traefik["Traefik kiest de hostnaam"]
+    Traefik --> Backend["Stackpoort op Test of Productie"]
+    Coolify["Coolify meldt bevestigde deployment"] --> Olympra
+    Olympra -->|"Beperkte SSH-helper"| Traefik
+```
+
 Voor een stack uit **Docker-image** of **Compose** rolt een superuser de applicatie uit met één HTTP-hostpoort tussen 20000 en 40000, bijvoorbeeld `20080:80`. Open de stack, leg onder **Domeinroutering** het domein vast en kies **Route toepassen** zodra de stack draait. De Traefik-VM moet de gekozen hostpoort kunnen bereiken.
 
 **Instellingen → Domeinroutering** koppelt jullie bestaande aparte Docker-VM met Traefik en cloudflared. Olympra blijft op de hub draaien. Per stack kies je **Alleen intern** (standaard) of **Extern via Cloudflare**, met een eigen domein binnen de ingestelde namespace. Een geslaagde Coolify-deployment laat de scheduler de route schrijven. Een gecontroleerde stackverhuizing wijzigt het doeladres vóór afronding; herstel zet de route terug naar de bron.
@@ -644,6 +666,26 @@ Voor één bestaande tunnelhostnaam kan een Olympra-beheerder **Bestaande hostna
 
 ## Stacks verhuizen
 
+```mermaid
+sequenceDiagram
+    actor Beheerder
+    participant Olympra
+    participant Test
+    participant Productie
+    participant Traefik
+    Beheerder->>Olympra: Maak verhuisplan en bevestig downtime
+    Olympra->>Test: Stop bronstack en archiveer volumes
+    Olympra->>Productie: Kopieer volumes en deploy dezelfde commit
+    Beheerder->>Productie: Controleer applicatie en data
+    Beheerder->>Olympra: Rond verhuizing af
+    Olympra->>Traefik: Zet bestaande hostnaam om naar Productie
+    Traefik-->>Olympra: Bevestig routewijziging
+    Olympra->>Olympra: Koppel stack aan Productie
+```
+
+Voor behoud van dezelfde hostnaam gebruiken Test en Productie dezelfde Traefik-koppeling. Traefik moet de toegewezen TCP-poort op beide VM's kunnen bereiken. Controleer bij applicaties die een vaste hostnaam afdwingen het doel met die hostnaam. De Cloudflare-tunnel blijft naar Traefik wijzen.
+
+
 Alleen een Super user kan een stack naar een andere gekoppelde host verhuizen. Het is een **cold move met onderbreking**:
 
 1. Het plan controleert bron, doel, bevestigde commit, configuratie, volumes en ruimte.
@@ -664,11 +706,26 @@ Blijft de verhuizing staan op **Routewissel wacht op afronding**, kies dan **Rou
 | Hosts | Python **3.12+**, gecontroleerde SSH-hostkeys en geschikte beheerverbinding |
 | Ruimte | Bron meer dan 5 GiB vrij; aanvullende ruimte op hub/doel voor archief, volumes en reserve |
 | Niet meegenomen | Bindmounts, anonieme volumes, writable containerlaag, externe databases en DNS |
-| Images | Dezelfde GitLab-commit wordt opnieuw gebouwd; image-inhoud is niet vanzelf identiek |
+| Images | Dezelfde repositorycommit wordt opnieuw gebouwd. Externe image-tags kunnen intussen gewijzigd zijn. |
 
 Pin images/dependencies voor reproduceerbaarheid en verplaats externe data via een passende procedure. Een onbekend resultaat wordt niet automatisch opnieuw uitgevoerd.
 
 Herstel controleert op de doelhost of de doelstack gestopt is en vraagt zo nodig een herstart van de bron aan. Kies **Bronstatus opnieuw controleren** om het herstel af te ronden zodra Coolify de bron als gezond meldt. Gewijzigde doeldata worden niet teruggekopieerd. Archieven zijn met bestandsrechten beschermd, maar niet afzonderlijk versleuteld. Beoordeel data en retentie voordat je handmatig opruimt.
+
+## Stack verwijderen
+
+Een superuser kiest op de stackpagina **Stack verwijderen**. Olympra trekt eerst de beheerde Traefik-route in en laat Coolify de applicatie verwijderen. Zodra Coolify bevestigt dat de applicatie weg is, geeft Olympra de naam, hostpoort en domeinreservering vrij. Zolang Coolify bezig is, blijft **Verwijdering afronden** beschikbaar. Het lokale Coolify-token moet verwijderrechten hebben. Werk de beperkte routehelper op bestaande Traefik-VM's bij voordat je een gepubliceerde stack verwijdert.
+
+Docker-volumes, back-ups, externe databasegegevens en bestaande Cloudflare-regels blijven beschikbaar. Bewaarde volumes worden bij een nieuwe stack niet automatisch aangekoppeld. De taakgeschiedenis blijft bewaard.
+
+```mermaid
+flowchart LR
+    Confirm["Superuser bevestigt verwijdering"] --> Withdraw["Olympra trekt Traefik-route in"]
+    Withdraw --> Delete["Coolify verwijdert de stack"]
+    Delete --> Verify["Olympra bevestigt verwijdering"]
+    Verify --> Release["Naam, poort en domein komen vrij"]
+    Delete -. "behoudt" .-> Data["Volumes en back-ups"]
+```
 
 ## Monitoring en inventarisatie
 
@@ -1113,7 +1170,7 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 
 ## Documentatie en licentie
 
-- **Deze README:** huidige werking, installatie en operationele grenzen van 0.24.2.
+- **Deze README:** huidige werking, installatie en operationele grenzen van de code op `main`.
 - [VERIFICATION.md](VERIFICATION.md): uitgevoerde controles en open externe praktijktests.
 - [AUTHENTIK.md](AUTHENTIK.md): aanvullende OIDC-/accountkoppelingsdetails; lees oudere rolbenamingen daarin volgens het huidige rechtenmodel hierboven.
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.

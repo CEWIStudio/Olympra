@@ -218,14 +218,17 @@ class CoolifyIntegration
         $this->saveApplication($app, $config, $this->client->id($remote['uuid'] ?? null));
     }
 
-    public function remote(Application $app): array
+    public function remote(Application $app, bool $allowMissing = false): ?array
     {
         $server = ManagedServer::findOrFail($app->server_id);
         $this->assertServer($server);
         $this->client->assertOrigin($app->provider_data);
         abort_unless($app->provider_uuid, 409, 'De applicatie is nog niet bij Coolify aangemaakt. Start de eerste deployment.');
         if ($app->isDirectStack()) {
-            $remote = $this->client->request('GET', '/services/'.$this->client->id($app->provider_uuid));
+            $remote = $this->client->request('GET', '/services/'.$this->client->id($app->provider_uuid), [], $allowMissing);
+            if ($remote === null) {
+                return null;
+            }
             abort_unless(($remote['destination']['server']['uuid'] ?? null) === $server->coolify['uuid']
                 && ($remote['description'] ?? '') === 'Olympra managed '.$app->id, 409, 'De Coolify-service is buiten Olympra gewijzigd.');
 
@@ -237,7 +240,10 @@ class CoolifyIntegration
 
             return $remote;
         }
-        $remote = $this->client->request('GET', '/applications/'.$this->client->id($app->provider_uuid));
+        $remote = $this->client->request('GET', '/applications/'.$this->client->id($app->provider_uuid), [], $allowMissing);
+        if ($remote === null) {
+            return null;
+        }
         // The provider resource must still belong to the originally selected VM project and server.
         abort_unless(($remote['destination']['server']['uuid'] ?? '') === $server->coolify['uuid']
             && ($remote['description'] ?? '') === 'Olympra managed '.$app->id, 409, 'De applicatie is buiten Olympra verplaatst.');

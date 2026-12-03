@@ -90,6 +90,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/stacks/repository-preview', [CoolifyController::class, 'previewRepository'])->middleware('throttle:20,1,stack-repository-preview:');
     Route::post('/stacks/repository-files', [CoolifyController::class, 'discoverRepository'])->middleware('throttle:20,1,stack-repository-files:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
+    Route::delete('/stacks/{id}', [CoolifyController::class, 'destroy'])->middleware('throttle:5,1,stack-delete:');
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');
     Route::put('/stacks/{id}/access', [CoolifyController::class, 'access'])->middleware('throttle:10,1,stack-access:');

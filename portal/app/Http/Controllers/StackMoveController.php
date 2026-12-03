@@ -86,6 +86,7 @@ class StackMoveController extends Controller
             $move = DB::transaction(function () use ($id, $request, $mover): StackMove {
                 $move = StackMove::query()->lockForUpdate()->findOrFail($id);
                 $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
+                abort_if(! empty($app->provider_data['deleting']), 409, 'Deze stack wordt verwijderd.');
                 abort_unless($move->state === 'planned' && Carbon::parse($move->plan['expiresAt'])->isFuture() && $mover->fingerprint($app) === $move->plan['fingerprint'], 409, 'Het verhuisplan is verlopen of gewijzigd. Maak een nieuw plan.');
                 foreach ([$move->source_id, $move->target_id] as $serverId) {
                     $server = ManagedServer::findOrFail($serverId);

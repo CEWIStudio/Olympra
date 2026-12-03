@@ -172,6 +172,37 @@ class StackRoutingTest extends TestCase
         $this->assertTrue($routing->settings()['cloudflareReady']);
     }
 
+    public function test_admin_removes_stack_after_traefik_withdrawal_and_preserves_volumes(): void
+    {
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $route = app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
+        $route->update(['sequence' => 1, 'state' => 'configured', 'applied_host' => '192.168.40.23']);
+        $client = $this->mock(CoolifyIntegration::class);
+        $client->shouldReceive('remote')->once()->withArgs(fn ($stack, $allowMissing) => $stack->id === $app->id && ! $allowMissing)->andReturn(['status' => 'running']);
+        $client->shouldReceive('remote')->once()->withArgs(fn ($stack, $allowMissing) => $stack->id === $app->id && $allowMissing)->andReturnNull();
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
+            $this->assertSame('withdraw', $payload['action']);
+            $this->assertSame(2, $payload['sequence']);
+
+            return ['stack' => $payload['stack'], 'sequence' => 2, 'checksum' => hash('sha256', "{\"http\":{}}\n")];
+        });
+        Http::fake(function ($request) use ($app) {
+            $this->assertSame('DELETE', $request->method());
+            $this->assertStringContainsString('delete_volumes=false', $request->url());
+            $this->assertStringContainsString('delete_backups=false', $request->url());
+            $this->assertSame('withdrawn', StackRoute::findOrFail($app->id)->state);
+
+            return Http::response(['message' => 'Application deleted.']);
+        });
+        $this->actingAs($this->actor())->deleteJson('/api/stacks/'.$app->id, ['confirm' => true])->assertForbidden();
+        $this->actingAs($admin)->deleteJson('/api/stacks/'.$app->id, ['confirm' => false])->assertUnprocessable();
+        $this->deleteJson('/api/stacks/'.$app->id, ['confirm' => true])->assertOk();
+        $this->assertSoftDeleted($app);
+        $this->assertNull(Application::withTrashed()->findOrFail($app->id)->port);
+        $this->assertNull(StackRoute::find($app->id));
+    }
+
     public function test_edge_settings_require_confirmation_and_cannot_change_when_domains_exist(): void
     {
         $values = $this->configure();
@@ -228,7 +259,7 @@ class StackRoutingTest extends TestCase
         $admin = $this->actor('admin');
         $app = $this->stack($admin);
         $targetApp = $this->stack($admin, '192.168.40.24');
-        $targetApp->delete();
+        $targetApp->forceDelete();
         app(StackRouting::class)->reserve($app, 'portal.apps.example.test');
         $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $targetApp->server_id, 'target_port' => $app->port,
             'user_id' => $admin->id, 'state' => 'awaiting_verification', 'plan' => ['origin' => app(CoolifyClient::class)->origin(), 'deployment' => 'move-deploy',

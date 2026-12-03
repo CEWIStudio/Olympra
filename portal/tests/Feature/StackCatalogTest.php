@@ -179,7 +179,7 @@ class StackCatalogTest extends TestCase
     {
         $owner = $this->actor('admin');
         $template = $this->stack($owner);
-        $template->delete();
+        $template->forceDelete();
         GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'fixture', 'username' => 'owner']);
         Http::fake(['*/api/v4/projects/42' => Http::response(['id' => 42, 'ssh_url_to_repo' => 'git@gitlab.example.test:team/demo.git']), '*/repository/commits/main' => Http::response(['id' => str_repeat('e', 40)])]);
         $request = ['serverId' => $template->server_id, 'ownerId' => $owner->id, 'name' => 'my-portal', 'project' => 42, 'branch' => 'main',

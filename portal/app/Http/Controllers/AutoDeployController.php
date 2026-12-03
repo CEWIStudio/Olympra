@@ -29,6 +29,7 @@ class AutoDeployController extends Controller
         $server = ManagedServer::findOrFail($app->server_id);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->manageableBy($request->user()), 403);
         $data = $request->validate(['enabled' => 'required|boolean', 'branch' => ['required_if:enabled,true', 'nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.\/-]*$/D']]);
+        abort_if($data['enabled'] && $app->engine === 'coolify', 422, 'Repository-updates voor Coolify-stacks worden handmatig bevestigd.');
 
         abort_if($data['enabled'] && $server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
 
@@ -73,6 +74,9 @@ class AutoDeployController extends Controller
         abort_unless((int) $data['project_id'] === $app->project, 403);
         if ($data['ref'] !== 'refs/heads/'.$app->auto_branch || $data['after'] === str_repeat('0', 40)) {
             return response()->json(['ignored' => true]);
+        }
+        if ($app->engine === 'coolify') {
+            return response()->json(['ignored' => true, 'manualConfirmationRequired' => true]);
         }
         $delivery = $request->header('webhook-id') ?? $request->header('Idempotency-Key');
         $event = $request->header('X-Gitlab-Event-UUID');

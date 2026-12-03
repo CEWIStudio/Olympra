@@ -50,7 +50,7 @@ class StackMover
 
     public function plan(Application $app, ManagedServer $target, User $actor): StackMove
     {
-        abort_if($app->isDirectStack(), 422, 'Verhuizen is beschikbaar voor stacks uit GitLab.');
+        abort_if($app->isDirectStack() || ! empty($app->provider_data['deleting']), 422, 'Verhuizen is beschikbaar voor actieve repositorystacks.');
         abort_unless($actor->isSuperUser() && $app->engine === 'coolify' && $app->provider_uuid && $app->server_id !== $target->id, 403);
         abort_unless(($app->provider_data['resources'] ?? null) === ($app->provider_data['submittedResources'] ?? null), 409, 'Deploy gewijzigde resourcegrenzen eerst voordat je een verhuisplan maakt.');
         app(StackRouting::class)->assertMoveEdge($app, $target);
@@ -58,9 +58,9 @@ class StackMover
         $this->integration->assertServer($target);
         abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de stacktaken klaar zijn.');
         abort_if(StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'Er bestaat een niet-afgeronde verhuizing. Controleer en herstel die eerst.');
-        abort_if(Application::where('server_id', $target->id)->where('port', $app->port)->exists(), 409, 'De hostpoort is op de doelserver al gereserveerd.');
+        $this->assertDestinationAvailable($app, $target);
         $sha = Deployment::where('application_id', $app->id)->where('action', 'deploy')->where('state', 'succeeded')->latest()->value('sha');
-        abort_unless(is_string($sha) && preg_match('/^[a-f0-9]{40}$/D', $sha), 422, 'Er is nog geen bevestigde succesvolle GitLab-deployment om over te zetten.');
+        abort_unless(is_string($sha) && preg_match('/^[a-f0-9]{40}$/D', $sha), 422, 'Er is nog geen bevestigde succesvolle repositorydeployment om over te zetten.');
         abort_unless(($remote['git_commit_sha'] ?? '') === $sha, 409, 'De huidige providerconfiguratie wijkt af van de laatste succesvolle commit. Herstel eerst een bevestigde deployment.');
         $safety = app(StackSafety::class)->verify($app, $sha);
         $snapshot = $this->volumes->inspect(ManagedServer::findOrFail($app->server_id), $app->provider_uuid);
@@ -89,7 +89,7 @@ class StackMover
         $remote = $this->integration->remote($app);
         abort_unless(($remote['git_commit_sha'] ?? '') === $plan['sha'], 409, 'De broncommit is na het verhuisplan gewijzigd.');
         $this->integration->assertServer($target);
-        abort_if(Application::where('server_id', $target->id)->where('port', $app->port)->exists(), 409, 'De doelpoort is inmiddels bezet.');
+        $this->assertDestinationAvailable($app, $target);
         $config = $plan['config'];
         $move->update(['state' => 'preparing_target']);
         $destination = $this->client->request('POST', '/servers/'.$this->client->id($target->coolify['uuid']).'/destinations', [
@@ -118,13 +118,27 @@ class StackMover
         $app->update(['auto_deploy' => false]);
         $this->integration->action($app, 'stop');
         $move->update(['state' => 'copying_volumes']);
-        $current = $this->volumes->inspect($source, $plan['sourceUuid']);
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $current = $this->volumes->inspect($source, $plan['sourceUuid']);
+            if (empty($current['running'])) {
+                break;
+            }
+            if ($attempt < 4) {
+                sleep(2);
+            }
+        }
         abort_unless(empty($current['running']) && array_column($current['volumes'], 'name') === array_column($plan['volumes']['volumes'], 'name'), 409, 'Bron is nog actief of de volumes zijn gewijzigd. Controleer de bron; niets wordt overschreven.');
         $transfer = $this->volumes->transfer($source, $target, $plan['sourceUuid'], $plan['targetUuid'], $move->id);
         $move->update(['state' => 'starting_target', 'result' => ['transfer' => $transfer]]);
         $deployment = $this->client->request('POST', '/deploy', ['uuid' => $plan['targetUuid']]);
         $plan['deployment'] = $this->client->id($deployment['deployments'][0]['deployment_uuid'] ?? null);
         $move->update(['state' => 'awaiting_verification', 'plan' => $plan]);
+    }
+
+    private function assertDestinationAvailable(Application $app, ManagedServer $target): void
+    {
+        abort_if(Application::where('server_id', $target->id)->where(fn ($query) => $query
+            ->where('port', $app->port)->orWhere('slug', $app->slug))->exists(), 409, 'De stacknaam of hostpoort is op de doelserver al gereserveerd.');
     }
 
     public function finish(StackMove $move, User $actor): void
@@ -136,8 +150,10 @@ class StackMover
         abort_unless(ManagedServer::findOrFail($move->source_id)->host === ($plan['sourceHost'] ?? '') && $target->host === ($plan['targetHost'] ?? ''), 409, 'Een verhuisadres is gewijzigd; bevestig eerst de oorspronkelijke hostidentiteiten.');
         $app = Application::findOrFail($move->application_id);
         abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De oorspronkelijke stackkoppeling is gewijzigd.');
+        $this->assertDestinationAvailable($app, $target);
         $deployment = $this->client->request('GET', '/deployments/'.$this->client->id($plan['deployment']));
         abort_unless(($deployment['status'] ?? '') === 'finished' && ($deployment['deployment_uuid'] ?? '') === $plan['deployment'], 409, 'De deployment op de doelserver is nog niet succesvol afgerond.');
+        abort_if(isset($deployment['commit']) && $deployment['commit'] !== $plan['sha'], 409, 'De doeldeployment bevestigt een andere commit dan het verhuisplan.');
         $remote = $this->client->request('GET', '/applications/'.$this->client->id($plan['targetUuid']));
         abort_unless(($remote['description'] ?? '') === 'Olympra managed '.$move->application_id
             && ($remote['destination']['server']['uuid'] ?? '') === $target->coolify['uuid']
