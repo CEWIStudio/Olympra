@@ -121,6 +121,23 @@ body{margin:0;background:#080f16}
 #olympra-workspace .stack-detail-bar .form-actions{margin:0}
 #olympra-workspace .stack-detail-columns{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:18px;align-items:start}
 #olympra-workspace .stack-detail-columns .panel{min-width:0}
+#olympra-workspace .workspace-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px}
+#olympra-workspace .workspace-metrics .stat-card{display:flex;align-items:center;gap:12px;min-width:0;margin:0;text-align:left;overflow-wrap:anywhere}
+#olympra-workspace .workspace-metrics .stat-value{display:block}
+#olympra-workspace .workspace-metrics [aria-pressed=true],
+#olympra-workspace .stack-view-navigation [aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+#olympra-workspace .stack-view-navigation{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#olympra-workspace .stack-view-navigation button{margin:0}
+#olympra-workspace .stack-view{display:grid;min-width:0;gap:12px}
+#olympra-workspace .stack-view[hidden],#olympra-workspace .stack-view-navigation [hidden]{display:none}
+#olympra-workspace .stack-view>.panel,#olympra-workspace .stack-view>details{margin:0;overflow-wrap:anywhere}
+#olympra-workspace .stack-view>details{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+#olympra-workspace .stack-selection{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 14px;margin:0 0 16px}
+#olympra-workspace .stack-selection dt{color:var(--muted)}
+#olympra-workspace .stack-selection dd{margin:0;overflow-wrap:anywhere}
+#olympra-workspace .repository-navigation{position:sticky;bottom:0;z-index:1;background:var(--panel);padding:10px 0;border-top:1px solid var(--line)}
+@media(max-width:900px){#olympra-workspace .stack-detail-columns>aside.stack-view{grid-row:1}}
+@media(max-width:550px){#olympra-workspace .workspace-metrics{grid-template-columns:minmax(0,1fr)}}
 #olympra-workspace .stack-task-list{max-height:24rem;overflow:auto}
 #olympra-workspace .stack-task{padding:10px 0;border-bottom:1px solid var(--line)}
 #olympra-workspace .stack-task small{display:block;margin-top:3px;overflow-wrap:anywhere}
