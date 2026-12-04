@@ -1,0 +1,12 @@
+{
+  "name": "olympra-status-ui",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler status.ts && esbuild status.ts --bundle --minify --format=esm --outfile=../../public/js/status.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vue": "3.5.47"
+  }
+}

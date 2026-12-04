@@ -8,6 +8,7 @@ Olympra is een Nederlandstalige beheerwerkruimte voor infrastructuur, applicatie
 | --- | --- |
 | [Werkruimte in Blade](portal/resources/views/filament/pages/workspace.blade.php) | Zijbalk, bovenbalk, serverzoekveld, hoofdinhoud en live meldingen |
 | [Olympra JavaScript](portal/public/js/olympra.js) | Schermen, herbruikbare bouwstenen zoals `emptyState()` en `statusTag()`, acties en interactiestaten |
+| [Statusdashboard in Vue](portal/resources/js/status.ts) | Monitorfilters, statuskaarten en meetgeschiedenis. Na bronwijzigingen bouw je de meegeleverde bundel met `npm --prefix portal/resources/js ci` en `npm --prefix portal/resources/js run build`. |
 | [Werkruimte-CSS](portal/public/css/olympra.css) | Kleuren, typografie, componentklassen en responsieve regels |
 | [Inlog-CSS](portal/public/css/brand.css) | Filament-inlogkaart, achtergrond en merkkleuren |
 

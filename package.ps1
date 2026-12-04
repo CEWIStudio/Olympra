@@ -30,6 +30,10 @@ foreach ($relative in @('portal/artisan','portal/composer.json','portal/composer
     [void]$included.Add((Join-Path $taskRoot $relative))
 }
 [void]$included.Add((Join-Path $taskRoot 'portal/resources/css/pgadmin-login.css'))
+[void]$included.Add((Join-Path $taskRoot 'portal/public/js/status.js'))
+[void]$included.Add((Join-Path $taskRoot 'portal/resources/js/status.ts'))
+[void]$included.Add((Join-Path $taskRoot 'portal/resources/js/package.json'))
+[void]$included.Add((Join-Path $taskRoot 'portal/resources/js/package-lock.json'))
 
 foreach ($file in $included) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Bestand ontbreekt: $file" }
