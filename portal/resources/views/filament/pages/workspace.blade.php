@@ -16,7 +16,7 @@
             <form id="server-search" role="search"><label class="sr-only" for="global-search">Servers zoeken</label><input id="global-search" type="search" placeholder="Zoek een server…"><kbd>Enter ↵</kbd></form>
             <div class="topbar-actions" id="topbar-actions"></div>
         </header>
-        <main id="app" tabindex="-1"><div class="loading-state"><span class="loading-ring"></span><p>Olympra laden…</p></div></main>
+        <main id="app" tabindex="-1" data-status-module="{{ asset('js/status.js') }}?v={{ @hash_file('sha256', public_path('js/status.js')) }}"><div class="loading-state"><span class="loading-ring"></span><p>Olympra laden…</p></div></main>
         <footer class="hub-footer"><span id="hub-footer-name">Olympra</span><span id="hub-footer-version"></span></footer>
     </div>
         <aside id="notice" role="status" aria-live="polite"></aside>

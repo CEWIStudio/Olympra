@@ -6,6 +6,7 @@ let me; let fieldCounter = 0;
 let selectedServer;
 let refreshTimer;
 let monitoringTimer;
+let unmountStatus;
 let userStatusTimer;
 let serverInventoryTimer;
 let noticeTimer;
@@ -104,6 +105,8 @@ function field(form, label, value = '', type = 'text') { const element = node(ty
 function panel(title) { return append(node('section', undefined, 'panel'), node('h2', title)); }
 function table(headers, rows) { const element = node('table'); const head = node('tr'); headers.forEach(x => head.append(node('th', x))); element.append(append(node('thead'), head)); const body = node('tbody'); rows.forEach(row => { const tr = node('tr'); row.forEach(x => { const cell = node('td'); if (x instanceof Node) cell.append(x); else cell.textContent = String(x ?? ''); tr.append(cell); }); body.append(tr); }); element.append(body); return append(node('div', undefined, 'scroll'), element); }
 function clear(title, subtitle, page = activePage) {
+  unmountStatus?.();
+  unmountStatus = undefined;
   root.querySelectorAll('dialog[open]').forEach(dialog=>dialog.close());clearTimeout(refreshTimer); clearTimeout(monitoringTimer);clearTimeout(userStatusTimer);clearTimeout(serverInventoryTimer); previewUrls.forEach(url=>URL.revokeObjectURL(url)); previewUrls=[]; renderToken++; activePage = page;
   const info = pageInfo[page] || pageInfo.servers;
   document.title = `${title} · ${me?.name || 'Olympra'}`;
@@ -270,11 +273,20 @@ async function dashboard() {
 
 async function statusPage() {
   clear('Status', 'Beschikbaarheid, responstijd en meetgeschiedenis van je servers en diensten.', 'status');
-  const monitoring = panel('Beschikbaarheid');
-  monitoring.classList.add('monitoring-panel');
+  const monitoring = node('div', undefined, 'status-dashboard');
   monitoring.append(node('p', 'Metingen ophalen…', 'muted'));
   root.append(monitoring);
-  await loadKumaDashboard(monitoring);
+  try {
+    const { mountStatus } = await import(root.dataset.statusModule);
+    if (!monitoring.isConnected) return;
+    unmountStatus = mountStatus(monitoring, {
+      load: () => api('/monitoring'),
+      canConfigure: me.actor.role === 'admin',
+      renderChart: renderKumaChart,
+    });
+  } catch {
+    if (monitoring.isConnected) await loadKumaDashboard(monitoring);
+  }
 }
 
 function refreshDockerCounts(anchor, render) {
@@ -2392,14 +2404,26 @@ function renderKumaChart(container,monitor,hours,generatedAt) {
   if(!points.length){container.append(node('p','Nog geen metingen in deze periode.'));return;}
   const ns='http://www.w3.org/2000/svg';function svgNode(name,attributes={}){const element=document.createElementNS(ns,name);for(const [key,value] of Object.entries(attributes))element.setAttribute(key,String(value));return element;}
   const svg=svgNode('svg',{viewBox:'0 0 900 230',role:'img','aria-label':'Responstijd en beschikbaarheid van '+monitor.name});svg.classList.add('kuma-chart');const title=svgNode('title');title.textContent=monitor.name+' · '+hours+' uur';svg.append(title);
-  const valid=points.filter(p=>p.status===1 && p.ping!==null);const max=Math.max(1,...valid.map(point=>point.ping));const x=time=>55+(Date.parse(time)-start)/(end-start)*825;const y=ping=>155-ping/max*125;
-  for(const value of [0,max/2,max]){svg.append(svgNode('line',{x1:55,x2:880,y1:y(value),y2:y(value),class:'chart-grid'}));const label=svgNode('text',{x:48,y:y(value)+4,'text-anchor':'end'});label.textContent=Math.round(value)+' ms';svg.append(label);}
+  const valid=points.filter(point=>point.status===1 && Number.isFinite(point.ping));
+  const peak=Math.max(0,...valid.map(point=>point.ping));
+  const max=Math.max(2,Math.ceil(peak/2)*2);
+  const x=time=>55+(Date.parse(time)-start)/(end-start)*825;
+  const y=ping=>155-ping/max*125;
+  if(valid.length) {
+    const average=valid.reduce((sum,point)=>sum+point.ping,0)/valid.length;
+    container.append(node('p', 'Gemiddeld '+Math.round(average)+' ms · piek '+Math.round(peak)+' ms · '+valid.length+' meetpunten in deze periode', 'muted'));
+  }
+  for(const value of valid.length ? [0,max/2,max] : []){svg.append(svgNode('line',{x1:55,x2:880,y1:y(value),y2:y(value),class:'chart-grid'}));const label=svgNode('text',{x:48,y:y(value)+4,'text-anchor':'end'});label.textContent=value+' ms';svg.append(label);}
   let segment=[];let previous=null;function finish(){if(segment.length>1)svg.append(svgNode('polyline',{points:segment.join(' '),fill:'none',class:'chart-line'}));segment=[];}
   for(const point of points){const time=Date.parse(point.at);if(point.status!==1 || point.ping===null || (previous!==null && time-previous>Math.max(600000,monitor.interval*3000)))finish();if(point.status===1 && point.ping!==null){segment.push(x(point.at)+','+y(point.ping));const circle=svgNode('circle',{cx:x(point.at),cy:y(point.ping),r:2.5,class:'chart-point'});const tooltip=svgNode('title');tooltip.textContent=new Date(point.at).toLocaleString('nl-NL')+' · '+point.ping+' ms';circle.append(tooltip);svg.append(circle);}previous=time;
     const width=Math.max(2,Math.min(300000,end-time)/(end-start)*825);const bar=svgNode('rect',{x:x(point.at),y:177,width,height:13,class:'history-state status-'+point.status});const tooltip=svgNode('title');tooltip.textContent=new Date(point.at).toLocaleString('nl-NL')+' · '+({0:'Offline',1:'Online',2:'Controle loopt',3:'Onderhoud'})[point.status];bar.append(tooltip);svg.append(bar);
   }finish();
   for(const [time,anchor] of [[start,'start'],[(start+end)/2,'middle'],[end,'end']]){const label=svgNode('text',{x:55+(time-start)/(end-start)*825,y:218,'text-anchor':anchor});label.textContent=new Date(time).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'});svg.append(label);}
-  container.append(svg);if(!valid.length)container.append(node('p','Geen geslaagde responstijdmetingen in deze periode.'));
+  const legend=append(node('ul',undefined,'kuma-chart-legend'), ...[
+    ['up','Online'],['down','Offline'],['pending','Controle loopt'],['maintenance','Onderhoud'],['unknown','Geen meting'],
+  ].map(([tone,label])=>append(node('li'),node('span',label,'monitor-state '+tone))));
+  legend.setAttribute('aria-label','Legenda beschikbaarheid');
+  container.append(svg,legend);if(!valid.length)container.append(node('p','Geen geslaagde responstijdmetingen in deze periode.'));
 }
 
 function existingInventorySettings(id, data) {
