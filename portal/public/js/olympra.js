@@ -17,6 +17,7 @@ let searchQuery = '';
 let currentServerTab = 'overview';
 const pageInfo = {
   dashboard: ['Overzicht', 'Werkruimte', 'grid'], servers: ['Servers', 'Infrastructuur', 'server'],
+  status: ['Status', 'Werkruimte', 'activity'],
   provision: ['VM uitrollen', 'Infrastructuur', 'plus', true], templates: ['Templates', 'Infrastructuur', 'layers', true],
   applications: ['Applicaties', 'Applicaties', 'box'], deployments: ['Taken', 'Werkruimte', 'activity'], 'active-tasks': ['Actieve taken', 'Werkruimte', 'activity'], gitlab: ['Mijn GitLab', 'Account', 'git'],
   'settings/inventory': ['Inventarisatie','Beheer','server',true],
@@ -160,7 +161,7 @@ async function renderRoute() {
     if (route.startsWith('settings/category/')) { await settings('', route.split('/')[2]); return; }
     if (route.startsWith('stacks/')) { await stacksPage(route); return; }
     if (route === 'servers/add') { await servers(true); return; }
-    const views = { dashboard, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, 'active-tasks': activeTasksPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
+    const views = { dashboard, status: statusPage, stacks: stacksPage, servers, provision: provisionPage, templates: templatesPage, applications: applicationsPage, deployments: deploymentsPage, 'active-tasks': activeTasksPage, gitlab, settings, users: usersPage, groups: groupsPage, audit, account: accountPage };
     if(route==='settings/routing')await routingSettingsPage(); else if(route==='settings/coolify')await coolifySettingsPage(); else if(route==='settings/system')await systemPathsPage(); else if(route==='settings/zabbix')await zabbixSettingsPage(); else if(route==='settings/inventory')await inventorySettingsPage(); else if (route === 'settings/ansible') await ansibleSettingsPage(); else if (route === 'settings/monitoring') await monitoringPage(); else if (route === 'settings/branding') await brandingPage(); else if (route.startsWith('settings/')) await settings(route.split('/')[1]); else await views[route]();
   } catch (error) { if (error.name !== 'AbortError') { clear('Pagina niet beschikbaar', error.message, route); root.append(button('Opnieuw proberen', renderRoute)); } }
 }
@@ -169,7 +170,7 @@ async function session(render = true) {
   document.querySelector('.brand').textContent = me.name;
   nav.replaceChildren();
   if (!me.actor) { location.href = '/login'; return; }
-  const groups = [['Werkruimte', ['dashboard', 'deployments']], ['Infrastructuur', ['servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
+  const groups = [['Werkruimte', ['dashboard', 'status', 'deployments']], ['Infrastructuur', ['servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
   for (const [label, pages] of groups) {
     const allowed = pages.filter(page => !pageInfo[page][3] || me.actor.role === 'admin'); if (!allowed.length) continue;
     const section = append(node('div', undefined, 'nav-group'), node('p', label, 'nav-group-label'));
@@ -222,9 +223,17 @@ async function dashboard() {
   const release = [data.version && 'Portal '+data.version, data.build && 'Build '+data.build].filter(Boolean).join(' · ');
   const footer = document.querySelector('#hub-footer-version');
   footer.textContent = release;
-  const taskLink = routeLink('active-tasks', '', 'tag neutral dashboard-task-link');
-  taskLink.textContent = data.counts.activeJobs === 1 ? '1 actieve taak' : data.counts.activeJobs+' actieve taken';
-  root.querySelector('.page-heading').append(taskLink);
+  const metrics = node('div', undefined, 'workspace-metrics');
+  for (const [page, label, value, symbol] of [
+    ['servers', 'Mijn servers', data.counts.servers ?? data.servers.length, 'server'],
+    ['active-tasks', 'Actieve taken', data.counts.activeJobs, 'activity'],
+    ['status', 'Status en meetgeschiedenis', null, 'activity'],
+  ]) {
+    const card = routeLink(page, '', 'stat-card');
+    card.append(icon(symbol), append(node('span'), value === null ? null : node('strong', value, 'stat-value'), node('span', label)));
+    metrics.append(card);
+  }
+  root.append(metrics);
   const monitoring = panel('Beschikbaarheid');
   monitoring.classList.add('monitoring-panel', 'workspace-monitoring');
   const recent = panel('Mijn servers');
@@ -257,6 +266,15 @@ async function dashboard() {
     dashboardGrid.append(cluster);
     loadProxmoxInventory(cluster, true);
   }
+}
+
+async function statusPage() {
+  clear('Status', 'Beschikbaarheid, responstijd en meetgeschiedenis van je servers en diensten.', 'status');
+  const monitoring = panel('Beschikbaarheid');
+  monitoring.classList.add('monitoring-panel');
+  monitoring.append(node('p', 'Metingen ophalen…', 'muted'));
+  root.append(monitoring);
+  await loadKumaDashboard(monitoring);
 }
 
 function refreshDockerCounts(anchor, render) {
@@ -2314,7 +2332,8 @@ async function loadKumaDashboard(container) {
   try {
     const data = await api('/monitoring');if(!container.isConnected)return;
     if(container.dataset.serverId){data.monitors=data.monitors.filter(m=>m.serverId===container.dataset.serverId);data.counts={};for(const monitor of data.monitors)data.counts[monitor.state]=(data.counts[monitor.state] || 0)+1;}
-    container.replaceChildren(append(node('div',undefined,'section-heading'),node('h2','Beschikbaarheid')));
+    container.replaceChildren(append(node('div',undefined,'section-heading'),node('h2','Beschikbaarheid'),
+      activePage === 'dashboard' ? routeLink('status', 'Alle monitors', 'text-link') : null));
     if(!data.configured){container._kumaDialog?.close();container.append(node('p','Monitoring is nog niet gekoppeld. Er worden geen voorbeeldstatussen getoond.','muted'));if(me.actor.role==='admin')container.append(routeLink('settings/monitoring','Uptime Kuma instellen →','button'));return;}
     const counts=node('div',undefined,'monitoring-counts');
     for(const [state,label] of [['up','Online'],['down','Offline'],['maintenance','Onderhoud'],['unknown','Onbekend']])counts.append(append(node('div',undefined,'monitoring-count '+state),node('strong',data.counts[state] || 0),node('span',label)));
@@ -2334,7 +2353,8 @@ async function loadKumaDashboard(container) {
     }
     const list=node('div',undefined,'kuma-monitor-list');list.setAttribute('role','list');list.setAttribute('aria-label','Servers en diensten');container.append(list);
     const listHeading=append(node('div',undefined,'kuma-list-heading'),node('span','Server / dienst'),node('span','Status'),node('span','Responstijd'),node('span','Uptime · 24 uur'));if(!container.dataset.serverId && activePage !== 'dashboard')listHeading.append(node('span',''));list.append(listHeading);
-    for(const monitor of monitors){const row=node('div',undefined,'kuma-monitor-row');row.setAttribute('role','listitem');
+    const rows = activePage === 'dashboard' ? monitors.slice(0, 4) : monitors;
+    for(const monitor of rows){const row=node('div',undefined,'kuma-monitor-row');row.setAttribute('role','listitem');
       const open=button(monitor.name,()=>openKumaDialog(container,monitor,data.generatedAt,open));open.setAttribute('aria-haspopup','dialog');open.title='Grafiek bekijken';
       const monitorType = ({port: 'TCP-bereikbaarheid', http: 'HTTP-controle'})[monitor.type] || monitor.type;
       const checkedAt = monitor.checkedAt ? 'Laatste meting '+new Date(monitor.checkedAt).toLocaleTimeString('nl-NL') : '';
@@ -2349,7 +2369,7 @@ async function loadKumaDashboard(container) {
     }
     container.append(node('p','Responstijden zijn gemiddelden per vijf minuten. Statusvakken tonen de ongunstigste gemeten status in dat tijdvak. Zonder meetpunten wordt geen historie verzonnen.','muted'));
   } catch(error){if(error.name!=='AbortError' && container.isConnected){container._kumaDialog?.close();container.replaceChildren(node('h2','Beschikbaarheid'),node('p','Monitoring kon niet worden geladen.','muted'),button('Opnieuw proberen',()=>loadKumaDashboard(container)));}}
-  finally{clearTimeout(monitoringTimer);if(container.isConnected && (activePage==='dashboard' || container.dataset.serverId))monitoringTimer=setTimeout(()=>loadKumaDashboard(container),30000);}
+  finally{if(container.isConnected){clearTimeout(monitoringTimer);if(['dashboard','status'].includes(activePage) || container.dataset.serverId)monitoringTimer=setTimeout(()=>loadKumaDashboard(container),30000);}}
 }
 function openKumaDialog(container,monitor,generatedAt,opener) {
   if(container._kumaDialog?.open)container._kumaDialog.close();
@@ -2691,6 +2711,20 @@ async function stacksPage(page = 'stacks') {
       return;
     }
     const filterBar=node('div',undefined,'grid');list.append(filterBar);const search=field(filterBar,'Zoek stack, host of image','');const environment=selectInput(filterBar,'Omgeving',[['','Alle omgevingen'],['test','Test'],['acceptatie','Acceptatie / semi-productie'],['productie','Productie']],'');const results=node('div');list.append(results);
+    const metrics = node('div', undefined, 'workspace-metrics');
+    root.insertBefore(metrics, list);
+    for (const value of ['test', 'acceptatie', 'productie']) {
+      const count = data.filter(stack => stack.environment === value).length;
+      const filter = button(vmEnvironmentLabels[value], () => {
+        environment.value = environment.value === value ? '' : value;
+        environment.dispatchEvent(new Event('change'));
+      }, 'stat-card');
+      filter.prepend(node('strong', count, 'stat-value'));
+      const sync = () => filter.setAttribute('aria-pressed', String(environment.value === value));
+      environment.addEventListener('change', sync);
+      sync();
+      metrics.append(filter);
+    }
   const draw=()=>{const rows=data.filter(stack=>(!environment.value || stack.environment===environment.value) && ([stack.name, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)].join(' ')).toLowerCase().includes(search.value.toLowerCase()));results.replaceChildren(rows.length?table(['Stack','Omgeving','Deploymenthost','Status','Eigenaar','Toegang',''],rows.map(stack=>[stack.name,stack.environment,stack.serverName,node('span',stack.statusObservedAt && Date.now()-new Date(stack.statusObservedAt).getTime()>120000?'Status verouderd':stackStatusLabel(stack.status),'tag neutral'),stack.owner,stack.canManage?'Beheren':'Bekijken',button('Openen',()=>navigate('stack/'+stack.id))])):node('p','Geen stacks binnen deze selectie.','muted'));};search.addEventListener('input',draw);environment.addEventListener('change',draw);draw();
     return;
   }
@@ -2727,7 +2761,7 @@ async function stacksPage(page = 'stacks') {
   }
   const catalog = await api('/stack-catalog');
   const form = panel('Stack aanmaken');
-  const preview = panel('Voorvertoning');
+  const preview = panel('Jouw uitrol');
   const previewBody = node('div');
   previewBody.setAttribute('aria-live', 'polite');
   preview.append(previewBody);
@@ -2757,6 +2791,18 @@ async function stacksPage(page = 'stacks') {
   const databaseMode=selectInput(grid,'Database',[['none','Geen database'],['stack','Database binnen de stack'],['central','Account op centrale database']],'none');
   const path=field(grid,'Bestand in repository','/Dockerfile');const container=field(grid,'Containerpoort',8080,'number');
   const domain=field(grid,'Stack-URL (optioneel)','');const exposure=selectInput(grid,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(form,'Externe publicatie bevestigen','','checkbox');
+  const selection = node('dl', undefined, 'stack-selection');
+  preview.insertBefore(selection, previewBody);
+  function showSelection() {
+    selection.replaceChildren(...[
+      ['Stack', name.value.trim()],
+      ['Host', server.selectedOptions[0]?.textContent],
+      ['Bestand', path.value.trim()],
+      ['URL', domain.value.trim()],
+    ].flatMap(([label, value]) => [node('dt', label), node('dd', value || '—')]));
+  }
+  form.addEventListener('input', showSelection);
+  form.addEventListener('change', showSelection);
   const profileFields = node('fieldset');
   profileFields.hidden = true;
   const dashboard = field(grid, 'Alleen AgentOS-dashboard op Test met een nieuw datavolume', '', 'checkbox');
@@ -2954,6 +3000,7 @@ async function stacksPage(page = 'stacks') {
     if (option.value) {
       buildPack.value = option.dataset.buildPack;
       path.value = option.value;
+      showSelection();
     }
   });
   let discoveredSource;
@@ -3006,7 +3053,7 @@ async function stacksPage(page = 'stacks') {
   steps[2].append(profileFields, node('p', 'Voor een centrale database kies je een passend catalogusprofiel en een geteste centrale koppeling. Bij eigen Compose-configuratie bepaalt het bestand welke databases starten.', 'muted'),
     resourceFields, instructions, download);
   steps[3].append(node('p', 'Controleer rechts welke services en uitrolinstellingen je hebt gekozen.', 'muted'));
-  const navigation = node('div', undefined, 'form-actions');
+  const navigation = node('div', undefined, 'form-actions repository-navigation');
   const back = button('Vorige', () => showStep(currentStep - 1));
   const next = button('Volgende', async () => {
     if (currentStep === 3) { await createStack(); return; }
@@ -3022,6 +3069,7 @@ async function stacksPage(page = 'stacks') {
   form.append(progress, ...steps, navigation);
   grid.remove();
   function showStep(index, focus = true) {
+    showSelection();
     currentStep = index;
     steps.forEach((step, position) => { step.hidden = position !== index; });
     stepItems.forEach((item, position) => {
@@ -3216,9 +3264,35 @@ async function stackPage(id) {
     }
     return;
   }
-  const grid=node('div',undefined,'grid');root.append(grid);const overview=panel('Stackoverzicht');grid.append(overview);const state=node('span',stackStatusLabel(data.status),'tag neutral');overview.append(state,node('p',(data.repositoryProvider === 'github' ? 'GitHub · '+data.repository : 'GitLab-project '+data.project)+' · '+data.branch,'muted'),node('p',data.buildPack==='dockercompose'?'Docker Compose-stack':'Dockerfile-applicatie','muted'));if(data.error)overview.append(node('p',data.error,'monitoring-warning'));
+  const views = ['Overzicht', 'Deployments', 'Instellingen', 'Beheer'].map(label => ({
+    label, content: node('section', undefined, 'stack-view'),
+  }));
+  const [summary, deployments, settings, management] = views.map(view => view.content);
+  const layout = node('div', undefined, 'stack-detail-columns');
+  const main = node('div');
+  const side = node('aside', undefined, 'stack-view');
+  const navigation = node('div', undefined, 'stack-view-navigation');
+  navigation.setAttribute('role', 'group');
+  navigation.setAttribute('aria-label', 'Stackweergave');
+  const viewButtons = views.map(({label}, index) => button(label, () => showView(index)));
+  function showView(selected) {
+    views.forEach(({content}, index) => {
+      content.hidden = index !== selected;
+      viewButtons[index].setAttribute('aria-pressed', String(index === selected));
+    });
+  }
+  navigation.append(...viewButtons);
+  main.append(navigation, ...views.map(view => view.content));
+  root.append(append(layout, main, side));
+  const overview = panel('Stackstatus');
+  side.append(overview);
+  overview.append(node('p', [vmEnvironmentLabels[data.environment] || data.environment, data.serverName].filter(Boolean).join(' · ')));
+  const routeSummary = node('p', routingStateLabel(data.routing), 'muted');
+  routeSummary.dataset.routingStatus = '';
+  overview.append(routeSummary);
+  const state=node('span',stackStatusLabel(data.status),'tag neutral');overview.append(state,node('p',(data.repositoryProvider === 'github' ? 'GitHub · '+data.repository : 'GitLab-project '+data.project)+' · '+data.branch,'muted'),node('p',data.buildPack==='dockercompose'?'Docker Compose-stack':'Dockerfile-applicatie','muted'));if(data.error)overview.append(node('p',data.error,'monitoring-warning'));
   const inventory = panel('Images uit de laatste geslaagde deployment');
-  root.append(inventory);
+  deployments.append(inventory);
   const inventoryBody = node('div');
   inventory.append(inventoryBody);
   function showRelease(release) {
@@ -3242,20 +3316,20 @@ async function stackPage(id) {
   }
   showRelease(data.release);
   if(data.url){const link=node('a','Applicatie openen ↗','button');link.href=data.url;link.target='_blank';link.rel='noopener noreferrer';overview.append(link);}
-  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');grid.append(jobs);const jobList=node('div');jobs.append(jobList);const showJobs=rows=>jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',statusTag(job.state),...(data.canManage?[button('Deploymentlog',async()=>{const details=await api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,details.logs);})]:[])])):node('p','Nog geen deployment gestart.','muted'));showJobs(data.jobs);
-  if(data.maintenance)root.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
-  if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');root.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
+  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');summary.append(jobs);const jobList=node('div');jobs.append(jobList);const showJobs=rows=>jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',statusTag(job.state),...(data.canManage?[button('Deploymentlog',async()=>{const details=await api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,details.logs);})]:[])])):node('p','Nog geen deployment gestart.','muted'));showJobs(data.jobs);
+  if(data.maintenance)side.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
+  if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');management.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
     actions.append(button('Logs bekijken',async()=>{const result=await api('/stacks/'+id+'/logs');openStackLogs(data.name,result.logs);}));
     if (data.autoDeploy && data.repositoryProvider !== 'github' && !data.promotedProduction) {
       controls.append(button('Oude GitLab-webhook ontkoppelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:false});await stackPage(id);}));
     }
-    const environment=append(node('details'),node('summary','Omgevingsvariabelen en secrets'));controls.append(environment);const values=field(environment,'Nieuwe waarden · KEY=VALUE per regel','','textarea');environment.append(node('p','Bestaande secretwaarden worden niet teruggelezen. Na opslaan moet je opnieuw deployen om wijzigingen toe te passen.','muted'),button('Waarden veilig opslaan',async()=>{const variables=values.value.split('\n').filter(line=>line.trim()).map(line=>{const split=line.indexOf('=');if(split<1)throw new Error('Gebruik KEY=VALUE per regel.');return {key:line.slice(0,split),value:line.slice(split+1)};});await api('/stacks/'+id+'/environment','PUT',{variables});values.value='';notice('Omgevingsvariabelen opgeslagen.');}));
+    const environment=append(node('details'),node('summary','Omgevingsvariabelen en secrets'));settings.append(environment);const values=field(environment,'Nieuwe waarden · KEY=VALUE per regel','','textarea');environment.append(node('p','Bestaande secretwaarden worden niet teruggelezen. Na opslaan moet je opnieuw deployen om wijzigingen toe te passen.','muted'),button('Waarden veilig opslaan',async()=>{const variables=values.value.split('\n').filter(line=>line.trim()).map(line=>{const split=line.indexOf('=');if(split<1)throw new Error('Gebruik KEY=VALUE per regel.');return {key:line.slice(0,split),value:line.slice(split+1)};});await api('/stacks/'+id+'/environment','PUT',{variables});values.value='';notice('Omgevingsvariabelen opgeslagen.');}));
   }
   if (data.canManage && !data.maintenance && !data.deleting && data.release?.commit && data.branch && !data.promotedProduction) {
     const updates = panel('Repository-update');
     const result = node('div');
-    root.append(updates);
+    side.append(updates);
     async function checkUpdate() {
       try {
         const update = await api('/stacks/'+id+'/update-candidate');
@@ -3296,13 +3370,17 @@ async function stackPage(id) {
         notice(error.message);
       }
     },'danger'));
-    root.append(removal);
+    management.append(removal);
   }
-  if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));root.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+groupLabel(name),[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}
-  await stackRoutingPanel(data);
-  await stackResourcePanel(data);
-  if(data.canAssign && !data.deleting && data.branch)await stackMovePanel(data);
-  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status);showJobs(latest.jobs);showRelease(latest.release);const routeState=root.querySelector('[data-routing-status]');if(routeState)routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
+  if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));settings.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+groupLabel(name),[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}
+  await stackRoutingPanel(data, false, settings);
+  await stackResourcePanel(data, settings);
+  if(data.canAssign && !data.deleting && data.branch)await stackMovePanel(data, management);
+  views.forEach(({content}, index) => {
+    if (!content.childElementCount) viewButtons[index].hidden = true;
+  });
+  showView(0);
+  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status);showJobs(latest.jobs);showRelease(latest.release);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name,logs) {
   const dialog=node('dialog',undefined,'kuma-dialog');dialog.setAttribute('aria-label','Logs · '+name);
@@ -3310,8 +3388,8 @@ function openStackLogs(name,logs) {
   const output=node('pre',logs);output.style.whiteSpace='pre-wrap';output.style.overflowWrap='anywhere';dialog.append(output);root.append(dialog);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
 }
-async function stackMovePanel(stack) {
-  const section=append(node('details'),node('summary','Verhuizen of uitrollen naar Productie'));root.append(section);
+async function stackMovePanel(stack, parent = root) {
+  const section=append(node('details'),node('summary','Verhuizen of uitrollen naar Productie'));parent.append(section);
   const card=panel('Gecontroleerd verhuizen');section.append(card);
   card.append(node('p','De verhuizing stopt de bronstack en kopieert de configuratie, secrets en eigen named volumes. Daarna deployt het doel dezelfde repositorycommit. Na jouw controle schakelt Olympra de stackkoppeling en Traefik-route om. Brondata en archieven blijven behouden. Er is downtime.','muted'));
   card.append(node('p','Ondersteund: lokale named volumes tot samen 2 GiB. Bindmounts, anonieme volumes en data in de beschrijfbare containerlaag vragen een afzonderlijke migratie. Externe databases en DNS worden hiermee niet verhuisd.','muted'));
@@ -3408,8 +3486,8 @@ function stackResourceFields(parent,values) {
   const pids=field(grid,'Totaal procesbudget (PID)',values.pids,'number');pids.min=32;
   return ()=>({memoryMiB:Number(memory.value),cpus:Number(cpus.value),pids:Number(pids.value)});
 }
-async function stackResourcePanel(data) {
-  const section=panel('Resources en database');root.append(section);
+async function stackResourcePanel(data, parent = root) {
+  const section=panel('Resources en database');parent.append(section);
   if(data.resources){section.append(node('p',data.resources.memoryMiB+' MiB RAM · '+data.resources.cpus+' CPU · '+data.resources.pids+' processen','tag neutral'));}
   else section.append(node('p','Bestaande stack zonder Olympra-resourcebudget. Stel een budget in en deploy opnieuw om grenzen toe te passen.','muted'));
   section.append(node('p','Het budget geldt voor de som van de containergrenzen, inclusief database en cache. Wijzigingen gaan via een nieuwe deployment. Dit is geen schijfquotum of limiet voor het buildproces.','muted'));
@@ -3442,8 +3520,8 @@ function firewallRuleText(rule = {}) {
   const port = rule.port ? ' op bestemmingspoort '+rule.port : ' op de toegewezen hostpoort';
   return 'Lokale firewall: sta TCP toe van '+source+' naar '+target+port+'. Laat de bronpoort vrij en sta retourverkeer toe.';
 }
-async function stackRoutingPanel(data, direct = false) {
-  const section=panel('Domeinroutering');root.append(section);
+async function stackRoutingPanel(data, direct = false, parent = root) {
+  const section=panel('Domeinroutering');parent.append(section);
   const status=node('p',routingStateLabel(data.routing),'muted');status.dataset.routingStatus='true';section.append(status);
   if (data.routing) section.append(node('p',firewallRuleText(data.routing.firewall),'muted'));
   if (direct && data.canManage && !data.routing) {
