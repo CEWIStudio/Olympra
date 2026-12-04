@@ -216,10 +216,9 @@ class StackMover
         $sourceSnapshot = $this->volumes->inspect($source, $plan['sourceUuid']);
         $running = $sourceSnapshot['running'] ?? null;
         abort_unless(is_int($running) && $running >= 0, 502, 'De containerstatus van de bron kon niet worden vastgesteld.');
-        if ($running === 0 && $move->state !== 'verifying_source') {
-            $move->update(['state' => 'verifying_source']);
+        if ($running === 0 && empty($move->result['sourceRestartRequested'])) {
             $this->integration->action($app, 'start');
-            $move->update(['result' => [...($move->result ?? []), 'sourceRestartRequested' => true]]);
+            $move->update(['state' => 'verifying_source', 'result' => [...($move->result ?? []), 'sourceRestartRequested' => true]]);
 
             return;
         }

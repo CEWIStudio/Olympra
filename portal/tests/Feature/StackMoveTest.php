@@ -220,7 +220,9 @@ class StackMoveTest extends TestCase
             ->times(3)->andReturn(['running' => 0]);
         $volumes->shouldReceive('inspect')->withArgs(fn (ManagedServer $server, string $uuid) => $server->id === $move->source_id && $uuid === 'sourceapp')
             ->times(3)->andReturn(['running' => 0], ['running' => 1], ['running' => 1]);
-        $this->mock(StackRouting::class)->shouldReceive('apply')->once()->withArgs(function (Application $application, ManagedServer $server, StackMove $cutover, bool $restoreSource) use (&$sourceStatus, $move): bool {
+        $routing = $this->mock(StackRouting::class);
+        $routing->shouldReceive('shape')->andReturn(null);
+        $routing->shouldReceive('apply')->once()->withArgs(function (Application $application, ManagedServer $server, StackMove $cutover, bool $restoreSource) use (&$sourceStatus, $move): bool {
             return $application->id === $move->application_id && $server->id === $move->source_id && $cutover->is($move) && $restoreSource && $sourceStatus === 'running:healthy';
         });
         $this->actingAs($this->admin);

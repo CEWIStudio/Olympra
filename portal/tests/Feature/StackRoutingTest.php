@@ -353,11 +353,13 @@ class StackRoutingTest extends TestCase
         Http::fake(['*/applications/target-app/stop' => Http::response([])]);
         $volumes = $this->mock(StackVolumes::class);
         $volumes->shouldReceive('inspect')->withArgs(fn ($server, $uuid) => $server->id === $target->server_id && $uuid === 'target-app')
-            ->twice()->andReturn(['running' => 0]);
+            ->times(3)->andReturn(['running' => 0]);
         $volumes->shouldReceive('inspect')->withArgs(fn ($server, $uuid) => $server->id === $app->server_id && $uuid === $app->provider_uuid)
-            ->twice()->andReturn(['running' => 0], ['running' => 1]);
+            ->times(3)->andReturn(['running' => 0], ['running' => 0], ['running' => 1]);
         $integration = $this->mock(CoolifyIntegration::class);
-        $integration->shouldReceive('action')->once()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')->andReturn([]);
+        $integration->shouldReceive('action')->once()->ordered()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')
+            ->andThrow(new \Symfony\Component\HttpKernel\Exception\HttpException(502, 'Coolify niet bereikbaar'));
+        $integration->shouldReceive('action')->once()->ordered()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')->andReturn([]);
         $integration->shouldReceive('remote')->once()->withArgs(fn ($candidate) => $candidate->id === $app->id)->andReturn(['status' => 'running:healthy']);
         $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
             $this->assertSame('192.168.40.23', $payload['host']);
@@ -365,7 +367,14 @@ class StackRoutingTest extends TestCase
 
             return $this->ack($payload);
         });
-        app(StackMover::class)->recover($move, $admin);
+        try {
+            app(StackMover::class)->recover($move, $admin);
+            $this->fail('De mislukte startopdracht had gemeld moeten worden.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+            $this->assertSame(502, $error->getStatusCode());
+        }
+        $this->assertSame('recovering_source', $move->fresh()->state);
+        app(StackMover::class)->recover($move->fresh(), $admin);
         $this->assertSame('verifying_source', $move->fresh()->state);
         $this->assertSame('192.168.40.24', StackRoute::find($app->id)->applied_host);
         app(StackMover::class)->recover($move->fresh(), $admin);
