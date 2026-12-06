@@ -132,6 +132,24 @@ class GitLab
         return $commit['id'];
     }
 
+    public function tagForCommit(int $project, string $sha): ?string
+    {
+        for ($page = 1; $page <= 5; $page++) {
+            $tags = $this->request('/projects/'.$project.'/repository/tags?per_page=100&page='.$page);
+            abort_unless(is_array($tags) && array_is_list($tags), 502, 'GitLab gaf geen leesbare lijst met Git-tags.');
+            foreach ($tags as $tag) {
+                if (($tag['commit']['id'] ?? null) === $sha && is_string($tag['name'] ?? null)) {
+                    return $tag['name'];
+                }
+            }
+            if (count($tags) < 100) {
+                break;
+            }
+        }
+
+        return null;
+    }
+
     public function archive(int $project, string $sha): string
     {
         return $this->request('/projects/'.$project.'/repository/archive.tar.gz?sha='.$sha, true);

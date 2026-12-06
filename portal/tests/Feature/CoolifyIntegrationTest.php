@@ -363,19 +363,36 @@ YAML;
         Http::assertNothingSent();
     }
 
-    #[TestWith(['agentos-web'])]
-    #[TestWith([null])]
-    public function test_dockerfile_deployment_sends_the_saved_container_prefix_to_coolify(?string $prefix): void
+    #[TestWith(['gitlab', 'agentos', 'v1.4.2', 'agentos-v1-4-2'])]
+    #[TestWith(['github', 'agentos', 'v1.4.2', 'agentos-v1-4-2'])]
+    #[TestWith(['gitlab', 'agentos', null, 'agentos-dddddddddddd'])]
+    #[TestWith(['gitlab', null, null, null])]
+    public function test_dockerfile_deployment_sets_the_container_name_from_the_exact_commit_tag(string $provider, ?string $prefix, ?string $tag, ?string $expected): void
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
         $app->update(['provider_uuid' => 'application-fixture']);
         $sha = str_repeat('d', 40);
+        $otherSha = str_repeat('e', 40);
+        if ($provider === 'github') {
+            $app->update(['provider_data' => [...$app->provider_data, 'repositoryProvider' => 'github',
+                'repository' => 'example/project', 'repositoryToken' => 'github-fixture']]);
+        }
         GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
         $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/container-prefix', ['containerPrefix' => $prefix])->assertOk();
         $this->mock(StackSafety::class)->shouldReceive('verify')->once()->andReturn(['images' => []]);
         Http::fake([
             '*/repository/commits/*' => Http::response(['id' => $sha]),
+            '*/repository/tags?*' => Http::response(array_values(array_filter([
+                ['name' => 'v9.0.0', 'commit' => ['id' => $otherSha]],
+                $tag === null ? null : ['name' => $tag, 'commit' => ['id' => $sha]],
+            ]))),
+            'https://api.github.com/repos/example/project' => Http::response(['id' => $app->project, 'full_name' => 'example/project']),
+            'https://api.github.com/repos/example/project/commits/*' => Http::response(['sha' => $sha]),
+            'https://api.github.com/repos/example/project/tags?*' => Http::response([
+                ['name' => 'v9.0.0', 'commit' => ['sha' => $otherSha]],
+                ['name' => $tag, 'commit' => ['sha' => $sha]],
+            ]),
             '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify',
                 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
             '*/applications/application-fixture/envs/bulk' => Http::response([]),
@@ -390,8 +407,11 @@ YAML;
         $this->assertSame('submitted', $job->fresh()->state);
         Http::assertSent(fn (Request $request) => $request->method() === 'PATCH'
             && str_ends_with($request->url(), '/applications/application-fixture')
+            && array_key_exists('custom_internal_name', $request->data())
+            && $request->data()['custom_internal_name'] === $expected
+            && $request->data()['is_consistent_container_name_enabled'] === ($expected !== null)
             && array_key_exists('custom_container_name_prefix', $request->data())
-            && $request->data()['custom_container_name_prefix'] === $prefix);
+            && $request->data()['custom_container_name_prefix'] === null);
     }
 
     public function test_deployment_submits_the_verified_commit_and_only_polling_marks_it_succeeded(): void

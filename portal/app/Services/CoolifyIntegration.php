@@ -304,9 +304,35 @@ class CoolifyIntegration
         });
     }
 
+    /**
+     * @return array{custom_container_name_prefix?: null, custom_internal_name?: ?string, is_consistent_container_name_enabled?: bool}
+     */
+    private function containerNamingSettings(Application $app, string $sha): array
+    {
+        $config = $app->provider_data;
+        if (($config['buildPack'] ?? null) !== 'dockerfile' || ! array_key_exists('containerPrefix', $config)) {
+            return [];
+        }
+
+        $prefix = $config['containerPrefix'];
+        $name = null;
+        if ($prefix !== null) {
+            $tag = GitLab::forApplication($app)->tagForCommit($app->project, $sha);
+            $suffix = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower($tag ?? '')), '-');
+            $name = $prefix.'-'.($suffix !== '' && strlen($suffix) <= 100 ? $suffix : substr($sha, 0, 12));
+        }
+
+        return [
+            'custom_container_name_prefix' => null,
+            'custom_internal_name' => $name,
+            'is_consistent_container_name_enabled' => $name !== null,
+        ];
+    }
+
     public function deploy(Application $app, string $sha): array
     {
         $inventory = app(StackSafety::class)->verify($app, $sha);
+        $naming = $this->containerNamingSettings($app, $sha);
         $dashboard = (bool) ($app->provider_data['agentosDashboard'] ?? false);
         $url = app(StackRouting::class)->shape($app)['url'] ?? '';
         if ($dashboard) {
@@ -327,10 +353,7 @@ class CoolifyIntegration
         if ($variables) {
             $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
         }
-        $settings = ['git_commit_sha' => $sha, ...app(StackResources::class)->native($app)];
-        if (($app->provider_data['buildPack'] ?? null) === 'dockerfile' && array_key_exists('containerPrefix', $app->provider_data)) {
-            $settings['custom_container_name_prefix'] = $app->provider_data['containerPrefix'];
-        }
+        $settings = ['git_commit_sha' => $sha, ...app(StackResources::class)->native($app), ...$naming];
         $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), $settings);
         $this->saveApplication($app, [...$app->fresh()->provider_data, 'verifiedSha' => $sha, 'submittedResources' => $app->provider_data['resources'] ?? null]);
         $result = $this->client->request('POST', '/deploy', ['uuid' => $app->provider_uuid]);
