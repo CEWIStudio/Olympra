@@ -56,6 +56,25 @@ class GitHubRepository
         return $commit['sha'];
     }
 
+    public function tagForCommit(int $project, string $sha): ?string
+    {
+        $this->project($project);
+        for ($page = 1; $page <= 5; $page++) {
+            $tags = $this->request('GET', '/tags', 'Git-tags ophalen', ['per_page' => 100, 'page' => $page]);
+            abort_unless(array_is_list($tags), 502, 'GitHub gaf geen leesbare lijst met Git-tags.');
+            foreach ($tags as $tag) {
+                if (($tag['commit']['sha'] ?? null) === $sha && is_string($tag['name'] ?? null)) {
+                    return $tag['name'];
+                }
+            }
+            if (count($tags) < 100) {
+                break;
+            }
+        }
+
+        return null;
+    }
+
     public function file(int $project, string $path, string $sha): string
     {
         $this->project($project);

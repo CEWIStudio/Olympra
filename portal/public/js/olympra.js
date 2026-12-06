@@ -3502,7 +3502,7 @@ async function stackPage(id, selectedView = 0) {
       prefix.placeholder = 'agentos';
       prefix.maxLength = 30;
       prefix.autocomplete = 'off';
-      naming.append(node('p', 'Het prefix gaat in bij de volgende deployment. Leeg opslaan herstelt de standaardnaam.', 'muted'),
+      naming.append(node('p', 'Bij de volgende deployment combineert Olympra dit prefix met de Git-tag of korte commit-hash. Coolify stopt de oude container voordat de nieuwe start. Leeg opslaan herstelt de standaardnaam.', 'muted'),
         button('Containerprefix opslaan', async () => {
           const result = await api('/stacks/'+id+'/container-prefix', 'PUT', {containerPrefix: prefix.value.trim() || null});
           prefix.value = result.containerPrefix ?? '';
