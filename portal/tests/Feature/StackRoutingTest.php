@@ -195,6 +195,8 @@ class StackRoutingTest extends TestCase
         $client = $this->mock(CoolifyIntegration::class);
         $client->shouldReceive('remote')->once()->withArgs(fn ($stack, $allowMissing) => $stack->id === $app->id && ! $allowMissing)->andReturn(['status' => 'running']);
         $client->shouldReceive('remote')->once()->withArgs(fn ($stack, $allowMissing) => $stack->id === $app->id && $allowMissing)->andReturnNull();
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()
+            ->withArgs(fn ($server, $uuid) => $server->id === $app->server_id && $uuid === $app->provider_uuid)->andReturn([]);
         $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
             $this->assertSame('withdraw', $payload['action']);
             $this->assertSame(2, $payload['sequence']);
@@ -215,6 +217,44 @@ class StackRoutingTest extends TestCase
         $this->assertSoftDeleted($app);
         $this->assertNull(Application::withTrashed()->findOrFail($app->id)->port);
         $this->assertNull(StackRoute::find($app->id));
+    }
+
+    public function test_delete_checks_the_host_before_retiring_a_stack_that_coolify_no_longer_lists(): void
+    {
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $app->update(['provider_data' => [...$app->provider_data, 'deleting' => true, 'deleteRequestedAt' => now()->toIso8601String()]]);
+        $this->mock(CoolifyIntegration::class)->shouldReceive('remote')->times(3)->withArgs(
+            fn ($stack, $allowMissing) => $stack->id === $app->id && $allowMissing)->andReturnNull();
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->times(3)
+            ->andReturn(null, [['service' => 'app']], []);
+        Http::fake();
+        $url = '/api/stacks/'.$app->id;
+
+        $this->actingAs($admin)->deleteJson($url, ['confirm' => true])->assertConflict();
+        $this->deleteJson($url, ['confirm' => true])->assertAccepted()->assertJsonPath('state', 'pending');
+        $this->assertNotSoftDeleted($app);
+        $this->assertSame(20080, $app->fresh()->port);
+        $this->deleteJson($url, ['confirm' => true])->assertOk()->assertJsonPath('state', 'deleted');
+        $this->assertSoftDeleted($app);
+        Http::assertNothingSent();
+    }
+
+    public function test_delete_returns_pending_while_coolify_processes_the_request(): void
+    {
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $client = $this->mock(CoolifyIntegration::class);
+        $client->shouldReceive('remote')->times(4)->andReturn(['status' => 'running'], ['status' => 'running'], ['status' => 'running'], null);
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()->andReturn([]);
+        Http::fake(['*/applications/*' => Http::response(['message' => 'Application deletion request queued.'])]);
+
+        $url = '/api/stacks/'.$app->id;
+        $this->actingAs($admin)->deleteJson($url, ['confirm' => true])->assertAccepted()->assertJsonPath('state', 'pending');
+        $this->deleteJson($url, ['confirm' => true])->assertAccepted()->assertJsonPath('state', 'pending');
+        $this->assertNotSoftDeleted($app);
+        $this->deleteJson($url, ['confirm' => true])->assertOk()->assertJsonPath('state', 'deleted');
+        Http::assertSentCount(1);
     }
 
     public function test_edge_settings_require_confirmation_and_cannot_change_when_domains_exist(): void
@@ -358,7 +398,7 @@ class StackRoutingTest extends TestCase
             ->times(3)->andReturn(['running' => 0], ['running' => 0], ['running' => 1]);
         $integration = $this->mock(CoolifyIntegration::class);
         $integration->shouldReceive('action')->once()->ordered()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')
-            ->andThrow(new \Symfony\Component\HttpKernel\Exception\HttpException(502, 'Coolify niet bereikbaar'));
+            ->andThrow(new HttpException(502, 'Coolify niet bereikbaar'));
         $integration->shouldReceive('action')->once()->ordered()->withArgs(fn ($candidate, $action) => $candidate->id === $app->id && $action === 'start')->andReturn([]);
         $integration->shouldReceive('remote')->once()->withArgs(fn ($candidate) => $candidate->id === $app->id)->andReturn(['status' => 'running:healthy']);
         $this->mock(RoutingTransport::class)->shouldReceive('send')->once()->andReturnUsing(function ($settings, $payload): array {
@@ -370,7 +410,7 @@ class StackRoutingTest extends TestCase
         try {
             app(StackMover::class)->recover($move, $admin);
             $this->fail('De mislukte startopdracht had gemeld moeten worden.');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+        } catch (HttpException $error) {
             $this->assertSame(502, $error->getStatusCode());
         }
         $this->assertSame('recovering_source', $move->fresh()->state);
