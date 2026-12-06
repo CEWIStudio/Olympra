@@ -2763,29 +2763,76 @@ async function stacksPage(page = 'stacks') {
   clear(pageInfo[page][0], '', page);
   if (page === 'stacks' || page === 'stacks/updates') {
     const data = await api('/stacks');
-    const list = panel(page === 'stacks/updates' ? 'Repositorycommits controleren' : 'Stacks per omgeving');
+    const list = panel(page === 'stacks/updates' ? 'Repositorycommits controleren' : 'Stackoverzicht');
     root.append(list);
     if (page === 'stacks/updates') {
       const environment = selectInput(list, 'Omgeving', [['','Kies een omgeving'],['test','Test'],['acceptatie','Acceptatie / semi-productie'],['productie','Productie']], '');
       appendStackUpdatePanel(list, environment, data);
       return;
     }
-    const filterBar=node('div',undefined,'grid');list.append(filterBar);const search=field(filterBar,'Zoek stack, host of image','');const environment=selectInput(filterBar,'Omgeving',[['','Alle omgevingen'],['test','Test'],['acceptatie','Acceptatie / semi-productie'],['productie','Productie']],'');const results=node('div');list.append(results);
-    const metrics = node('div', undefined, 'workspace-metrics');
+    list.classList.add('stack-inventory');
+    const toolbar = node('div', undefined, 'stack-inventory-toolbar');
+    const search = field(toolbar, 'Zoeken', '', 'search');
+    search.placeholder = 'Stack, host, eigenaar of image';
+    const countLabel = node('p', '', 'muted stack-inventory-count');
+    countLabel.setAttribute('role', 'status');
+    toolbar.append(countLabel);
+    const results = node('div');
+    list.append(toolbar, results);
+
+    const metrics = node('div', undefined, 'stats-grid stack-inventory-filters');
+    metrics.setAttribute('role', 'group');
+    metrics.setAttribute('aria-label', 'Filter op omgeving');
     root.insertBefore(metrics, list);
-    for (const value of ['test', 'acceptatie', 'productie']) {
-      const count = data.filter(stack => stack.environment === value).length;
-      const filter = button(vmEnvironmentLabels[value], () => {
-        environment.value = environment.value === value ? '' : value;
-        environment.dispatchEvent(new Event('change'));
+    let environment = 'all';
+    const filters = new Map();
+    for (const value of ['all', 'test', 'acceptatie', 'productie']) {
+      const count = value === 'all' ? data.length : data.filter(stack => stack.environment === value).length;
+      const filter = button('', () => {
+        environment = value;
+        draw();
       }, 'stat-card');
-      filter.prepend(node('strong', count, 'stat-value'));
-      const sync = () => filter.setAttribute('aria-pressed', String(environment.value === value));
-      environment.addEventListener('change', sync);
-      sync();
+      filter.append(node('span', vmEnvironmentLabels[value], 'stat-label'), node('strong', count, 'stat-value'));
+      filters.set(value, filter);
       metrics.append(filter);
     }
-  const draw=()=>{const rows=data.filter(stack=>(!environment.value || stack.environment===environment.value) && ([stack.name, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)].join(' ')).toLowerCase().includes(search.value.toLowerCase()));results.replaceChildren(rows.length?table(['Stack','Omgeving','Deploymenthost','Status','Eigenaar','Toegang',''],rows.map(stack=>[stack.name,stack.environment,stack.serverName,node('span',stack.statusObservedAt && Date.now()-new Date(stack.statusObservedAt).getTime()>120000?'Status verouderd':stackStatusLabel(stack.status),'tag neutral'),stack.owner,stack.canManage?'Beheren':'Bekijken',button('Openen',()=>navigate('stack/'+stack.id))])):node('p','Geen stacks binnen deze selectie.','muted'));};search.addEventListener('input',draw);environment.addEventListener('change',draw);draw();
+    const draw = () => {
+      for (const [value, filter] of filters) filter.setAttribute('aria-pressed', String(environment === value));
+      const query = search.value.trim().toLowerCase();
+      const rows = data.filter(stack => (environment === 'all' || stack.environment === environment)
+        && [stack.name, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)]
+          .join(' ').toLowerCase().includes(query));
+      countLabel.textContent = rows.length === 1 ? '1 stack' : rows.length + ' stacks';
+      if (!rows.length) {
+        results.replaceChildren(emptyState(data.length ? 'Geen stacks gevonden' : 'Nog geen stacks',
+          data.length ? 'Pas de zoekterm of omgeving aan.' : 'Hier verschijnen de stacks waartoe je toegang hebt.', 'layers'));
+        return;
+      }
+
+      const inventory = table(['Stack', 'Omgeving', 'Deploymenthost', 'Status', 'Eigenaar', 'Toegang', 'Actie'], rows.map(stack => {
+        const stale = stack.statusObservedAt && Date.now() - new Date(stack.statusObservedAt).getTime() > 120000;
+        const status = stale ? 'Status verouderd' : stackStatusLabel(stack.status);
+        const tone = status === 'Online' ? 'up' : status === 'Gestopt' || status === 'Online · controle mislukt' ? 'down' : 'unknown';
+        const route = 'stack/' + stack.id;
+        const open = routeLink(route, 'Openen', 'button stack-inventory-action');
+        open.setAttribute('aria-label', 'Open stack ' + stack.name);
+        return [
+          routeLink(route, stack.name, 'stack-inventory-name'),
+          vmEnvironmentLabels[stack.environment] || stack.environment,
+          stack.serverName,
+          node('span', status, 'monitor-state ' + tone),
+          stack.owner,
+          stack.canManage ? 'Beheren' : 'Bekijken',
+          open,
+        ];
+      }));
+      inventory.tabIndex = 0;
+      inventory.setAttribute('role', 'region');
+      inventory.setAttribute('aria-label', 'Stacklijst');
+      results.replaceChildren(inventory);
+    };
+    search.addEventListener('input', draw);
+    draw();
     return;
   }
   const options = await api('/stack-options');
