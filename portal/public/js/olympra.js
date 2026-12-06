@@ -3394,7 +3394,7 @@ async function stackPage(id, selectedView = 0) {
   }
   showRelease(data.release);
   if(data.url){const link=node('a','Applicatie openen','button primary stack-action-main');link.append(icon('external'));link.href=data.url;link.target='_blank';link.rel='noopener noreferrer';overview.append(link);}
-  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');summary.append(jobs); const progress = node('p', '', 'monitoring-warning'); jobs.append(progress); const jobList=node('div');jobs.append(jobList);let stackBusy = false; const showJobs=rows=>{ stackBusy = rows.some(job=>['queued','running','submitted'].includes(job.state)); progress.hidden = !stackBusy; progress.textContent = stackBusy ? 'Deployment wordt verwerkt. De status wordt automatisch vernieuwd.' : ''; jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const details=await api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,details.logs);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted'));};showJobs(data.jobs);
+  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');summary.append(jobs); const progress = node('p', '', 'monitoring-warning'); jobs.append(progress); const jobList=node('div');jobs.append(jobList);let stackBusy = false; const showJobs=rows=>{ stackBusy = rows.some(job=>['queued','running','submitted'].includes(job.state)); progress.hidden = !stackBusy; progress.textContent = stackBusy ? 'Deployment wordt verwerkt. De status wordt automatisch vernieuwd.' : ''; jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const load=()=>api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,await load(),load);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted'));};showJobs(data.jobs);
   if(data.maintenance)side.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
   if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');management.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
@@ -3468,11 +3468,52 @@ async function stackPage(id, selectedView = 0) {
   showView(viewButtons[selectedView]&&!viewButtons[selectedView].hidden?selectedView:0);
   const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;showJobs(latest.jobs);if(wasBusy!==stackBusy) { const refresh=side.querySelector('[data-stack-update-check]'); refresh?.click(); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
-function openStackLogs(name,logs) {
-  const dialog=node('dialog',undefined,'kuma-dialog');dialog.setAttribute('aria-label','Logs · '+name);
-  const heading=node('div',undefined,'section-heading');heading.append(node('h2','Logs · '+name),button('Sluiten',()=>dialog.close()));dialog.append(heading);
-  const output=node('pre',logs);output.style.whiteSpace='pre-wrap';output.style.overflowWrap='anywhere';dialog.append(output);root.append(dialog);
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+function openStackLogs(name, initial, load = null) {
+  const structured = typeof initial === 'object' && initial !== null;
+  const dialog = node('dialog',undefined,'kuma-dialog stack-log-dialog');
+  dialog.setAttribute('aria-label','Logs · '+name);
+  const heading = node('div',undefined,'section-heading stack-log-heading');
+  const title = node('h2',(structured?'Deploymentlog':'Logs')+' · '+name);
+  const actions = node('div',undefined,'form-actions');
+  const summary = node('div',undefined,'stack-log-summary');
+  const feedback = node('p','','muted'); feedback.setAttribute('role','status');
+  const output = node('div',undefined,'stack-log-output');
+  let current = initial, timer = null, refreshing = false, copyText = '';
+  const active = () => structured && ['queued','running','submitted'].includes(current.state);
+  const render = () => {
+    summary.replaceChildren(); output.replaceChildren();
+    if (structured && current.state) summary.append(statusTag(current.state));
+    if (structured && current.commit) summary.append(node('span','Commit '+current.commit.slice(0,12),'muted'));
+    if (structured && current.created) summary.append(node('span',new Date(current.created).toLocaleString('nl-NL'),'muted'));
+    if (structured && Array.isArray(current.entries)) {
+      copyText = current.entries.map(entry=>[entry.timestamp,entry.level.toUpperCase(),entry.message].filter(Boolean).join(' ')).join('\n');
+      if (!current.entries.length) output.append(node('p','Nog geen leesbare deploymentregels beschikbaar.','muted'));
+      for (const entry of current.entries) {
+        const level = ['error','warning'].includes(entry.level)?entry.level:'info';
+        const item = node('div',undefined,'stack-log-entry stack-log-'+level);
+        const meta = node('div',undefined,'stack-log-meta');
+        const time = entry.timestamp ? new Date(entry.timestamp) : null;
+        meta.append(node('span',time && !Number.isNaN(time.getTime())?time.toLocaleTimeString('nl-NL'):'—'),node('span',({error:'Fout',warning:'Waarschuwing',info:'Info'})[level],'stack-log-level'));
+        item.append(meta,node('pre',entry.message)); output.append(item);
+      }
+    } else {
+      copyText = structured ? current.logs || '' : String(current || '');
+      output.append(node('pre',copyText || 'Nog geen log beschikbaar.'));
+    }
+    feedback.textContent = active() ? 'Deployment wordt verwerkt. Log vernieuwt automatisch.' : 'Interne opdrachten worden niet getoond.';
+  };
+  const refresh = async () => {
+    if (!load || refreshing || !dialog.open || !dialog.isConnected) return;
+    refreshing = true; clearTimeout(timer);
+    try { const next = await load(); if (dialog.open && dialog.isConnected) { current = next; render(); } }
+    catch (error) { if (dialog.open && error.name !== 'AbortError') feedback.textContent = 'Log vernieuwen mislukt: '+error.message; }
+    finally { refreshing = false; if (dialog.open && dialog.isConnected && active()) timer = setTimeout(refresh,5000); }
+  };
+  if (load) actions.append(button('Vernieuwen',refresh));
+  actions.append(button('Kopiëren',async()=>{await navigator.clipboard.writeText(copyText);feedback.textContent='Log gekopieerd.';}),button('Sluiten',()=>dialog.close()));
+  heading.append(title,actions); dialog.append(heading,summary,feedback,output); root.append(dialog);
+  dialog.addEventListener('close',()=>{clearTimeout(timer);dialog.remove();},{once:true});
+  render(); dialog.showModal(); if (active() && load) timer = setTimeout(refresh,5000);
 }
 async function stackMovePanel(stack, parent = root) {
   const section=append(node('details'),node('summary','Verhuizen of uitrollen naar Productie'));parent.append(section);

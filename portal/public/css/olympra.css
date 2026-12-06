@@ -629,3 +629,19 @@ body{margin:0;background:#080f16}
 #olympra-workspace .stack-polished-actions .stack-secondary-action{background:transparent;border-color:var(--line);border-radius:8px;padding:9px 12px;margin:8px 0 0}
 #olympra-workspace .stack-polished-actions .stack-secondary-action svg,#olympra-workspace .stack-action-main svg{width:16px;height:16px}
 @media(max-width:560px){#olympra-workspace .stack-page-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}#olympra-workspace .stack-page-tabs .stack-tab{justify-content:flex-start}}
+#olympra-workspace .stack-log-dialog{width:min(1120px,calc(100vw - 32px))}
+#olympra-workspace .stack-log-heading{position:sticky;top:0;z-index:1;background:var(--panel);padding:12px 0}
+#olympra-workspace .stack-log-heading .form-actions{margin:0;flex-wrap:wrap}
+#olympra-workspace .stack-log-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}
+#olympra-workspace .stack-log-output{margin-top:16px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+#olympra-workspace .stack-log-entry{display:grid;grid-template-columns:120px minmax(0,1fr);gap:16px;padding:12px;border-bottom:1px solid var(--line)}
+#olympra-workspace .stack-log-entry:last-child{border-bottom:0}
+#olympra-workspace .stack-log-meta{display:flex;flex-wrap:wrap;align-content:start;gap:8px;font-size:12px;color:var(--muted)}
+#olympra-workspace .stack-log-level{font-weight:600}
+#olympra-workspace .stack-log-error{border-left:3px solid #f19a9a}
+#olympra-workspace .stack-log-error .stack-log-level{color:#f19a9a}
+#olympra-workspace .stack-log-warning{border-left:3px solid #e4bb72}
+#olympra-workspace .stack-log-warning .stack-log-level{color:#e4bb72}
+#olympra-workspace .stack-log-output pre{font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:0}
+#olympra-workspace .stack-log-output>pre,#olympra-workspace .stack-log-output>p{padding:16px}
+@media(max-width:650px){#olympra-workspace .stack-log-entry{grid-template-columns:1fr;gap:6px}#olympra-workspace .stack-log-dialog{padding:16px}}

@@ -440,6 +440,27 @@ YAML;
         $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'De applicatie is buiten Olympra verplaatst.');
     }
 
+    public function test_deployment_logs_return_readable_redacted_entries_without_hidden_commands(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_data' => [...$app->provider_data, 'repositoryToken' => 'secret-fixture']]);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'sha' => str_repeat('a', 40), 'state' => 'succeeded',
+            'result' => ['deployment' => 'deployment-fixture', 'origin' => app(CoolifyClient::class)->origin()]]);
+        Http::fake(['*/deployments/deployment-fixture' => Http::response(['logs' => json_encode([
+            ['command' => 'internal-command-fixture', 'output' => 'internal-output-fixture', 'hidden' => true, 'type' => 'stdout'],
+            ['command' => null, 'output' => 'Build complete', 'hidden' => false, 'type' => 'stdout', 'timestamp' => '2026-12-06T15:35:32Z'],
+            ['command' => 'another-command-fixture', 'output' => 'Failure: secret-fixture', 'hidden' => false, 'type' => 'stderr'],
+        ])])]);
+        $response = $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/jobs/'.$job->id.'/logs')
+            ->assertOk()->assertJsonPath('state', 'succeeded')->assertJsonPath('commit', $job->sha)
+            ->assertJsonCount(2, 'entries')->assertJsonPath('entries.0.message', 'Build complete')
+            ->assertJsonPath('entries.1.message', 'Failure: [afgeschermd]')->assertJsonPath('entries.1.level', 'error');
+        foreach (['internal-command-fixture', 'internal-output-fixture', 'another-command-fixture', 'secret-fixture'] as $unwanted) {
+            $this->assertStringNotContainsString($unwanted, $response->getContent());
+        }
+    }
     public function test_coolify_finished_status_cannot_confirm_a_different_commit(): void
     {
         $actor = $this->actor('admin');

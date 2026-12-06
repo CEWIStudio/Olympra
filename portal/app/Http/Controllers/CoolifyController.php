@@ -926,34 +926,32 @@ class CoolifyController extends Controller
         return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_UNESCAPED_UNICODE), 0, 65536)])->header('Cache-Control', 'no-store');
     }
 
-    public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyClient $client): JsonResponse
+    public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyClient $client, CoolifyIntegration $integration): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
         abort_unless($app->manageableBy($request->user()), 404);
         $job = Deployment::where('application_id', $id)->findOrFail($jobId);
-        if (! empty($job->result['error']) && empty($job->result['deployment'])) {
-            return response()->json(['logs' => $job->result['error']])->header('Cache-Control', 'no-store');
-        }
-        if (empty($job->result['deployment'])) {
-            return response()->json(['logs' => 'Nog geen providerlog beschikbaar. Status: '.$job->state])->header('Cache-Control', 'no-store');
-        }
-        $client->assertOrigin($job->result);
-        $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment'] ?? null));
-        $logs = $data['logs'] ?? 'Nog geen deploymentlog beschikbaar.';
-        $logs = is_string($logs) ? $logs : json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         $config = $app->provider_data;
         $secrets = array_filter([
             $config['repositoryToken'] ?? null,
-            $config['environment']['DB_PASSWORD'] ?? null,
-            $config['environment']['DATABASE_URL'] ?? null,
+            ...array_values(array_filter($config['environment'] ?? [], fn ($key) => preg_match('/PASSWORD|PASSWD|TOKEN|SECRET|KEY|DATABASE_URL/i', (string) $key), ARRAY_FILTER_USE_KEY)),
             ...array_values($config['composeSecrets'] ?? []),
         ], fn ($value) => is_string($value) && $value !== '');
         usort($secrets, fn ($left, $right) => strlen($right) <=> strlen($left));
-        $logs = str_replace($secrets, '[afgeschermd]', (string) $logs);
 
-        return response()->json(['logs' => mb_substr($logs, -65536)])->header('Cache-Control', 'no-store');
+        $logs = $job->result['error'] ?? 'Nog geen providerlog beschikbaar.';
+        if (! empty($job->result['deployment'])) {
+            $client->assertOrigin($job->result);
+            $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment']));
+            $logs = $data['logs'] ?? $logs;
+        }
+        $entries = $integration->readableDeploymentLogs($logs, $secrets);
+
+        return response()->json([
+            'state' => $job->state, 'commit' => $job->sha, 'created' => $job->created_at->toIso8601String(),
+            'entries' => $entries, 'logs' => implode("\n", array_column($entries, 'message')),
+        ])->header('Cache-Control', 'no-store');
     }
-
     public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
     {
         $app = $this->stack($request, $id, true);
