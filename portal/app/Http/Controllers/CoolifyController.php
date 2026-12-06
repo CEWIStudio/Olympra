@@ -298,6 +298,7 @@ class CoolifyController extends Controller
         $release = $this->latestRelease($app);
 
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
+            'containerPrefix' => $app->provider_data['containerPrefix'] ?? null,
             'monitoring' => app(StackKumaMonitoring::class)->status($app),
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
@@ -947,6 +948,25 @@ class CoolifyController extends Controller
             'state' => $job->state, 'commit' => $job->sha, 'created' => $job->created_at->toIso8601String(),
             'entries' => $entries, 'logs' => implode("\n", array_column($entries, 'message')),
         ])->header('Cache-Control', 'no-store');
+    }
+
+    public function containerPrefix(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        $prefix = Cache::lock('stack-reservation', 20)->block(2, function () use ($request, $id, $integration): ?string {
+            $app = $this->stack($request, $id, true);
+            abort_if(ManagedServer::findOrFail($app->server_id)->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
+            abort_unless(! $app->isDirectStack() && ($app->provider_data['buildPack'] ?? null) === 'dockerfile', 422,
+                'Dit containerprefix is beschikbaar voor Dockerfile-applicaties.');
+            $data = $request->validate([
+                'containerPrefix' => ['present', 'nullable', 'string', 'max:30', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D'],
+            ]);
+            $integration->saveContainerPrefix($app, $data['containerPrefix']);
+
+            return $data['containerPrefix'];
+        });
+        AuditEvent::record($request->user()->subject, 'coolify.stack.container-prefix.updated', $id);
+
+        return response()->json(['containerPrefix' => $prefix]);
     }
 
     public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
