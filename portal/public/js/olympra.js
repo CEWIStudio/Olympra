@@ -288,7 +288,8 @@ async function dashboard() {
 }
 
 async function statusPage() {
-  clear('Status', 'Beschikbaarheid, responstijd en meetgeschiedenis van je servers en diensten.', 'status');
+  clear('Status', '', 'status');
+  root.querySelector('.page-heading').classList.add('status-heading');
   const monitoring = node('div', undefined, 'status-dashboard');
   monitoring.append(node('p', 'Metingen ophalen…', 'muted'));
   root.append(monitoring);
@@ -3552,17 +3553,35 @@ async function stackPage(id, selectedView = 0) {
   if (data.canAssign && !data.maintenance) {
     const removal = panel('Stack verwijderen');
     removal.append(node('p','Olympra trekt de Traefik-route in en verwijdert de Coolify-stack. Docker-volumes, back-ups en Cloudflare-regels blijven beschikbaar.','muted'));
-    removal.append(button(data.deleting?'Verwijdering afronden':'Stack verwijderen',async()=>{
-      if (!confirm('Stack '+data.name+' verwijderen? De applicatie en Traefik-route verdwijnen. Volumes en back-ups blijven bewaard.')) return;
+    const deletionStatus = node('p', data.deleting ? 'Verwijdering wordt verwerkt.' : '', 'muted');
+    deletionStatus.setAttribute('role', 'status');
+    let deleting = data.deleting;
+    const removeStack = button(deleting ? 'Verwijdering afronden' : 'Stack verwijderen', async () => {
+      if (!deleting && !confirm('Stack '+data.name+' verwijderen? De applicatie en Traefik-route verdwijnen. Volumes en back-ups blijven bewaard.')) return;
       try {
-        await api('/stacks/'+id,'DELETE',{confirm:true});
-        navigate('stacks');
-        notice('Stack verwijderd.');
+        for (let attempt = 0; attempt < 6 && removal.isConnected; attempt++) {
+          if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 2000));
+          if (!removal.isConnected) return;
+          const result = await api('/stacks/'+id, 'DELETE', {confirm:true});
+          if (!removal.isConnected) return;
+          if (result.state === 'deleted') {
+            navigate('stacks');
+            notice('Stack verwijderd.');
+            return;
+          }
+          deleting = true;
+          removeStack.textContent = 'Verwijdering afronden';
+          deletionStatus.textContent = 'Verwijdering wordt verwerkt. Olympra controleert de deploymenthost.';
+        }
+        deletionStatus.textContent = 'Verwijdering wordt nog verwerkt. Gebruik Verwijdering afronden om opnieuw te controleren.';
       } catch (error) {
-        await stackPage(id);
-        notice(error.message);
+        if (error.name !== 'AbortError' && removal.isConnected) {
+          await stackPage(id, 3);
+          notice(error.message);
+        }
       }
-    },'danger'));
+    }, 'danger');
+    removal.append(removeStack, deletionStatus);
     management.append(removal);
   }
   if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));settings.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+groupLabel(name),[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}

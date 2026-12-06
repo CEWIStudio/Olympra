@@ -27,6 +27,7 @@ use App\Services\StackReservations;
 use App\Services\StackResources;
 use App\Services\StackRouting;
 use App\Services\StackSafety;
+use App\Services\StackVolumes;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -835,11 +836,11 @@ class CoolifyController extends Controller
         return response()->json(['id' => $app->id], 201);
     }
 
-    public function destroy(Request $request, string $id, CoolifyClient $client, CoolifyIntegration $integration, StackRouting $routing): JsonResponse
+    public function destroy(Request $request, string $id, CoolifyClient $client, CoolifyIntegration $integration, StackRouting $routing, StackVolumes $volumes): JsonResponse
     {
         $this->admin($request);
         $request->validate(['confirm' => 'required|accepted']);
-        Cache::lock('stack-reservation', 180)->block(2, function () use ($request, $id, $client, $integration, $routing): void {
+        $removed = Cache::lock('stack-reservation', 180)->block(2, function () use ($request, $id, $client, $integration, $routing, $volumes): bool {
             $app = $this->stack($request, $id, true, true);
             abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Wacht tot de actieve deployment klaar is.');
             $config = $app->provider_data;
@@ -848,13 +849,23 @@ class CoolifyController extends Controller
             $app->update(['provider_data' => [...$config, 'deleting' => true], 'auto_deploy' => false]);
             $routing->withdraw($app);
             if ($remote !== null) {
-                abort_if(! empty($config['deleteRequestedAt']) && now()->diffInSeconds(CarbonImmutable::parse($config['deleteRequestedAt']), true) < 300,
-                    409, 'Coolify verwerkt de verwijdering nog. Ververs en probeer later opnieuw.');
+                if (! empty($config['deleteRequestedAt']) && now()->diffInSeconds(CarbonImmutable::parse($config['deleteRequestedAt']), true) < 300) {
+                    return false;
+                }
                 $resource = $app->isDirectStack() ? '/services/' : '/applications/';
                 $client->request('DELETE', $resource.$client->id($app->provider_uuid)
                     .'?delete_volumes=false&delete_backups=false&delete_connected_networks=false&docker_cleanup=false', allowMissing: true);
                 $app->update(['provider_data' => [...$app->provider_data, 'deleteRequestedAt' => now()->toIso8601String()]]);
-                abort_if($integration->remote($app, true) !== null, 409, 'Coolify verwerkt de verwijdering. Gebruik Verwijdering afronden zodra Coolify klaar is.');
+                if ($integration->remote($app, true) !== null) {
+                    return false;
+                }
+            }
+            if ($app->provider_uuid) {
+                $running = $volumes->observedImages(ManagedServer::findOrFail($app->server_id), $app->provider_uuid);
+                abort_if($running === null, 409, 'Olympra kan de containers op de deploymenthost niet controleren. Probeer Verwijdering afronden zodra de host bereikbaar is.');
+                if ($running !== []) {
+                    return false;
+                }
             }
             DB::transaction(function () use ($app, $request, $id): void {
                 StackRoute::whereKey($id)->delete();
@@ -863,9 +874,13 @@ class CoolifyController extends Controller
                 $app->delete();
                 AuditEvent::record($request->user()->subject, 'coolify.stack.deleted', $id);
             });
+
+            return true;
         });
 
-        return response()->json(['state' => 'deleted']);
+        return $removed
+            ? response()->json(['state' => 'deleted'])
+            : response()->json(['state' => 'pending'], 202);
     }
 
     public function action(Request $request, string $id): JsonResponse
