@@ -455,6 +455,51 @@ class CoolifyIntegration
             && ($record['status'] ?? null) === 'finished');
     }
 
+    /**
+     * @param  list<string>  $secrets
+     * @return list<array{message: string, level: string, timestamp: ?string}>
+     */
+    public function readableDeploymentLogs(mixed $logs, array $secrets): array
+    {
+        if (is_string($logs)) {
+            $decoded = json_decode($logs, true);
+            if (is_array($decoded)) {
+                $logs = $decoded;
+            } elseif (preg_match('/^\s*[\[{]/', $logs)) {
+                return [];
+            } else {
+                $logs = [['output' => $logs]];
+            }
+        }
+        if (! is_array($logs) || ! array_is_list($logs)) {
+            return [];
+        }
+
+        $entries = [];
+        $remaining = 65536;
+        foreach (array_reverse($logs) as $row) {
+            if (! is_array($row) || ! empty($row['hidden']) || ! is_string($row['output'] ?? null)) {
+                continue;
+            }
+            $message = str_replace($secrets, '[afgeschermd]', $row['output']);
+            $message = preg_replace('/\x1b\[[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F]/', '', $message) ?? '';
+            if (trim($message) === '') {
+                continue;
+            }
+            $level = ($row['type'] ?? '') === 'stderr' || preg_match('/\b(?:error|fatal|failed)\b/i', $message) ? 'error'
+                : (preg_match('/\b(?:warning|warn)\b/i', $message) ? 'warning' : 'info');
+            $timestamp = $row['timestamp'] ?? null;
+            $timestamp = is_string($timestamp) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $timestamp) ? $timestamp : null;
+            $message = mb_substr($message, -min($remaining, 16384));
+            $entries[] = ['message' => $message, 'level' => $level, 'timestamp' => $timestamp];
+            $remaining -= mb_strlen($message);
+            if ($remaining <= 0 || count($entries) >= 500) {
+                break;
+            }
+        }
+
+        return array_reverse($entries);
+    }
     public function refreshStatuses(): int
     {
         if (! $this->client->settings()['enabled']) {
