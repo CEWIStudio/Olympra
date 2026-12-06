@@ -90,7 +90,7 @@ class CoolifyIntegrationTest extends TestCase
         $server = $this->server();
         $sha = str_repeat('d', 40);
         $base = 'https://api.github.com/repos/example/project';
-        config(['olympra.stack_python' => '/usr/bin/python3']);
+        config(['olympra.stack_python' => getenv('OLYMPRA_TEST_PYTHON') ?: '/usr/bin/python3']);
         Http::fake([
             $base => Http::response(['id' => 42, 'full_name' => 'example/project']),
             $base.'/commits/main' => Http::response(['sha' => $sha]),
@@ -132,7 +132,7 @@ class CoolifyIntegrationTest extends TestCase
         $server = $this->server();
         $sha = str_repeat('d', 40);
         $base = 'https://api.github.com/repos/example/project';
-        config(['olympra.stack_python' => '/usr/bin/python3']);
+        config(['olympra.stack_python' => getenv('OLYMPRA_TEST_PYTHON') ?: '/usr/bin/python3']);
         $compose = <<<'YAML'
 services:
   app: &dashboard
@@ -410,14 +410,15 @@ YAML;
             'action' => 'deploy', 'sha' => $deployed, 'state' => 'succeeded']);
         Http::fake([
             '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
-            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'unknown']),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'unrecognized-provider-value']),
             'https://api.github.com/repos/example/project' => Http::response(['id' => 42, 'full_name' => 'example/project']),
             'https://api.github.com/repos/example/project/commits/main' => Http::response(['sha' => $candidate]),
             'https://api.github.com/repos/example/project/contents/Dockerfile?ref='.$candidate => Http::response(['type' => 'file', 'encoding' => 'base64', 'content' => base64_encode("FROM alpine:3.22\n")]),
         ]);
         $base = '/api/stacks/'.$app->id;
 
-        $this->actingAs($owner)->getJson($base.'/update-candidate')->assertOk()
+        $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonPath('0.canCheckRepositoryUpdate', true);
+        $this->getJson($base.'/update-candidate')->assertOk()
             ->assertJsonPath('deployed', $deployed)->assertJsonPath('candidate', $candidate)->assertJsonPath('available', true)->assertJsonPath('containerStatus', 'unknown');
         $this->postJson($base.'/actions', ['action' => 'deploy'])->assertConflict();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $deployed, 'environment' => 'test'])->assertConflict();
@@ -451,7 +452,7 @@ YAML;
         Http::fake(['*/deployments/deployment-fixture' => Http::response(['logs' => json_encode([
             ['command' => 'internal-command-fixture', 'output' => 'internal-output-fixture', 'hidden' => true, 'type' => 'stdout'],
             ['command' => null, 'output' => 'Build complete', 'hidden' => false, 'type' => 'stdout', 'timestamp' => '2026-12-06T15:35:32Z'],
-            ['command' => 'another-command-fixture', 'output' => 'Failure: secret-fixture', 'hidden' => false, 'type' => 'stderr'],
+            ['command' => 'another-command-fixture', 'output' => "Failure: secret\x1b[0m-fixture", 'hidden' => false, 'type' => 'stderr'],
         ])])]);
         $response = $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/jobs/'.$job->id.'/logs')
             ->assertOk()->assertJsonPath('state', 'succeeded')->assertJsonPath('commit', $job->sha)
@@ -461,6 +462,25 @@ YAML;
             $this->assertStringNotContainsString($unwanted, $response->getContent());
         }
     }
+
+    public function test_deployment_logs_keep_plain_text_prefix_and_local_failure_when_history_is_missing(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'sha' => str_repeat('a', 40), 'state' => 'unconfirmed',
+            'result' => ['deployment' => 'deployment-fixture', 'origin' => app(CoolifyClient::class)->origin(), 'error' => 'Coolify bevestigt deze taak niet.']]);
+        Http::fake(['*/deployments/deployment-fixture' => Http::sequence()
+            ->push(['logs' => '[INFO] Build complete'])
+            ->pushStatus(404)]);
+        $url = '/api/stacks/'.$app->id.'/jobs/'.$job->id.'/logs';
+
+        $this->actingAs($owner)->getJson($url)->assertOk()->assertJsonPath('entries.0.message', '[INFO] Build complete');
+        $this->getJson($url)->assertOk()->assertJsonPath('state', 'unconfirmed')
+            ->assertJsonPath('commit', $job->sha)->assertJsonPath('entries.0.message', 'Coolify bevestigt deze taak niet.')
+            ->assertJsonPath('entries.0.level', 'error');
+    }
+
     public function test_coolify_finished_status_cannot_confirm_a_different_commit(): void
     {
         $actor = $this->actor('admin');

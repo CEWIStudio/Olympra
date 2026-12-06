@@ -11,23 +11,28 @@ use App\Models\LocalGroup;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\StackMove;
+use App\Models\StackRoute;
 use App\Models\User;
 use App\Models\VmProvision;
+use App\Services\CentralDatabase;
+use App\Services\ComposeImageRelease;
 use App\Services\CoolifyClient;
 use App\Services\CoolifyIntegration;
-use App\Services\CentralDatabase;
-use App\Services\GitLab;
+use App\Services\DirectStack;
 use App\Services\GitHubRepository;
+use App\Services\GitLab;
 use App\Services\StackCatalog;
+use App\Services\StackKumaMonitoring;
 use App\Services\StackReservations;
 use App\Services\StackResources;
 use App\Services\StackRouting;
 use App\Services\StackSafety;
-use App\Services\ComposeImageRelease;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class CoolifyController extends Controller
 {
@@ -170,6 +175,8 @@ class CoolifyController extends Controller
             ->get()->keyBy('application_id');
 
         return response()->json($stacks->map(fn ($app) => [...$this->shape($app, $request->user()),
+            'canCheckRepositoryUpdate' => ! $app->isDirectStack() && $app->provider_uuid !== null
+                && $releases->get($app->id)?->sha !== null,
             'declaredImages' => $releases->get($app->id)?->result['declaredImages'] ?? [],
             'observedImages' => $releases->get($app->id)?->result['observedImages'] ?? null])->values());
     }
@@ -291,7 +298,7 @@ class CoolifyController extends Controller
         $release = $this->latestRelease($app);
 
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
-            'monitoring' => app(\App\Services\StackKumaMonitoring::class)->status($app),
+            'monitoring' => app(StackKumaMonitoring::class)->status($app),
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
@@ -402,7 +409,7 @@ class CoolifyController extends Controller
             try {
                 $server = $releases->target($source, $target, $request->user(), $input['service']);
                 $targets[] = ['id' => $target->id, 'name' => $server->name];
-            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+            } catch (HttpExceptionInterface) {
                 continue;
             }
         }
@@ -475,7 +482,9 @@ class CoolifyController extends Controller
         $remote = app(CoolifyIntegration::class)->remote($app);
         $status = $remote['status'] ?? null;
 
-        return is_string($status) ? substr($status, 0, 80) : 'unknown';
+        $status = is_string($status) ? explode(':', $status, 2)[0] : 'unknown';
+
+        return in_array($status, ['running', 'exited', 'stopped', 'starting', 'restarting'], true) ? $status : 'unknown';
     }
 
     private function assertActiveStack(Application $app): void
@@ -502,7 +511,7 @@ class CoolifyController extends Controller
             $safety = app(StackSafety::class);
             try {
                 $safety->verify($app, $candidate);
-            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+            } catch (HttpExceptionInterface $error) {
                 if ($error->getStatusCode() !== 422) {
                     throw $error;
                 }
@@ -525,6 +534,7 @@ class CoolifyController extends Controller
         if (in_array($request->input('source'), ['image', 'compose'], true)) {
             return $this->createDirect($request, $client);
         }
+
         return $this->createRepository($request, $client);
     }
 
@@ -640,7 +650,7 @@ class CoolifyController extends Controller
                 try {
                     $safety->verify($candidate, $sha, $repository);
                     $file['validationError'] = null;
-                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                } catch (HttpExceptionInterface $error) {
                     if ($error->getStatusCode() !== 422) {
                         throw $error;
                     }
@@ -679,7 +689,7 @@ class CoolifyController extends Controller
                 try {
                     $candidate = $this->repositoryCandidate($data, $data['port'] ?? app(StackReservations::class)->nextPort($server));
                     $safety->verify($candidate, $sha, $repository, $content);
-                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                } catch (HttpExceptionInterface $error) {
                     if ($error->getStatusCode() !== 422) {
                         throw $error;
                     }
@@ -774,7 +784,7 @@ class CoolifyController extends Controller
         if (isset($data['automaticPort'])) {
             $data['automaticPort']['host'] = $reservations->nextPort($server);
         }
-        $config = app(\App\Services\DirectStack::class)->prepare($data);
+        $config = app(DirectStack::class)->prepare($data);
         foreach (array_keys($config['ports']) as $port) {
             $reservations->assertFree($server->id, $port);
         }
@@ -837,7 +847,7 @@ class CoolifyController extends Controller
             $app->update(['provider_data' => [...$config, 'deleting' => true], 'auto_deploy' => false]);
             $routing->withdraw($app);
             if ($remote !== null) {
-                abort_if(! empty($config['deleteRequestedAt']) && now()->diffInSeconds(\Carbon\CarbonImmutable::parse($config['deleteRequestedAt']), true) < 300,
+                abort_if(! empty($config['deleteRequestedAt']) && now()->diffInSeconds(CarbonImmutable::parse($config['deleteRequestedAt']), true) < 300,
                     409, 'Coolify verwerkt de verwijdering nog. Ververs en probeer later opnieuw.');
                 $resource = $app->isDirectStack() ? '/services/' : '/applications/';
                 $client->request('DELETE', $resource.$client->id($app->provider_uuid)
@@ -846,7 +856,7 @@ class CoolifyController extends Controller
                 abort_if($integration->remote($app, true) !== null, 409, 'Coolify verwerkt de verwijdering. Gebruik Verwijdering afronden zodra Coolify klaar is.');
             }
             DB::transaction(function () use ($app, $request, $id): void {
-                \App\Models\StackRoute::whereKey($id)->delete();
+                StackRoute::whereKey($id)->delete();
                 $app->update(['slug' => 'retired-'.$id, 'port' => null, 'provider_uuid' => null, 'webhook_secret_hash' => null,
                     'provider_data' => ['retiredName' => $app->slug]]);
                 $app->delete();
@@ -926,32 +936,19 @@ class CoolifyController extends Controller
         return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_UNESCAPED_UNICODE), 0, 65536)])->header('Cache-Control', 'no-store');
     }
 
-    public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyClient $client, CoolifyIntegration $integration): JsonResponse
+    public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyIntegration $integration): JsonResponse
     {
         $app = Application::where('engine', 'coolify')->findOrFail($id);
         abort_unless($app->manageableBy($request->user()), 404);
         $job = Deployment::where('application_id', $id)->findOrFail($jobId);
-        $config = $app->provider_data;
-        $secrets = array_filter([
-            $config['repositoryToken'] ?? null,
-            ...array_values(array_filter($config['environment'] ?? [], fn ($key) => preg_match('/PASSWORD|PASSWD|TOKEN|SECRET|KEY|DATABASE_URL/i', (string) $key), ARRAY_FILTER_USE_KEY)),
-            ...array_values($config['composeSecrets'] ?? []),
-        ], fn ($value) => is_string($value) && $value !== '');
-        usort($secrets, fn ($left, $right) => strlen($right) <=> strlen($left));
-
-        $logs = $job->result['error'] ?? 'Nog geen providerlog beschikbaar.';
-        if (! empty($job->result['deployment'])) {
-            $client->assertOrigin($job->result);
-            $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment']));
-            $logs = $data['logs'] ?? $logs;
-        }
-        $entries = $integration->readableDeploymentLogs($logs, $secrets);
+        $entries = $integration->deploymentLogEntries($app, $job);
 
         return response()->json([
             'state' => $job->state, 'commit' => $job->sha, 'created' => $job->created_at->toIso8601String(),
             'entries' => $entries, 'logs' => implode("\n", array_column($entries, 'message')),
         ])->header('Cache-Control', 'no-store');
     }
+
     public function environment(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
     {
         $app = $this->stack($request, $id, true);

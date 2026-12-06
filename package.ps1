@@ -1,11 +1,11 @@
 param(
     [ValidatePattern('^[a-zA-Z0-9-]+$')]
-    [string] $Label
+    [string] $Label,
+    [string] $OutputDirectory = (Join-Path $PSScriptRoot 'releases')
 )
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath($PSScriptRoot)
-$outputDirectory = Join-Path $taskRoot 'Updates'
 $compose = [IO.File]::ReadAllText((Join-Path $taskRoot 'portal/compose.yaml'))
 if ($compose -notmatch '(?m)^\s*image: &portal-image olympra-portal:(\d+\.\d+\.\d+)\s*$') { throw 'Geen geldige portalversie in portal/compose.yaml.' }
 $packageName = "Olympra-testinstallatie-$($Matches[1])"
@@ -43,7 +43,7 @@ foreach ($file in $included) {
     }
 }
 $manifestLines = foreach ($file in ($included | Sort-Object)) {
-    $entryName = [IO.Path]::GetRelativePath($taskRoot, $file).Replace('\','/')
+    $entryName = $file.Substring($taskRoot.Length + 1).Replace('\', '/')
     $entryHash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$entryHash  $entryName"
 }
@@ -56,7 +56,7 @@ try {
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in ($included | Sort-Object)) {
-            $entryName = [IO.Path]::GetRelativePath($taskRoot, $file).Replace('\','/')
+            $entryName = $file.Substring($taskRoot.Length + 1).Replace('\', '/')
             if ($entryName.StartsWith('../') -or $entryName -match '(^|/)(\.env([^/]*)?|vendor|node_modules|archive|\.tools)(/|$)' -or $entryName -match '\.sqlite') { throw "Onverwacht pakketbestand: $entryName" }
             $entry = $zip.CreateEntry($entryName, [IO.Compression.CompressionLevel]::Optimal)
             $entryStream = $entry.Open()
