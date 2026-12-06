@@ -399,19 +399,21 @@ YAML;
         $this->getJson('/api/stacks')->assertOk()->assertJsonPath('0.declaredImages', $images)->assertJsonPath('0.observedImages', $observed);
     }
 
-    public function test_stack_update_is_pinned_to_the_reviewed_commit_and_environment(): void
+    public function test_github_stack_update_is_pinned_despite_stale_cached_status(): void
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
-        $app->update(['provider_data' => [...$app->provider_data, 'status' => 'running:healthy', 'statusObservedAt' => now()->toIso8601String()]]);
-        GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
+        $app->update(['provider_uuid' => 'application-fixture', 'provider_data' => [...$app->provider_data, 'repositoryProvider' => 'github', 'repository' => 'example/project', 'repositoryToken' => 'github-fixture', 'status' => 'unknown', 'statusObservedAt' => now()->subMinutes(10)->toIso8601String()]]);
         $deployed = str_repeat('a', 40);
         $candidate = str_repeat('b', 40);
         Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
             'action' => 'deploy', 'sha' => $deployed, 'state' => 'succeeded']);
         Http::fake([
-            'https://gitlab.example.test/api/v4/projects/42/repository/commits/*' => Http::response(['id' => $candidate]),
-            'https://gitlab.example.test/api/v4/projects/42/repository/files/Dockerfile/raw?ref='.$candidate => Http::response("FROM alpine:3.22\n"),
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running:healthy']),
+            'https://api.github.com/repos/example/project' => Http::response(['id' => 42, 'full_name' => 'example/project']),
+            'https://api.github.com/repos/example/project/commits/main' => Http::response(['sha' => $candidate]),
+            'https://api.github.com/repos/example/project/contents/Dockerfile?ref='.$candidate => Http::response(['type' => 'file', 'encoding' => 'base64', 'content' => base64_encode("FROM alpine:3.22\n")]),
         ]);
         $base = '/api/stacks/'.$app->id;
 
@@ -423,6 +425,19 @@ YAML;
         Queue::assertNothingPushed();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'test'])->assertAccepted();
         $this->assertDatabaseHas('deployments', ['application_id' => $app->id, 'sha' => $candidate, 'state' => 'queued']);
+        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/applications/application-fixture'));
+    }
+
+    public function test_repository_update_rejects_a_stopped_application_even_with_a_recent_running_cache(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => 'application-fixture', 'provider_data' => [...$app->provider_data, 'status' => 'running:healthy', 'statusObservedAt' => now()->toIso8601String()]]);
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'exited']),
+        ]);
+        $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'Coolify bevestigt geen actieve stack.');
     }
 
     public function test_coolify_finished_status_cannot_confirm_a_different_commit(): void

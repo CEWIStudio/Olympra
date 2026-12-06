@@ -472,9 +472,9 @@ class CoolifyController extends Controller
     private function assertActiveStack(Application $app): void
     {
         abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor repositorystacks.');
-        $status = $app->provider_data;
-        abort_unless(str_starts_with($status['status'] ?? '', 'running') && ! empty($status['statusObservedAt'])
-            && \Carbon\CarbonImmutable::parse($status['statusObservedAt'])->gt(now()->subMinutes(2)), 409, 'Deze stack heeft geen recente actieve status.');
+        $remote = app(CoolifyIntegration::class)->remote($app);
+        $status = $remote['status'] ?? null;
+        abort_unless(is_string($status) && str_starts_with($status, 'running'), 409, 'Coolify bevestigt geen actieve stack.');
     }
 
     public function updateCandidate(Request $request, string $id): JsonResponse
