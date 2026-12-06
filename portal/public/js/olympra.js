@@ -3415,6 +3415,7 @@ async function stackPage(id, selectedView = 0) {
         result.replaceChildren(node('p', update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
         if (update.deployed) result.append(node('p', 'Gedeployed: '+update.deployed.slice(0,12), 'muted'));
         if (update.candidate) result.append(node('p', 'Repository ('+data.branch+'): '+update.candidate.slice(0,12), 'muted'));
+        if (update.containerStatus && !update.containerStatus.startsWith('running')) result.append(node('p', 'Containerstatus: '+stackStatusLabel(update.containerStatus)+'. Een repository-update kan de applicatie herstellen.', 'monitoring-warning'));
         if (update.validationError) result.append(node('p', update.validationError, 'monitoring-warning'));
         if (stackBusy) { result.replaceChildren(node('p','Deployment wordt verwerkt…','monitoring-warning')); return; }
         if (update.available && !update.validationError) {

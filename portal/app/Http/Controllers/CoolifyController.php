@@ -469,18 +469,24 @@ class CoolifyController extends Controller
         return response()->json(['id' => $app->id, 'state' => 'queued'], 202);
     }
 
-    private function assertActiveStack(Application $app): void
+    private function repositoryStackStatus(Application $app): string
     {
         abort_if($app->isDirectStack(), 422, 'Deze bewerking is beschikbaar voor repositorystacks.');
         $remote = app(CoolifyIntegration::class)->remote($app);
         $status = $remote['status'] ?? null;
-        abort_unless(is_string($status) && str_starts_with($status, 'running'), 409, 'Coolify bevestigt geen actieve stack.');
+
+        return is_string($status) ? substr($status, 0, 80) : 'unknown';
+    }
+
+    private function assertActiveStack(Application $app): void
+    {
+        abort_unless(str_starts_with($this->repositoryStackStatus($app), 'running'), 409, 'Coolify bevestigt geen actieve stack.');
     }
 
     public function updateCandidate(Request $request, string $id): JsonResponse
     {
         $app = $this->stack($request, $id, true);
-        $this->assertActiveStack($app);
+        $containerStatus = $this->repositoryStackStatus($app);
         abort_if(isset($app->provider_data['promotionSource']), 422, 'Controleer updates via de gekoppelde Test-stack.');
         $release = $this->latestRelease($app);
         abort_unless($release && $release->sha, 409, 'Er is geen bevestigde deployment om te vergelijken.');
@@ -511,7 +517,7 @@ class CoolifyController extends Controller
         }
 
         return response()->json(['deployed' => $release->sha, 'candidate' => $candidate, 'available' => $available,
-            'compose' => $changes, 'validationError' => $validationError]);
+            'compose' => $changes, 'validationError' => $validationError, 'containerStatus' => $containerStatus]);
     }
 
     public function create(Request $request, CoolifyClient $client): JsonResponse
@@ -866,7 +872,7 @@ class CoolifyController extends Controller
             abort_if($deployed && $deployed !== $sha, 409, 'Er is een nieuwe repositorycommit. Controleer die onder Repository-update en kies Update uitvoeren.');
         }
         if (isset($data['expectedCommit'])) {
-            $this->assertActiveStack($app);
+            $this->repositoryStackStatus($app);
             $server = ManagedServer::findOrFail($app->server_id);
             abort_unless(($server->coolify['environment'] ?? 'test') === $data['environment'] && $sha === $data['expectedCommit'], 409, 'De omgeving of repositorycommit is gewijzigd. Controleer opnieuw.');
             $release = $this->latestRelease($app);
