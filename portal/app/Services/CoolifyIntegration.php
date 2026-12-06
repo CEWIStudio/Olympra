@@ -7,7 +7,7 @@ use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\StackMove;
 use App\Models\StackRoute;
-use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -397,7 +397,7 @@ class CoolifyIntegration
                 $this->client->assertOrigin($job->result);
                 $remote = $this->client->request('GET', '/deployments/'.$this->client->id($job->result['deployment']), allowMissing: true);
                 if ($remote === null) {
-                    $submitted = \Carbon\CarbonImmutable::parse($job->result['submittedAt'] ?? $job->created_at);
+                    $submitted = CarbonImmutable::parse($job->result['submittedAt'] ?? $job->created_at);
                     if ($submitted->lte(now()->subMinutes(2))) {
                         $job->update(['state' => 'unconfirmed', 'result' => [...$job->result, 'status' => 'missing', 'observedAt' => now()->toIso8601String(),
                             'error' => 'Coolify heeft deze deployment niet meer in de historie. Controleer de stackstatus voordat je opnieuw deployt.']]);
@@ -465,7 +465,7 @@ class CoolifyIntegration
             $decoded = json_decode($logs, true);
             if (is_array($decoded)) {
                 $logs = $decoded;
-            } elseif (preg_match('/^\s*[\[{]/', $logs)) {
+            } elseif (preg_match('/^\s*[\[{]/', $logs) && ! preg_match('/^\s*\[[A-Z][A-Z0-9 _-]{0,31}\]/i', $logs)) {
                 return [];
             } else {
                 $logs = [['output' => $logs]];
@@ -481,8 +481,8 @@ class CoolifyIntegration
             if (! is_array($row) || ! empty($row['hidden']) || ! is_string($row['output'] ?? null)) {
                 continue;
             }
-            $message = str_replace($secrets, '[afgeschermd]', $row['output']);
-            $message = preg_replace('/\x1b\[[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F]/', '', $message) ?? '';
+            $message = preg_replace('/\x1b\[[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F]/', '', $row['output']) ?? '';
+            $message = str_replace($secrets, '[afgeschermd]', $message);
             if (trim($message) === '') {
                 continue;
             }
@@ -500,6 +500,37 @@ class CoolifyIntegration
 
         return array_reverse($entries);
     }
+
+    /**
+     * @return list<array{message: string, level: string, timestamp: ?string}>
+     */
+    public function deploymentLogEntries(Application $app, Deployment $job): array
+    {
+        $config = $app->provider_data;
+        $secrets = array_values(array_filter([
+            $config['repositoryToken'] ?? null,
+            ...array_values(array_filter($config['environment'] ?? [], fn ($key) => preg_match('/PASSWORD|PASSWD|TOKEN|SECRET|KEY|DATABASE_URL/i', (string) $key), ARRAY_FILTER_USE_KEY)),
+            ...array_values($config['composeSecrets'] ?? []),
+            $this->client->settings()['token'],
+        ], fn ($value) => is_string($value) && $value !== ''));
+        usort($secrets, fn (string $left, string $right) => strlen($right) <=> strlen($left));
+
+        if (! empty($job->result['deployment'])) {
+            $this->client->assertOrigin($job->result);
+            $deployment = $this->client->request('GET', '/deployments/'.$this->client->id($job->result['deployment']), allowMissing: true);
+            $entries = $this->readableDeploymentLogs($deployment['logs'] ?? null, $secrets);
+            if ($entries !== []) {
+                return $entries;
+            }
+        }
+
+        $error = $job->result['error'] ?? null;
+
+        return $this->readableDeploymentLogs([
+            ['output' => $error ?? 'Nog geen providerlog beschikbaar.', 'type' => $error === null ? 'stdout' : 'stderr'],
+        ], $secrets);
+    }
+
     public function refreshStatuses(): int
     {
         if (! $this->client->settings()['enabled']) {

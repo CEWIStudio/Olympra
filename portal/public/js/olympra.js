@@ -3146,14 +3146,14 @@ function appendStackUpdatePanel(list, environment, stacks) {
   const updates = node('div');
   const results = node('div');
   updates.append(
-    node('p', 'Kies een omgeving en controleer of actieve stacks een andere commit op hun GitLab-branch hebben.', 'muted'),
+    node('p', 'Kies een omgeving en controleer de repositorybranches op nieuwe commits.', 'muted'),
     button('Repositorycommits controleren', async () => {
       const targetEnvironment = environment.value;
       if (!targetEnvironment) {
         results.replaceChildren(node('p', 'Kies eerst Test, Acceptatie of Productie.', 'muted'));
         return;
       }
-      const candidates = stacks.filter(stack => stack.environment === targetEnvironment && stack.status?.startsWith('running'));
+      const candidates = stacks.filter(stack => stack.environment === targetEnvironment && stack.canCheckRepositoryUpdate && stack.canManage && !stack.promotedProduction && !stack.maintenance && !stack.deleting);
       results.replaceChildren(node('p', 'Repositorycommits voor '+targetEnvironment+' controleren…', 'muted'));
       const choices = [];
       const rows = [];
@@ -3177,7 +3177,7 @@ function appendStackUpdatePanel(list, environment, stacks) {
         }
       }
       if (environment.value !== targetEnvironment) return;
-      results.replaceChildren(rows.length ? table(['Stack', 'Uitgerolde commit', 'Branchcommit', 'Compose', 'Status', 'Selectie'], rows) : node('p', 'Geen actieve stacks in '+targetEnvironment+'.', 'muted'));
+      results.replaceChildren(rows.length ? table(['Stack', 'Uitgerolde commit', 'Branchcommit', 'Compose', 'Status', 'Selectie'], rows) : node('p', 'Geen repositorystacks beschikbaar voor updatecontrole in '+targetEnvironment+'.', 'muted'));
       if (!choices.length) return;
       const selectAll = field(results, 'Alle beschikbare updates selecteren', '', 'checkbox');
       selectAll.addEventListener('change', () => {

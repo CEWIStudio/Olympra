@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-- **Lokale testbuild** · portalversie `0.25.6`, gebaseerd op GitHub-release 0.24.7. De wijzigingen zijn nog niet gepubliceerd.
+- **Lokale testbuild** · portalversie `0.25.7`, gebaseerd op GitHub-release 0.24.7. De wijzigingen zijn nog niet gepubliceerd.
 - **Gepubliceerd installatiepakket** · [0.24.7 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.7), met installatie-ZIP en SHA-256-checksum.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
@@ -1208,3 +1208,7 @@ Repository-updates blijven beschikbaar wanneer de containerstatus onbekend of ge
 ### 0.25.6
 
 Deploymentlogs tonen de bevestigde taakstatus, commit, tijdstippen, uitvoer en foutmarkeringen. Verborgen Coolify-opdrachten worden niet naar de browser gestuurd. Het log kan worden gekopieerd en wordt tijdens actieve deployments vernieuwd.
+
+### 0.25.7
+
+De bulkcontrole neemt ook gestopte repositorystacks mee. Deploymentlogs behouden tekstprefixen en tonen de lokale fout als de providerhistorie ontbreekt. Logwaarden worden afgeschermd na het verwijderen van terminalcodes.

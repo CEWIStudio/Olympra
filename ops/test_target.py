@@ -70,10 +70,12 @@ class ExtractionTest(unittest.TestCase):
             with patch.object(Path, 'stat', return_value=os.stat_result((0o100660, 0, 0, 1, 0, 0, 10, 0, 0, 0))):
                 self.assertIsNone(target.system_docker_inventory(path))
 
-    def test_deployment_uses_olympra_container_image_label_and_release_directory(self):
+    def test_deployment_uses_olympra_container_image_label_and_cleans_build_directory(self):
         calls = []
         def fake_command(arguments, timeout=60):
             calls.append(arguments)
+            if arguments[:3] == ['docker', 'image', 'inspect']:
+                return 'sha256:' + 'b' * 64
             if arguments[:2] == ['docker', 'inspect']:
                 return '{"Running":true}'
             return ''
@@ -85,7 +87,9 @@ class ExtractionTest(unittest.TestCase):
             build = next(call for call in calls if call[:2] == ['docker', 'build'])
             self.assertIn('olympra/demo:' + 'a' * 40, build)
             self.assertIn('olympra.commit=' + 'a' * 40, build)
-            self.assertEqual(1, len(list(release_root.iterdir())))
+            run = next(call for call in calls if call[:2] == ['docker', 'run'])
+            self.assertEqual('olympra/demo:' + 'a' * 40, run[-1])
+            self.assertEqual([], list(release_root.iterdir()))
 
     def test_guest_metadata_selects_custom_root_and_legacy_falls_back(self):
         with tempfile.TemporaryDirectory() as folder:
