@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-- **Installatiepakket** · [0.25.8 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.25.8), met installatie-ZIP en SHA-256-checksum.
+- **Installatiepakket** · [0.25.9 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.25.9), met installatie-ZIP en SHA-256-checksum.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -197,13 +197,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.25.8.zip` uit de gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.25.9.zip` uit de gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.25.8.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.25.9.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -1215,3 +1215,9 @@ De bulkcontrole neemt ook gestopte repositorystacks mee. Deploymentlogs behouden
 ### 0.25.8
 
 Mijn stacks heeft één omgevingsfilter, een zichtbare resultatentelling, klikbare stacknamen en duidelijkere statuslabels. Op mobiel scrollt de tabel binnen het overzicht.
+
+### 0.25.9
+
+Mijn stacks toont per repositorystack of de huidige deployment actueel is, er een update beschikbaar is, of de controle is mislukt. Je kunt de controle opnieuw uitvoeren vanuit het overzicht.
+
+Dockerfile-apps hebben onder Beheren een instelbaar containerprefix. Tijdens deployment combineert Olympra dit prefix met een Git-tag van de exacte commit of met de korte commit-hash als er geen passende tag is gevonden. Met de vaste naam stopt Coolify de oude container voordat de nieuwe start. Een leeg prefix herstelt de standaardnaamgeving.
