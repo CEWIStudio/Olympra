@@ -2759,6 +2759,10 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   return details;
 }
 
+function canCheckStackUpdate(stack) {
+  return stack.canCheckRepositoryUpdate && stack.canManage && !stack.promotedProduction && !stack.maintenance && !stack.deleting;
+}
+
 async function stacksPage(page = 'stacks') {
   clear(pageInfo[page][0], '', page);
   if (page === 'stacks' || page === 'stacks/updates') {
@@ -2776,7 +2780,48 @@ async function stacksPage(page = 'stacks') {
     search.placeholder = 'Stack, host, eigenaar of image';
     const countLabel = node('p', '', 'muted stack-inventory-count');
     countLabel.setAttribute('role', 'status');
-    toolbar.append(countLabel);
+    const candidates = data.filter(canCheckStackUpdate);
+    const updateStates = new Map();
+    const updateCells = new Map();
+    let checking = false;
+    const updateLabel = id => {
+      const state = updateStates.get(id);
+      if (!state) return node('span', '—', 'muted');
+      return node('span', state.label, 'monitor-state ' + state.tone);
+    };
+    const setUpdate = (id, label, tone) => {
+      updateStates.set(id, {label, tone});
+      updateCells.get(id)?.replaceChildren(updateLabel(id));
+    };
+    const checkUpdates = async () => {
+      if (checking) return;
+      checking = true;
+      refresh.disabled = true;
+      refresh.setAttribute('aria-busy', 'true');
+      try {
+        for (const stack of candidates) setUpdate(stack.id, 'In wachtrij', 'unknown');
+        for (const stack of candidates) {
+          if (!list.isConnected) break;
+          setUpdate(stack.id, 'Controleren…', 'pending');
+          try {
+            const update = await api('/stacks/'+stack.id+'/update-candidate');
+            if (update.available === false) setUpdate(stack.id, 'Actueel', 'unknown');
+            else if (update.available !== true) setUpdate(stack.id, 'Onbekend', 'unknown');
+            else if (update.validationError) setUpdate(stack.id, 'Update geblokkeerd', 'pending');
+            else setUpdate(stack.id, 'Update beschikbaar', 'up');
+          } catch (error) {
+            if (error.name === 'AbortError') break;
+            setUpdate(stack.id, 'Controle mislukt', 'unknown');
+          }
+        }
+      } finally {
+        checking = false;
+        refresh.disabled = false;
+        refresh.removeAttribute('aria-busy');
+      }
+    };
+    const refresh = button('Updates controleren', checkUpdates);
+    toolbar.append(append(node('div', undefined, 'stack-inventory-tools'), countLabel, candidates.length && refresh));
     const results = node('div');
     list.append(toolbar, results);
 
@@ -2797,6 +2842,7 @@ async function stacksPage(page = 'stacks') {
       metrics.append(filter);
     }
     const draw = () => {
+      updateCells.clear();
       for (const [value, filter] of filters) filter.setAttribute('aria-pressed', String(environment === value));
       const query = search.value.trim().toLowerCase();
       const rows = data.filter(stack => (environment === 'all' || stack.environment === environment)
@@ -2809,15 +2855,18 @@ async function stacksPage(page = 'stacks') {
         return;
       }
 
-      const inventory = table(['Stack', 'Omgeving', 'Deploymenthost', 'Status', 'Eigenaar', 'Toegang', 'Actie'], rows.map(stack => {
+      const inventory = table(['Stack', 'Repository-update', 'Omgeving', 'Deploymenthost', 'Status', 'Eigenaar', 'Toegang', 'Actie'], rows.map(stack => {
         const stale = stack.statusObservedAt && Date.now() - new Date(stack.statusObservedAt).getTime() > 120000;
         const status = stale ? 'Status verouderd' : stackStatusLabel(stack.status);
         const tone = status === 'Online' ? 'up' : status === 'Gestopt' || status === 'Online · controle mislukt' ? 'down' : 'unknown';
         const route = 'stack/' + stack.id;
         const open = routeLink(route, 'Openen', 'button stack-inventory-action');
         open.setAttribute('aria-label', 'Open stack ' + stack.name);
+        const updateCell = append(node('div'), updateLabel(stack.id));
+        updateCells.set(stack.id, updateCell);
         return [
           routeLink(route, stack.name, 'stack-inventory-name'),
+          updateCell,
           vmEnvironmentLabels[stack.environment] || stack.environment,
           stack.serverName,
           node('span', status, 'monitor-state ' + tone),
@@ -2833,6 +2882,7 @@ async function stacksPage(page = 'stacks') {
     };
     search.addEventListener('input', draw);
     draw();
+    if (candidates.length) void checkUpdates();
     return;
   }
   const options = await api('/stack-options');
@@ -3200,7 +3250,7 @@ function appendStackUpdatePanel(list, environment, stacks) {
         results.replaceChildren(node('p', 'Kies eerst Test, Acceptatie of Productie.', 'muted'));
         return;
       }
-      const candidates = stacks.filter(stack => stack.environment === targetEnvironment && stack.canCheckRepositoryUpdate && stack.canManage && !stack.promotedProduction && !stack.maintenance && !stack.deleting);
+      const candidates = stacks.filter(stack => stack.environment === targetEnvironment && canCheckStackUpdate(stack));
       results.replaceChildren(node('p', 'Repositorycommits voor '+targetEnvironment+' controleren…', 'muted'));
       const choices = [];
       const rows = [];
