@@ -41,7 +41,7 @@ class KumaSocket
 
     public function call(string $event, array $arguments): array
     {
-        abort_unless(in_array($event, ['login', 'loginByToken', 'getMonitorList', 'add', 'deleteMonitor'], true), 422);
+        abort_unless(in_array($event, ['login', 'loginByToken', 'getMonitorList', 'add', 'deleteMonitor', 'getMonitor', 'editMonitor', 'pauseMonitor', 'resumeMonitor'], true), 422);
         $id = ++$this->ack;
         $this->request('POST', '42'.$id.json_encode([$event, ...$arguments], JSON_THROW_ON_ERROR));
         while (! isset($this->answers[$id])) {
@@ -119,7 +119,7 @@ class KumaSocket
                     $this->monitors = [];
                     foreach ($event[1] as $id => $monitor) {
                         abort_unless(is_array($monitor) && ctype_digit((string) $id) && (int) $id > 0, 502, 'Kuma gaf een ongeldige monitorlijst.');
-                        $this->monitors[(int) $id] = array_intersect_key($monitor, array_flip(['id', 'name', 'type', 'active', 'interval', 'isUnderMaintenance', 'hostname', 'port', 'url']));
+                        $this->monitors[(int) $id] = array_intersect_key($monitor, array_flip(['id', 'name', 'type', 'active', 'interval', 'isUnderMaintenance', 'hostname', 'port', 'url', 'accepted_statuscodes', 'maxredirects']));
                         $this->monitors[(int) $id]['id'] = (int) $id;
                     }
                     $this->monitorListReceived = true;

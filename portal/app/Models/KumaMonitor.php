@@ -23,8 +23,16 @@ class KumaMonitor extends Model
         return $this->belongsTo(ManagedServer::class);
     }
 
+    public function application(): BelongsTo
+    {
+        return $this->belongsTo(Application::class);
+    }
+
     public function displayName(): string
     {
+        if ($this->application_id) {
+            return preg_replace('/ \[olympra-stack:[a-f0-9-]{36}\]$/iD', '', $this->name);
+        }
         $name = preg_replace('/ \[olympra:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\]$/iD', '', $this->name);
 
         $legacyName = preg_match('/^Olympra\s*[·–-]\s*test[ -]vm$/iDu', $name);
@@ -40,6 +48,10 @@ class KumaMonitor extends Model
 
     public function visibleTo(User $user, array $visibleServers): bool
     {
+        if ($this->application_id) {
+            return $this->application?->visibleTo($user) ?? false;
+        }
+
         return $user->is_active && in_array($user->role, ['admin', 'operator', 'viewer'], true) && ($user->isSuperUser() || ($this->server_id ? in_array($this->server_id, $visibleServers, true) : count(array_intersect($user->groups ?? [], $this->groups ?? [])) > 0));
     }
 }

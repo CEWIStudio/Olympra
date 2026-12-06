@@ -33,7 +33,7 @@ class MonitoringController extends Controller
         return response()->json(['enabled' => (bool) $config['enabled'], 'autoRegister' => (bool) $config['autoRegister'], 'connected' => (bool) $config['controlToken'],
             'vmServerIds' => VmProvision::where('state', 'succeeded')->whereNotNull('server_id')->pluck('server_id')
                 ->merge(ManagedServer::whereNotNull('external_vmid')->whereNull('retiring_at')->pluck('id'))->unique()->values(),
-            'monitors' => KumaMonitor::with('server')->orderBy('name')->get()->map(fn ($monitor) => ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $monitor->server_id, 'groups' => $monitor->groups ?? [], 'present' => $monitor->present]),
+            'monitors' => KumaMonitor::with('server')->orderBy('name')->get()->map(fn ($monitor) => ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $monitor->server_id, 'applicationId' => $monitor->application_id, 'groups' => $monitor->groups ?? [], 'present' => $monitor->present]),
             'servers' => ManagedServer::orderBy('name')->get()->map(fn ($server) => ['id' => $server->id, 'name' => $server->displayName(), 'isHub' => $server->isHub(), 'registrationState' => $server->kuma_registration_state, 'monitorId' => $server->kuma_monitor_id]),
             'dashboard' => $kuma->dashboard($request->user())]);
     }
@@ -87,7 +87,9 @@ class MonitoringController extends Controller
     {
         $this->admin($request);
         $data = $request->validate(['serverId' => 'present|nullable|uuid|exists:managed_servers,id', 'groups' => 'present|array|max:100', 'groups.*' => 'required|string|distinct|exists:local_groups,name']);
-        KumaMonitor::findOrFail($id)->update(['server_id' => $data['serverId'], 'groups' => $data['groups']]);
+        $monitor = KumaMonitor::findOrFail($id);
+        abort_if($monitor->application_id !== null, 422, 'Deze monitor volgt automatisch de stacktoegang.');
+        $monitor->update(['server_id' => $data['serverId'], 'groups' => $data['groups']]);
         AuditEvent::record($request->user()->subject, 'kuma.monitor.assigned', (string) $id);
 
         return response()->json(['ok' => true]);

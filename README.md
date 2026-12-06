@@ -11,7 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-- **Broncode op `main`** · portalversie `0.24.7`. De functie-uitleg hieronder volgt deze broncode.
+- **Lokale testbuild** · portalversie `0.25.3`, gebaseerd op GitHub-release 0.24.7. De wijzigingen zijn nog niet gepubliceerd.
 - **Gepubliceerd installatiepakket** · [0.24.7 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.7), met installatie-ZIP en SHA-256-checksum.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
@@ -1177,3 +1177,22 @@ Voeg screenshots pas toe na controle op persoonsgegevens, interne adressen en ge
 - [PLAN.md](PLAN.md): ontwerp en testplan met historische onderdelen; oude vervolgstappen zijn geen actuele featuregarantie.
 
 De repository bevat op dit moment geen afzonderlijke projectlicentie in een root-`LICENSE`-bestand. De Laravel-gebaseerde Composer-metadata vermeldt MIT; dat alleen legt niet de licentie van alle eigen code en assets vast. Stel de gewenste licentie vast vóór openbare verspreiding. De geïntegreerde componenten en dependencies behouden hun eigen licenties en voorwaarden.
+
+### Stackmonitoring (lokale testbuild 0.25.0)
+
+Bij ingeschakelde Kuma-integratie en automatische registratie probeert de monitoringcyclus een HTTP(S)-monitor voor een succesvol gedeployde stack met bevestigde route te registreren. De monitor gebruikt een eigen stack-ID; bij een nieuwe deployment wordt deze hergebruikt. Stoppen/starten of een gewijzigde route wordt bij de volgende cyclus verwerkt. De stackpagina toont alleen beschikbare actuele meetwaarden. Test deze koppeling eerst op de hub.
+
+### Gebruiksvriendelijkheid 0.25.0
+
+De lokale testbuild introduceert uniforme statusbadges en actiefeedback, live taakoverzichten, zoekfilters voor gebruikers, groepen, applicaties en auditlog, zichtbare uitrolfases, databasequota en automatische stackmonitoring. Bestaande autorisaties blijven leidend.
+
+### 0.25.1
+
+De statuspagina en het dashboard onderscheiden VM- en hubmonitors, applicatiestacks en overige diensten op basis van de echte koppeling. De serverpagina scheidt beheerde servers van de Proxmox-inventaris, inclusief zoekfilter en zichtbaar aantal stacks. De serverpagina toont bij een mislukte inventarisatie de opgeslagen foutmelding.
+
+### 0.25.2
+Stackinstellingen groeperen domeinroutering, resourcebudget en configuratie. HTTP-bereikbaarheid onderscheidt zich van de containerstatus. Automatische stackmonitors accepteren succesvolle HTTP-responsen en gebruikelijke redirects (301, 302, 303, 307, 308) zonder de redirect te volgen. Dit is geen healthcheck van de redirectbestemming.
+
+### 0.25.3
+
+Stackpagina: compacte tabnavigatie met iconen, teruglink, duidelijkere primaire actie, kopieerknoppen en logknoppen. Geen wijziging in machtigingen of deploymentlogica.
