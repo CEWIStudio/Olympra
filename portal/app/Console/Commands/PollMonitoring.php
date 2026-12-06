@@ -14,6 +14,7 @@ class PollMonitoring extends Command
     public function handle(KumaMonitoring $kuma): int
     {
         $kuma->registerPending();
+        app(\App\Services\StackKumaMonitoring::class)->reconcile();
         $kuma->poll();
         $this->info('Kuma-monitoringcyclus afgerond.');
 

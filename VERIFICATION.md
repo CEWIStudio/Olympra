@@ -444,3 +444,20 @@ sudo docker compose logs --tail=100 app worker provisioner templates
 Voer vervolgens de acceptatiescenario's uit README.md en PLAN.md uit. Voeg voor
 productie in ieder geval een geschikte PHP-webserver, back-up/restorebewijs,
 retentie/quotas en echte externe-integratietests toe.
+
+## Lokale testbuild 0.25.0
+
+- Windows: JavaScript-syntaxcontrole en PHP-syntaxcontrole op gewijzigde bestanden.
+- Chrome met gesimuleerde API: dashboard, taken, actieve taken, gebruikers, groepen, auditlog, applicaties, servers, instellingen, monitoring, databases, stack en mobiele weergave; zoekfilters en statuswijziging gecontroleerd.
+- Geen echte Linux-hub of Uptime Kuma-provider getest; voer eerst acceptatiecontrole uit na een snapshot.
+
+## Lokale testbuild 0.25.1
+- TypeScript strict en gebundelde statusmodule: geslaagd.
+- Chrome met gesimuleerde API: VM-, stack- en overige categorieën, categoriefilter, stacklink, dashboardgroepen, Proxmox-tab en beheerd-label gecontroleerd. Echte hub niet getest.
+
+## Lokale testbuild 0.25.2
+- PHP/JavaScript-syntaxcontrole geslaagd; Chrome-smoketest met gesimuleerde API controleert ook stackinstellingen, resourcekaarten en routeringsbediening.
+- Geen live Kuma-provider getest; bevestig HTTP-resultaten op de hub.
+
+## Lokale testbuild 0.25.3
+- JavaScript-syntax en Chrome-smoketest met gesimuleerde API geslaagd, inclusief logdialoog, tabbladen en mobiele weergave. Stackoverzicht visueel gecontroleerd.

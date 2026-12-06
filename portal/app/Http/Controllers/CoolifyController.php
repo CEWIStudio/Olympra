@@ -291,6 +291,7 @@ class CoolifyController extends Controller
         $release = $this->latestRelease($app);
 
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
+            'monitoring' => app(\App\Services\StackKumaMonitoring::class)->status($app),
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
@@ -926,6 +927,9 @@ class CoolifyController extends Controller
         $job = Deployment::where('application_id', $id)->findOrFail($jobId);
         if (! empty($job->result['error']) && empty($job->result['deployment'])) {
             return response()->json(['logs' => $job->result['error']])->header('Cache-Control', 'no-store');
+        }
+        if (empty($job->result['deployment'])) {
+            return response()->json(['logs' => 'Nog geen providerlog beschikbaar. Status: '.$job->state])->header('Cache-Control', 'no-store');
         }
         $client->assertOrigin($job->result);
         $data = $client->request('GET', '/deployments/'.$client->id($job->result['deployment'] ?? null));

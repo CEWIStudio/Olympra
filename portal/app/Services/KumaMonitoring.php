@@ -77,7 +77,7 @@ class KumaMonitoring
         $config = $this->settings();
         $health = Cache::get('kuma:health');
         $visibleServers = ManagedServer::all()->filter(fn ($server) => $server->visibleTo($user))->pluck('id')->all();
-        $monitors = $config['enabled'] ? KumaMonitor::with('server')->orderBy('name')->get()->filter(fn ($monitor) => $monitor->visibleTo($user, $visibleServers)) : collect();
+        $monitors = $config['enabled'] ? KumaMonitor::with(['server', 'application'])->orderBy('name')->get()->filter(fn ($monitor) => $monitor->visibleTo($user, $visibleServers)) : collect();
         $history = [];
         foreach (array_chunk($monitors->pluck('id')->all(), 200) as $ids) {
             foreach (DB::table('kuma_samples')->whereIn('kuma_monitor_id', $ids)->where('checked_at', '>=', now()->subDay())->orderBy('checked_at')->cursor() as $sample) {
@@ -106,7 +106,7 @@ class KumaMonitoring
             $points = collect($history[$monitor->id] ?? [])->map(fn ($point) => ['at' => $point['at'], 'status' => $point['status'], 'ping' => $point['count'] ? round($point['sum'] / $point['count'], 2) : null]);
 
             return ['id' => $monitor->id, 'name' => $monitor->displayName(), 'type' => $monitor->type, 'serverId' => $user->role === 'admin' || in_array($monitor->server_id, $visibleServers, true) ? $monitor->server_id : null,
-                'state' => $state, 'stale' => $stale || $heartbeatStale, 'ping' => $state === 'up' ? $monitor->ping : null,
+                'applicationId' => $monitor->application_id, 'state' => $state, 'stale' => $stale || $heartbeatStale, 'ping' => $state === 'up' ? $monitor->ping : null,
                 'uptime24h' => $stale || $heartbeatStale ? null : $monitor->uptime_24h, 'checkedAt' => $monitor->checked_at?->toIso8601String(), 'interval' => $monitor->interval,
                 'history' => $points->values()];
         })->values();
