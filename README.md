@@ -11,8 +11,7 @@ Olympra is een webomgeving voor het beheren van je eigen infrastructuur. Vanuit 
 
 De hub draait op een eigen VM of fysieke server. Gebruikers melden zich aan met een lokaal account of via Authentik.
 
-- **Lokale testbuild** · portalversie `0.25.7`, gebaseerd op GitHub-release 0.24.7. De wijzigingen zijn nog niet gepubliceerd.
-- **Gepubliceerd installatiepakket** · [0.24.7 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.24.7), met installatie-ZIP en SHA-256-checksum.
+- **Installatiepakket** · [0.25.8 bij GitHub Releases](https://github.com/CEWIStudio/Olympra/releases/tag/v0.25.8), met installatie-ZIP en SHA-256-checksum.
 
 Ga naar [Installatie](#installatie) of [Eerste configuratie](#eerste-configuratie). Doorloop de [acceptatietests](#acceptatietests) in een testomgeving. De uitgevoerde controles en open praktijktests staan in [VERIFICATION.md](VERIFICATION.md).
 
@@ -198,13 +197,13 @@ De installer configureert geen externe DNS, DHCP of firewall. Voor gebruik via a
 
 ### 2. Het volledige releasepakket uitpakken
 
-Kopieer `Olympra-testinstallatie-0.24.7.zip` uit een gecontroleerde release naar de hub:
+Kopieer `Olympra-testinstallatie-0.25.8.zip` uit de gecontroleerde release naar de hub:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip
 mkdir -p "$HOME/olympra-installer"
-unzip -o "$HOME/Olympra-testinstallatie-0.24.7.zip" -d "$HOME/olympra-installer"
+unzip -o "$HOME/Olympra-testinstallatie-0.25.8.zip" -d "$HOME/olympra-installer"
 cd "$HOME/olympra-installer"
 sha256sum --check MANIFEST.sha256
 sudo bash ./install.sh --check
@@ -960,7 +959,7 @@ Vanuit PowerShell in de repositoryroot:
 ./package.ps1
 ```
 
-Dit maakt `Updates/Olympra-testinstallatie-<versie>.zip` en het bijbehorende `.sha256`-bestand. Het script leest de versie uit de image-tag in `portal/compose.yaml` en neemt `MANIFEST.sha256` op in de ZIP. Een expliciete lijst bepaalt welke bestanden in het pakket komen. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
+Dit maakt `releases/Olympra-testinstallatie-<versie>.zip` en het bijbehorende `.sha256`-bestand. Het script leest de versie uit de image-tag in `portal/compose.yaml` en neemt `MANIFEST.sha256` op in de ZIP. Een expliciete lijst bepaalt welke bestanden in het pakket komen. Vendor-runtimes, `.env`, lokale databases en ontwikkeltools worden niet verpakt. Shell-/Python-bestanden worden naar LF genormaliseerd.
 
 Verhoog de portalversie per uitgebracht pakket. Verhoog het laatste nummer voor fixes en onderhoud, het middelste nummer voor nieuwe functies vóór 1.0, en ga naar 1.0.0 bij de eerste stabiele release. Vermeld vereiste datamigraties in de release-opmerkingen.
 
@@ -1212,3 +1211,7 @@ Deploymentlogs tonen de bevestigde taakstatus, commit, tijdstippen, uitvoer en f
 ### 0.25.7
 
 De bulkcontrole neemt ook gestopte repositorystacks mee. Deploymentlogs behouden tekstprefixen en tonen de lokale fout als de providerhistorie ontbreekt. Logwaarden worden afgeschermd na het verwijderen van terminalcodes.
+
+### 0.25.8
+
+Mijn stacks heeft één omgevingsfilter, een zichtbare resultatentelling, klikbare stacknamen en duidelijkere statuslabels. Op mobiel scrollt de tabel binnen het overzicht.
