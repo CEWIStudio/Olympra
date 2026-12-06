@@ -399,7 +399,7 @@ YAML;
         $this->getJson('/api/stacks')->assertOk()->assertJsonPath('0.declaredImages', $images)->assertJsonPath('0.observedImages', $observed);
     }
 
-    public function test_github_stack_update_is_pinned_despite_stale_cached_status(): void
+    public function test_github_stack_update_is_pinned_despite_unknown_container_status(): void
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
@@ -410,7 +410,7 @@ YAML;
             'action' => 'deploy', 'sha' => $deployed, 'state' => 'succeeded']);
         Http::fake([
             '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
-            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running:healthy']),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'unknown']),
             'https://api.github.com/repos/example/project' => Http::response(['id' => 42, 'full_name' => 'example/project']),
             'https://api.github.com/repos/example/project/commits/main' => Http::response(['sha' => $candidate]),
             'https://api.github.com/repos/example/project/contents/Dockerfile?ref='.$candidate => Http::response(['type' => 'file', 'encoding' => 'base64', 'content' => base64_encode("FROM alpine:3.22\n")]),
@@ -418,7 +418,7 @@ YAML;
         $base = '/api/stacks/'.$app->id;
 
         $this->actingAs($owner)->getJson($base.'/update-candidate')->assertOk()
-            ->assertJsonPath('deployed', $deployed)->assertJsonPath('candidate', $candidate)->assertJsonPath('available', true);
+            ->assertJsonPath('deployed', $deployed)->assertJsonPath('candidate', $candidate)->assertJsonPath('available', true)->assertJsonPath('containerStatus', 'unknown');
         $this->postJson($base.'/actions', ['action' => 'deploy'])->assertConflict();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $deployed, 'environment' => 'test'])->assertConflict();
         $this->postJson($base.'/actions', ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'productie'])->assertConflict();
@@ -428,16 +428,16 @@ YAML;
         Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/applications/application-fixture'));
     }
 
-    public function test_repository_update_rejects_a_stopped_application_even_with_a_recent_running_cache(): void
+    public function test_repository_update_rejects_a_different_provider_application_even_with_a_recent_running_cache(): void
     {
         $owner = $this->actor();
         $app = $this->stack($owner);
         $app->update(['provider_uuid' => 'application-fixture', 'provider_data' => [...$app->provider_data, 'status' => 'running:healthy', 'statusObservedAt' => now()->toIso8601String()]]);
         Http::fake([
             '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
-            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'exited']),
+            '*/applications/application-fixture' => Http::response(['description' => 'Andere applicatie', 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running:healthy']),
         ]);
-        $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'Coolify bevestigt geen actieve stack.');
+        $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'De applicatie is buiten Olympra verplaatst.');
     }
 
     public function test_coolify_finished_status_cannot_confirm_a_different_commit(): void
