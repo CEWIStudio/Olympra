@@ -3496,6 +3496,20 @@ async function stackPage(id, selectedView = 0) {
   if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');management.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
     actions.append(button('Logs bekijken',async()=>{const result=await api('/stacks/'+id+'/logs');openStackLogs(data.name,result.logs);}));
+    if (data.buildPack === 'dockerfile') {
+      const naming = append(node('details'), node('summary', 'Containernaam'));
+      const prefix = field(naming, 'Containerprefix', data.containerPrefix ?? '');
+      prefix.placeholder = 'agentos';
+      prefix.maxLength = 30;
+      prefix.autocomplete = 'off';
+      naming.append(node('p', 'Het prefix gaat in bij de volgende deployment. Leeg opslaan herstelt de standaardnaam.', 'muted'),
+        button('Containerprefix opslaan', async () => {
+          const result = await api('/stacks/'+id+'/container-prefix', 'PUT', {containerPrefix: prefix.value.trim() || null});
+          prefix.value = result.containerPrefix ?? '';
+          notice('Containerprefix opgeslagen voor de volgende deployment.');
+        }));
+      controls.append(naming);
+    }
     if (data.autoDeploy && data.repositoryProvider !== 'github' && !data.promotedProduction) {
       controls.append(button('Oude GitLab-webhook ontkoppelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:false});await stackPage(id);}));
     }

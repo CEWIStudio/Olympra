@@ -24,6 +24,7 @@ use App\Http\Controllers\UserManagementController;
 use App\Http\Controllers\WelcomeMailController;
 use App\Http\Controllers\ZabbixCertificateController;
 use App\Http\Controllers\ZabbixSettingsController;
+use App\Http\Middleware\ApplyPublicUrl;
 use App\Http\Middleware\RefreshIdentity;
 use Illuminate\Support\Facades\Route;
 
@@ -38,7 +39,7 @@ Route::post('/wachtwoord-herstellen/{token}', [LocalPasswordResetController::cla
 Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->where('file', '[a-f0-9]{64}\\.(png|jpg|webp)');
 Route::get('/branding/pgadmin.css', [BrandingController::class, 'pgAdminCss']);
 Route::get('/branding/adminer.css', [BrandingController::class, 'adminerCss']);
-Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMiddleware(\App\Http\Middleware\ApplyPublicUrl::class);
+Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMiddleware(ApplyPublicUrl::class);
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
 Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,1'])->group(function (): void {
@@ -97,6 +98,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stacks/{id}/logs', [CoolifyController::class, 'logs'])->middleware('throttle:10,1,stack-logs:');
     Route::get('/stacks/{id}/jobs/{jobId}/logs', [CoolifyController::class, 'deploymentLogs'])->middleware('throttle:10,1,stack-deployment-logs:');
     Route::put('/stacks/{id}/environment', [CoolifyController::class, 'environment'])->middleware('throttle:10,1,stack-env:');
+    Route::put('/stacks/{id}/container-prefix', [CoolifyController::class, 'containerPrefix'])->middleware('throttle:10,1,stack-container-prefix:');
     Route::post('/stacks/{id}/move-plan', [StackMoveController::class, 'plan'])->middleware('throttle:3,1,stack-move-plan:');
     Route::post('/stacks/{id}/production-release', [CoolifyController::class, 'releaseToProduction'])->middleware('throttle:5,1,stack-production-release:');
     Route::get('/stacks/{id}/image-release', [CoolifyController::class, 'imageRelease']);

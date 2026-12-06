@@ -294,6 +294,16 @@ class CoolifyIntegration
         return $this->action($app, 'start');
     }
 
+    public function saveContainerPrefix(Application $app, ?string $prefix): void
+    {
+        DB::transaction(function () use ($app, $prefix): void {
+            $current = Application::query()->lockForUpdate()->findOrFail($app->id);
+            abort_if(Deployment::where('application_id', $current->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Wacht tot de huidige stacktaak klaar is.');
+            $current->update(['provider_data' => [...$current->provider_data, 'containerPrefix' => $prefix]]);
+        });
+    }
+
     public function deploy(Application $app, string $sha): array
     {
         $inventory = app(StackSafety::class)->verify($app, $sha);
@@ -317,7 +327,11 @@ class CoolifyIntegration
         if ($variables) {
             $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid).'/envs/bulk', ['data' => $variables]);
         }
-        $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), ['git_commit_sha' => $sha, ...app(StackResources::class)->native($app)]);
+        $settings = ['git_commit_sha' => $sha, ...app(StackResources::class)->native($app)];
+        if (($app->provider_data['buildPack'] ?? null) === 'dockerfile' && array_key_exists('containerPrefix', $app->provider_data)) {
+            $settings['custom_container_name_prefix'] = $app->provider_data['containerPrefix'];
+        }
+        $this->client->request('PATCH', '/applications/'.$this->client->id($app->provider_uuid), $settings);
         $this->saveApplication($app, [...$app->fresh()->provider_data, 'verifiedSha' => $sha, 'submittedResources' => $app->provider_data['resources'] ?? null]);
         $result = $this->client->request('POST', '/deploy', ['uuid' => $app->provider_uuid]);
         $id = $this->client->id($result['deployments'][0]['deployment_uuid'] ?? null);

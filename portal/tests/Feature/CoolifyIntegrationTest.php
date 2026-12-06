@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class CoolifyIntegrationTest extends TestCase
@@ -339,6 +340,58 @@ YAML;
         (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
         $this->assertSame('failed', $job->fresh()->state);
         Http::assertNothingSent();
+    }
+
+    public function test_container_prefix_requires_a_manageable_idle_dockerfile_stack(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $url = '/api/stacks/'.$app->id.'/container-prefix';
+
+        $this->actingAs($this->actor())->putJson($url, ['containerPrefix' => 'foreign'])->assertNotFound();
+        $this->actingAs($owner)->putJson($url, ['containerPrefix' => 'agentos-'])->assertUnprocessable();
+        $this->putJson($url, ['containerPrefix' => 'agentos-web'])->assertOk()->assertJsonPath('containerPrefix', 'agentos-web');
+        $this->getJson('/api/stacks/'.$app->id)->assertOk()->assertJsonPath('containerPrefix', 'agentos-web');
+        $this->putJson($url, ['containerPrefix' => null])->assertOk()->assertJsonPath('containerPrefix', null);
+
+        Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'state' => 'queued']);
+        $this->putJson($url, ['containerPrefix' => 'new-prefix'])->assertConflict();
+        $this->assertNull($app->fresh()->provider_data['containerPrefix']);
+        $app->update(['provider_data' => [...$app->fresh()->provider_data, 'buildPack' => 'dockercompose']]);
+        $this->putJson($url, ['containerPrefix' => 'new-prefix'])->assertUnprocessable();
+        Http::assertNothingSent();
+    }
+
+    #[TestWith(['agentos-web'])]
+    #[TestWith([null])]
+    public function test_dockerfile_deployment_sends_the_saved_container_prefix_to_coolify(?string $prefix): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => 'application-fixture']);
+        $sha = str_repeat('d', 40);
+        GitlabAccount::create(['user_id' => $owner->id, 'base' => 'https://gitlab.example.test', 'token' => 'personal-fixture', 'username' => 'owner']);
+        $this->actingAs($owner)->putJson('/api/stacks/'.$app->id.'/container-prefix', ['containerPrefix' => $prefix])->assertOk();
+        $this->mock(StackSafety::class)->shouldReceive('verify')->once()->andReturn(['images' => []]);
+        Http::fake([
+            '*/repository/commits/*' => Http::response(['id' => $sha]),
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture/envs/bulk' => Http::response([]),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']]]),
+            '*/api/v1/deploy' => Http::response(['deployments' => [['deployment_uuid' => 'deployment-fixture']]]),
+        ]);
+        $job = Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'sha' => $sha, 'state' => 'queued']);
+
+        (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
+
+        $this->assertSame('submitted', $job->fresh()->state);
+        Http::assertSent(fn (Request $request) => $request->method() === 'PATCH'
+            && str_ends_with($request->url(), '/applications/application-fixture')
+            && array_key_exists('custom_container_name_prefix', $request->data())
+            && $request->data()['custom_container_name_prefix'] === $prefix);
     }
 
     public function test_deployment_submits_the_verified_commit_and_only_polling_marks_it_succeeded(): void
