@@ -99,7 +99,7 @@ class UserManagementController extends Controller
             ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'host' => $server->host, 'state' => $server->ssh_sync_state,
                 'sudo' => $server->external_vmid === null && $server->sshManageableBy($user) && (bool) $user->ssh_public_key])->values();
 
-        return response()->json([...$this->shape($user), 'servers' => $servers]);
+        return response()->json([...$this->shape($user), 'mfaEnabled' => (bool) $user->getAppAuthenticationSecret(), 'servers' => $servers]);
     }
 
     public function save(Request $request, ?int $id = null): JsonResponse

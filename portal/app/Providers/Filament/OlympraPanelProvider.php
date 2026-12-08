@@ -7,6 +7,7 @@ use App\Filament\Pages\Workspace;
 use App\Http\Middleware\ApplyPublicUrl;
 use App\Http\Middleware\RefreshIdentity;
 use App\Models\Setting;
+use App\Services\AppAuthentication;
 use App\Services\Branding;
 use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
@@ -30,6 +31,7 @@ class OlympraPanelProvider extends PanelProvider
     public function panel(Panel $panel): Panel
     {
         return $panel->default()->id('olympra')->path('')->login(Login::class)
+            ->multiFactorAuthentication(fn (): AppAuthentication => AppAuthentication::forLocalLogin())
             ->defaultThemeMode(ThemeMode::Dark)
             ->brandLogo(fn () => view('filament.brand'))
             ->favicon(fn () => Branding::publicSettings()['faviconUrl'])

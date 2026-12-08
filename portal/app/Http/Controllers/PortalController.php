@@ -68,7 +68,7 @@ class PortalController extends Controller
         $settings = Setting::current();
 
         return response()->json(['restrictedManagement' => config('olympra.network_profile') === 'restricted', 'kumaUrl' => $user->role === 'admin' ? (config('olympra.network_profile') === 'restricted' ? 'http://127.0.0.1:3301/' : 'https://'.$request->getHost().':8445/') : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
-            'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
+            'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'mfaEnabled' => (bool) $user->getAppAuthenticationSecret(), 'authentikLinked' => (bool) $user->authentik_subject, 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
     }
 
     public function settings(Request $request): JsonResponse

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\Login;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
@@ -9,6 +10,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
+use PragmaRX\Google2FA\Google2FA;
 use Tests\TestCase;
 
 class UserProfileTest extends TestCase
@@ -30,6 +33,56 @@ class UserProfileTest extends TestCase
     private function input(array $extra = []): array
     {
         return [...['name' => 'Christian', 'email' => 'person@example.test', 'role' => 'viewer', 'active' => true, 'localLogin' => true, 'password' => 'Valid-profile-password-123!', 'groups' => [], 'generateSsh' => false], ...$extra];
+    }
+
+    public function test_local_mfa_requires_a_confirmed_code_and_challenges_the_next_login(): void
+    {
+        $user = $this->user();
+        $this->actingAs($user);
+        $setup = $this->postJson('/api/me/mfa/setup')->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $secret = $setup->json('secret');
+        $this->assertStringStartsWith('data:image/svg+xml;base64,', $setup->json('qrCode'));
+        $code = app(Google2FA::class)->getCurrentOtp($secret);
+
+        $this->postJson('/api/me/mfa', ['password' => 'incorrect', 'code' => $code])->assertForbidden();
+        $this->getJson('/api/me')->assertJsonPath('actor.mfaEnabled', false);
+        $this->postJson('/api/me/mfa', ['password' => 'password', 'code' => $code])
+            ->assertOk()->assertJsonCount(8, 'recoveryCodes');
+        $this->actingAs($user->fresh())->getJson('/api/me')->assertJsonPath('actor.mfaEnabled', true)->assertDontSee($secret);
+        $this->postJson('/api/logout')->assertOk();
+
+        $login = Livewire::test(Login::class)
+            ->fillForm(['email' => $user->email, 'password' => 'password'])
+            ->call('authenticate');
+        $this->assertGuest();
+        $login->assertSet('data.multiFactor.app.code', null)
+            ->set('data.multiFactor.app.code', $code)
+            ->call('authenticate')->assertHasNoErrors();
+        $this->assertAuthenticatedAs($user);
+    }
+
+    public function test_recovery_code_can_sign_in_once_and_an_unused_code_can_disable_mfa(): void
+    {
+        $user = $this->user();
+        $this->actingAs($user);
+        $secret = $this->postJson('/api/me/mfa/setup')->assertOk()->json('secret');
+        $recoveryCodes = $this->postJson('/api/me/mfa', [
+            'password' => 'password', 'code' => app(Google2FA::class)->getCurrentOtp($secret),
+        ])->assertOk()->json('recoveryCodes');
+        $this->postJson('/api/logout')->assertOk();
+
+        $login = Livewire::test(Login::class)->fillForm(['email' => $user->email, 'password' => 'password'])
+            ->call('authenticate');
+        $login->set('data.multiFactor.app.useRecoveryCode', true)
+            ->set('data.multiFactor.app.recoveryCode', $recoveryCodes[0])
+            ->call('authenticate')->assertHasNoErrors();
+        $this->assertAuthenticatedAs($user);
+
+        $this->deleteJson('/api/me/mfa', ['password' => 'password', 'code' => $recoveryCodes[0]])
+            ->assertUnprocessable();
+        $this->deleteJson('/api/me/mfa', ['password' => 'password', 'code' => $recoveryCodes[1]])
+            ->assertOk();
+        $this->actingAs($user->fresh())->getJson('/api/me')->assertJsonPath('actor.mfaEnabled', false);
     }
 
     public function test_profile_returns_the_stored_ssh_name_and_vm_assignments_only_to_admin(): void

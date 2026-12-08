@@ -3,8 +3,8 @@
 namespace Tests\Feature;
 
 use App\Filament\Pages\Login;
-use App\Jobs\SendWelcomeMail;
 use App\Jobs\SendLocalPasswordReset;
+use App\Jobs\SendWelcomeMail;
 use App\Models\ManagedServer;
 use App\Models\Setting;
 use App\Models\User;
@@ -14,14 +14,15 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\User as SocialiteUser;
 use Livewire\Livewire;
+use PragmaRX\Google2FA\Google2FA;
 use Tests\TestCase;
 
 class LocalIdentityManagementTest extends TestCase
@@ -137,6 +138,7 @@ class LocalIdentityManagementTest extends TestCase
         $token = null;
         $mailer->shouldReceive('sendPasswordReset')->once()->withArgs(function (User $user, string $resetToken) use ($local, &$token): bool {
             $token = $resetToken;
+
             return $user->is($local);
         });
         foreach ([$linked, $disabled, $local] as $user) {
@@ -206,6 +208,24 @@ class LocalIdentityManagementTest extends TestCase
         $this->assertAuthenticatedAs($user);
         $this->assertSame('person@example.test', $user->fresh()->email);
         $this->assertDatabaseCount('users', 1);
+    }
+
+    public function test_linking_authentik_requires_the_local_second_factor_when_configured(): void
+    {
+        $user = $this->local();
+        $authenticator = app(Google2FA::class);
+        $secret = $authenticator->generateSecretKey();
+        $user->saveAppAuthenticationSecret($secret);
+        $this->oidc([$this->identity()]);
+
+        $this->withSession(['auth_started_at' => time()])->get('/auth/authentik/callback')
+            ->assertRedirect('/auth/authentik/link');
+        $this->get('/auth/authentik/link')->assertOk()->assertSee('Code uit je authenticator-app');
+        $this->post('/auth/authentik/link', ['password' => self::PASSWORD])->assertSessionHasErrors('code');
+        $this->assertGuest();
+        $this->post('/auth/authentik/link', ['password' => self::PASSWORD, 'code' => $authenticator->getCurrentOtp($secret)])
+            ->assertRedirect('/');
+        $this->assertAuthenticatedAs($user);
     }
 
     public function test_expired_link_and_provider_changes_do_not_link_accounts(): void

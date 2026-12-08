@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AccountMfaController;
 use App\Http\Controllers\AuthentikController;
 use App\Http\Controllers\AutoDeployController;
 use App\Http\Controllers\BrandingController;
@@ -137,6 +138,9 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/servers/{id}/ssh-candidates', [SshAccessController::class, 'candidates']);
     Route::put('/servers/{id}/ssh-access', [SshAccessController::class, 'saveAccess'])->middleware('throttle:10,1,ssh-access:');
     Route::get('/me', [PortalController::class, 'me']);
+    Route::post('/me/mfa/setup', [AccountMfaController::class, 'setup'])->middleware('throttle:10,1,mfa-setup:');
+    Route::post('/me/mfa', [AccountMfaController::class, 'enable'])->middleware('throttle:5,1,mfa-change:');
+    Route::delete('/me/mfa', [AccountMfaController::class, 'disable'])->middleware('throttle:5,1,mfa-change:');
     Route::get('/overview', [PortalController::class, 'overview']);
     Route::get('/overview/docker-counts', [PortalController::class, 'dockerCounts']);
     Route::post('/logout', [PortalController::class, 'logout']);

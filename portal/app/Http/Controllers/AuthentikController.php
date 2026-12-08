@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditEvent;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\AppAuthentication;
 use App\Services\Identity;
 use GuzzleHttp\Client;
 use Illuminate\Contracts\View\View;
@@ -129,12 +130,15 @@ class AuthentikController extends Controller
     {
         $pending = $this->pendingLink($request);
 
-        return view('auth.link-account', ['email' => $pending['email']]);
+        return view('auth.link-account', [
+            'email' => $pending['email'],
+            'mfaEnabled' => (bool) User::findOrFail($pending['userId'])->getAppAuthenticationSecret(),
+        ]);
     }
 
     public function confirmLink(Request $request): RedirectResponse
     {
-        $request->validate(['password' => 'required|string|max:256']);
+        $request->validate(['password' => 'required|string|max:256', 'code' => 'nullable|digits:6']);
         $pending = $this->pendingLink($request);
         try {
             $user = DB::transaction(function () use ($request, $pending): User {
@@ -143,6 +147,10 @@ class AuthentikController extends Controller
                     && strtolower($user->email) === $pending['email'], 403);
                 if (! Hash::check($request->string('password')->toString(), $user->password)) {
                     throw ValidationException::withMessages(['password' => 'Het lokale wachtwoord klopt niet.']);
+                }
+                $secret = $user->getAppAuthenticationSecret();
+                if ($secret && ! AppAuthentication::forLocalLogin()->verifyCode($request->string('code')->toString(), $secret, shouldPreventCodeReuse: true)) {
+                    throw ValidationException::withMessages(['code' => 'De verificatiecode klopt niet of is verlopen.']);
                 }
                 abort_if(User::where('authentik_issuer', $pending['issuer'])->where('authentik_subject', $pending['subject'])->where('id', '!=', $user->id)->exists(), 409, 'Deze identiteit is al gekoppeld.');
                 $tokens = $pending['tokens'];

@@ -2,6 +2,10 @@
 
 namespace App\Models;
 
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthentication;
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthenticationRecovery;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthentication;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthenticationRecovery;
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Panel;
@@ -14,8 +18,9 @@ use Illuminate\Notifications\Notifiable;
 
 #[Fillable(['name', 'email', 'password', 'subject', 'role', 'groups', 'authentik_token', 'authentik_refresh_token', 'identity_expires_at', 'identity_checked_at', 'is_active', 'local_login_enabled', 'managed_locally', 'authentik_subject', 'authentik_issuer'])]
 #[Hidden(['password', 'remember_token', 'authentik_token', 'authentik_refresh_token', 'ssh_download_id'])]
-class User extends Authenticatable implements FilamentUser
+class User extends Authenticatable implements FilamentUser, HasAppAuthentication, HasAppAuthenticationRecovery
 {
+    use InteractsWithAppAuthentication, InteractsWithAppAuthenticationRecovery;
     use SoftDeletes;
 
     protected $attributes = ['is_active' => true, 'local_login_enabled' => false, 'managed_locally' => false];

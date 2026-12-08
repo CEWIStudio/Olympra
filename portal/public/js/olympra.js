@@ -1378,6 +1378,60 @@ async function accountPage(section = 'profile') {
     form.append(node('p', 'Je account gebruikt externe aanmelding. Wijzig je wachtwoord bij je aanmeldprovider.', 'muted'));
   }
   root.append(form);
+  const security = panel('Tweestapsverificatie (MFA)');
+  security.classList.add('settings-form');
+  const mfa = node('div', undefined, 'account-mfa');
+  renderAccountMfa(mfa, actor);
+  security.append(mfa);
+  root.append(security);
+}
+function mfaStatus(user) {
+  if (!user.localLogin) return node('span','Lokaal aanmelden uit','tag neutral');
+  return node('span',user.mfaEnabled?'Ingeschakeld':'Uitgeschakeld',user.mfaEnabled?'tag':'tag neutral');
+}
+function renderAccountMfa(section, actor, recoveryCodes = []) {
+  section.replaceChildren(mfaStatus(actor));
+  if (actor.authentikLinked) section.append(node('p','Voor aanmelden via Authentik beheer je MFA in Authentik.','muted'));
+  if (!actor.localLogin) return;
+
+  section.append(node('p','Beveilig je lokale Olympra-aanmelding met een verificatiecode uit een authenticator-app.','muted'));
+  if (recoveryCodes.length) {
+    const codes=node('ul',undefined,'mfa-recovery-codes');
+    for (const code of recoveryCodes) codes.append(append(node('li'),node('code',code)));
+    section.append(node('h3','Herstelcodes'),node('p','Bewaar deze codes op een veilige plek. Je ziet ze één keer en kunt elke code één keer gebruiken om aan te melden.'),codes,
+      button('Herstelcodes verbergen',()=>renderAccountMfa(section,actor)));
+    return;
+  }
+
+  const controls=node('div',undefined,'mfa-controls');
+  section.append(controls);
+  const start=button(actor.mfaEnabled?'MFA uitschakelen':'Authenticator instellen',async()=>{
+    const setup=actor.mfaEnabled?null:await api('/me/mfa/setup','POST');
+    if (!section.isConnected) return;
+    controls.replaceChildren();
+    if (setup) {
+      controls.append(node('p','Scan de QR-code of voeg de sleutel handmatig toe als tijdgebaseerd account.'));
+      const qr=node('img',undefined,'mfa-qr'); qr.src=setup.qrCode; qr.alt='QR-code voor je authenticator-app';
+      const secret=field(controls,'Instelsleutel',setup.secret); secret.readOnly=true; secret.autocomplete='off';
+      controls.prepend(qr);
+    }
+    const password=field(controls,'Huidig lokaal wachtwoord','','password');
+    password.autocomplete='current-password';
+    const code=field(controls,setup?'Verificatiecode':'Verificatiecode of ongebruikte herstelcode');
+    code.autocomplete='one-time-code';
+    if (setup) { code.inputMode='numeric'; code.maxLength=6; }
+    controls.append(append(node('div',undefined,'form-actions'),
+      button(setup?'MFA inschakelen':'Uitschakelen bevestigen',async()=>{
+        const method=setup?'POST':'DELETE';
+        const result=await api('/me/mfa',method,{password:password.value,code:code.value.trim()});
+        actor.mfaEnabled=Boolean(setup);
+        renderAccountMfa(section,actor,result.recoveryCodes);
+        notice(setup?'Tweestapsverificatie ingeschakeld.':'Tweestapsverificatie uitgeschakeld.');
+      },setup?'primary':'danger'),
+      button('Annuleren',()=>renderAccountMfa(section,actor))));
+    password.focus();
+  },actor.mfaEnabled?'':'primary');
+  controls.append(start);
 }
 async function myDatabasesPanel() {
   const data = await api('/my-databases');
@@ -1465,20 +1519,45 @@ async function userPage(id) {
   if(id!=='new' && !/^[0-9]+$/.test(id)){await usersPage();return;}
   clear(id==='new'?'Gebruiker toevoegen':'Gebruiker laden…','Profiel, toegang en SSH-account.','users');
   const [user,groups,servers]=await Promise.all([id==='new'?Promise.resolve(null):api('/users/'+id),api('/groups'),api('/servers')]);
-  clear(user?user.name:'Gebruiker toevoegen','Beheer dit account en zijn persoonlijke SSH-toegang.','users');
+  clear(user?user.name:'Gebruiker toevoegen',user?'':'Stel de identiteit en toegang voor het nieuwe account in.','users');
   root.append(routeLink('users','← Alle gebruikers','text-link'));
-  if(user?.protected){root.append(append(panel('Noodbeheerder'),node('p','Dit beschermde account beheer je via Mijn account.'),routeLink('account','Mijn account openen →','button')));return;}
+  if (user) {
+    const initials=user.name.trim().split(/\s+/).slice(0,2).map(part=>Array.from(part)[0]).join('').toLocaleUpperCase('nl');
+    const avatar=node('div',initials,'user-profile-avatar'); avatar.setAttribute('aria-hidden','true');
+    root.append(append(node('div',undefined,'panel user-profile-summary'),avatar,
+      node('span',user.email,'muted'),
+      append(node('div',undefined,'user-profile-tags'),node('span',roleLabels[user.role],'tag neutral'),
+        node('span',user.active?'Actief':'Uitgeschakeld',user.active?'tag':'tag neutral'))));
+  }
+  if(user?.protected){root.append(append(panel('Noodbeheerder'),node('p','Dit beschermde account beheer je via Mijn account.'),routeLink('account/security','Accountbeveiliging openen →','button')));return;}
   const columns=node('div',undefined,'user-profile-grid');root.append(columns);
-  const form=panel('Profiel & toegang');form.classList.add('settings-form');columns.append(form);
+  const form=panel('Profiel & rollen');form.classList.add('settings-form');columns.append(form);
   const name=field(form,'Naam',user?.name || '');const email=field(form,'E-mailadres',user?.email || '','email');
   const role=selectInput(form,'Rol',[['viewer','Gebruiker — alleen bekijken'],['operator','Beheerder — toegewezen servers beheren'],['admin','Super user — alles beheren']],user?.role || 'viewer');
   const active=field(form,'Account actief','','checkbox');active.checked=user?.active ?? true;
-  const local=field(form,'Lokaal aanmelden toestaan','','checkbox');local.checked=user?.localLogin ?? true;
-  const password=field(form,user?'Nieuw lokaal wachtwoord (leeg = behouden)':'Lokaal wachtwoord (minimaal 16 tekens)','','password');password.autocomplete='new-password';
   form.append(node('h3','Groepen'));const choices=[];
   for(const group of groups){const input=field(form,groupLabel(group.name),'','checkbox');input.checked=Boolean(user?.groups.includes(group.name));choices.push([group.name,input]);}
   if(!groups.length)form.append(node('p','Er zijn nog geen groepen.'),routeLink('groups','Groepen beheren →','text-link'));
   form.append(node('p','Super user: alle servers en centrale instellingen. Beheerder: beheer van toegewezen servers. Gebruiker: alleen bekijken van toegewezen servers. SSH en sudo volgen automatisch deze rol en servertoewijzing.','muted'));
+  const security=panel('Aanmelden & beveiliging');security.classList.add('settings-form');columns.append(security);
+  const local=field(security,'Lokaal aanmelden toestaan','','checkbox');local.checked=user?.localLogin ?? true;
+  const password=field(security,user?'Nieuw lokaal wachtwoord (leeg = behouden)':'Lokaal wachtwoord (minimaal 16 tekens)','','password');password.autocomplete='new-password';
+  if (user) {
+    if (user.authentikLinked) {
+      security.append(node('p','Authentik gekoppeld.','muted'),
+        button('Authentik loskoppelen',async()=>{await api('/users/'+user.id+'/authentik','DELETE');await userPage(String(user.id));notice('Authentik losgekoppeld.');}));
+    }
+    const mfa=node('div',undefined,'account-mfa');
+    security.append(node('h3','Tweestapsverificatie (MFA)'),mfa);
+    if (String(user.id)===String(me.actor.id)) {
+      Object.assign(me.actor,{localLogin:user.localLogin,mfaEnabled:user.mfaEnabled,authentikLinked:user.authentikLinked});
+      renderAccountMfa(mfa,me.actor);
+    } else {
+      mfa.append(mfaStatus(user));
+      if (user.localLogin) mfa.append(node('p','De gebruiker stelt MFA in via Mijn account.','muted'));
+      if (user.authentikLinked) mfa.append(node('p','Voor aanmelden via Authentik beheert de gebruiker MFA in Authentik.','muted'));
+    }
+  }
   const access=panel('Toegang tot servers');access.classList.add('user-server-access');const serverChoices=[];
   const allAccess=node('p','Een Super user heeft toegang tot alle servers.','muted');access.append(allAccess);
   const assignment=node('div',undefined,'user-server-assignment');access.append(assignment);
@@ -1490,8 +1569,8 @@ async function userPage(id) {
   assignment.append(node('p','Vink servers aan voor rechtstreekse toegang. Groepslidmaatschap kan daarnaast toegang geven; die toegang vervalt pas als je het groepslidmaatschap of de servergroep verwijdert. Voor Super users en Beheerders worden SSH en sudo automatisch toegepast zodra een persoonlijke sleutel beschikbaar is.','muted'));
   function updateAccess(){const superUser=role.value==='admin';allAccess.hidden=!superUser;assignment.hidden=superUser;const selectedGroups=choices.filter(row=>row[1].checked).map(row=>row[0]);for(const choice of serverChoices)choice.viaGroup.textContent=choice.server.groups?.some(group=>selectedGroups.includes(group))?'Ook toegankelijk via een groep':'';}
   role.addEventListener('change',updateAccess);for(const [,input] of choices)input.addEventListener('change',updateAccess);updateAccess();
-  const ssh=panel('Persoonlijk SSH-account');ssh.classList.add('settings-form');columns.append(ssh);
   columns.append(access);
+  const ssh=panel('Persoonlijk SSH-account');ssh.classList.add('settings-form');columns.append(ssh);
   const username=field(ssh,'Linux-/SSH-gebruikersnaam',user?.ssh?.username || '');username.placeholder='bijvoorbeeld cwi';username.maxLength=31;username.pattern='[a-z_][a-z0-9_-]{0,30}';
   ssh.append(node('p','Gebruik een lowercase naam die niet als systeem- of templateaccount bestaat. Leeg betekent automatisch: eerste letter voornaam + twee letters van het laatste achternaamdeel, bijvoorbeeld cwi of tme. Eerder gebruikte namen blijven gereserveerd voor dezelfde persoon.','muted'));
   const generate=!user?field(ssh,'Persoonlijke SSH-sleutel genereren (eenmalige download via eigen login)','','checkbox'):null;if(generate)generate.checked=true;
@@ -1502,13 +1581,12 @@ async function userPage(id) {
   } else if(user)ssh.append(node('p','Deze gebruiker heeft nog geen SSH-sleutel.'),button('SSH-sleutel genereren',async()=>{if(username.value!==(user.ssh?.username || ''))throw new Error('Sla eerst de SSH-gebruikersnaam op.');await api('/users/'+user.id+'/ssh-key','POST',{});await userPage(String(user.id));notice('Sleutel staat klaar via de eigen login.');}));
   ssh.append(node('p','Bij een naamswijziging maakt Ansible een nieuw Linux-account en blokkeert het oude account. Bestaande bestanden blijven in de oude home staan. Werk eerst de GitLab-playbooks bij naar de nieuwe versie.','muted'));
   ssh.append(node('p','Beheerders kunnen geen persoonlijke private key downloaden. Dat kan alleen via Mijn account van de gebruiker.','muted'));
-  const actions=panel('Wijzigingen');root.append(actions);
+  const actions=node('div',undefined,'form-actions user-profile-actions');root.append(actions);
   actions.append(button('Gebruiker opslaan',async()=>{
     if(user?.ssh?.username && username.value && username.value!==user.ssh.username && user.servers?.length && !confirm('SSH-naam wijzigen? Ansible maakt op gekoppelde VM’s het nieuwe account en trekt de oude toegang in. Tot die taken slagen kan de oude toegang nog bestaan.'))return;
     const result=await api('/users'+(user?'/'+user.id:''),user?'PUT':'POST',{sshUsername:username.value || null,generateSsh:Boolean(generate?.checked),name:name.value,email:email.value,role:role.value,active:active.checked,localLogin:local.checked,password:password.value || null,groups:choices.filter(row=>row[1].checked).map(row=>row[0]),serverIds:serverChoices.filter(row=>row.input.checked).map(row=>row.server.id)});
     await navigate('users/'+result.id);notice('Gebruiker opgeslagen. Controleer bij SSH-wijzigingen de Ansible-status op de VM’s.');
   },'primary'));
-  if(user?.authentikLinked)actions.append(button('Authentik loskoppelen',async()=>{await api('/users/'+user.id+'/authentik','DELETE');await userPage(String(user.id));notice('Authentik losgekoppeld.');}));
   if(user && canDeleteUser(user))actions.append(button('Gebruiker verwijderen',()=>deleteUser(user),'danger'));
   if(user)userSshAssignments(user);
 }
