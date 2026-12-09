@@ -52,7 +52,7 @@ body{margin:0;background:#080f16}
 #olympra-workspace .topbar-actions{display:flex;align-items:center;gap:12px}
 #olympra-workspace .topbar-actions button{margin:0;font-size:11px;padding:8px 13px}
 #olympra-workspace #menu-toggle{display:none;background:transparent;border:0;color:#dbe9f2;padding:4px;font-size:20px}
-#olympra-workspace #app{width:100%;max-width:1600px;padding:32px 36px 48px;margin:0 auto;flex:1;min-width:0}
+#olympra-workspace #app{width:100%;padding:32px 36px 48px;margin:0;flex:1;min-width:0}
 #olympra-workspace .page-heading{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:26px}
 #olympra-workspace .eyebrow{font-size:10px;letter-spacing:1.8px;color:#6d998e;font-weight:650;text-transform:uppercase;margin-bottom:7px}
 #olympra-workspace h1{font-size:28px;font-weight:620;letter-spacing:-1px;line-height:1.2;margin:0}
@@ -193,7 +193,7 @@ body{margin:0;background:#080f16}
 #olympra-workspace .settings-cards .panel{padding:22px;transition:border-color .2s}
 #olympra-workspace .settings-cards .panel:hover{border-color:#456376}
 #olympra-workspace .settings-grid{align-items:start;gap:14px}
-#olympra-workspace .settings-directory{max-width:920px;padding:0;overflow:hidden}
+#olympra-workspace .settings-directory{padding:0;overflow:hidden}
 #olympra-workspace .settings-directory-section{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,3fr);gap:20px;padding:14px 20px}
 #olympra-workspace .settings-directory-section+ .settings-directory-section{border-top:1px solid var(--line)}
 #olympra-workspace .settings-directory-section h2{margin:10px 0;font-size:14px}
@@ -204,7 +204,6 @@ body{margin:0;background:#080f16}
 #olympra-workspace .settings-directory-arrow{flex:none;color:var(--brand-accent,#93decf);font-size:19px}
 @media(max-width:600px){#olympra-workspace .settings-directory-section{grid-template-columns:minmax(0,1fr);gap:2px;padding:12px}#olympra-workspace .settings-directory-section h2{margin:4px 10px}}
 #olympra-workspace .card-icon{display:inline-flex;padding:11px;border-radius:9px;background:#19332f;color:#87d5bf;margin-bottom:18px}
-#olympra-workspace .settings-form{max-width:900px}
 .proxmox-settings-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
 #olympra-workspace .proxmox-settings-layout>.panel{min-width:0;max-width:none;margin:0}
 .proxmox-network-panel,.proxmox-settings-footer{grid-column:1/-1}
