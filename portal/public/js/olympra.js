@@ -3006,15 +3006,19 @@ async function stacksPage(page = 'stacks') {
       try {
         for (const stack of candidates) setUpdate(stack.id, 'In wachtrij', 'unknown');
         const queue = candidates.values();
+        async function readUpdate(load) {
+          try { return {value: await load()}; }
+          catch (error) { return {error}; }
+        }
         async function checkNext() {
           for (const stack of queue) {
             if (!list.isConnected) return;
             setUpdate(stack.id, 'Controleren…', 'pending');
             try {
-              const [git, registry] = await Promise.allSettled([
-                canCheckStackUpdate(stack) ? getStackUpdate(stack.id, {force}) : null,
-                canCheckStackImages(stack) ? getStackUpdate(stack.id, {images: stackImages(stack), force}) : null,
-              ]);
+              const git = canCheckStackUpdate(stack) ? await readUpdate(() => getStackUpdate(stack.id, {force})) : {};
+              if (!list.isConnected) return;
+              const registry = canCheckStackImages(stack)
+                ? await readUpdate(() => getStackUpdate(stack.id, {images: stackImages(stack), force})) : {};
               if (!list.isConnected) return;
               const imageStates = registry.value?.images.map(image => image.state) ?? [];
               const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
@@ -3023,7 +3027,7 @@ async function stacksPage(page = 'stacks') {
               else if (gitUpdate) setUpdate(stack.id, 'Git-update beschikbaar', 'up');
               else if (imageUpdate) setUpdate(stack.id, 'Image-update beschikbaar', 'up');
               else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
-              else if (git.status === 'rejected' || registry.status === 'rejected' || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
+              else if (git.error || registry.error || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
                 setUpdate(stack.id, 'Controle onvolledig', 'unknown');
               } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
               else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');

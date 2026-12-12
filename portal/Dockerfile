@@ -23,9 +23,9 @@ RUN mkdir -p bootstrap/cache /var/lib/olympra storage/framework/cache/data stora
 RUN chmod -R a+rX resources/ansible resources/provisioning && for playbook in managed-access.yml managed-software.yml update.yml connection.yml coolify-host.yml; do \
       /opt/olympra-ansible/bin/ansible-playbook --syntax-check -i resources/ansible/validation-inventory.yml "resources/ansible/$playbook"; \
     done
-ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr
+ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr PHP_CLI_SERVER_WORKERS=6
 USER olympra
 EXPOSE 8000
-CMD ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000"]
+CMD ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000", "--no-reload"]
 
 FROM runtime AS portal
