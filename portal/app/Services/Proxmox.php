@@ -2,9 +2,11 @@
 
 namespace App\Services;
 
+use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 class Proxmox
 {
@@ -38,6 +40,11 @@ class Proxmox
 
     public function request(string $method, string $path, array $data = []): mixed
     {
+        return $this->sendRequest($method, $path, $data, false);
+    }
+
+    private function sendRequest(string $method, string $path, array $data, bool $allowTemporaryFailure): mixed
+    {
         $config = $this->settings;
         abort_unless(! empty($config['url']) && ! empty($config['tokenId']) && ! empty($config['tokenSecret']), 422, 'Configureer eerst de Proxmox-koppeling.');
         $client = $this->client();
@@ -47,7 +54,14 @@ class Proxmox
                 ? ['query' => $data]
                 : ['json' => (object) $data]);
         } catch (ConnectionException $error) {
+            $cause = $error->getPrevious();
+            if ($allowTemporaryFailure && $cause instanceof ConnectException && in_array($cause->getHandlerContext()['errno'] ?? null, [7, 28, 52, 56], true)) {
+                return null;
+            }
             $this->connectionFailure($error);
+        }
+        if ($allowTemporaryFailure && in_array($response->status(), [500, 502, 503, 504], true)) {
+            return null;
         }
         abort_if($method === 'DELETE' && in_array($response->status(), [400, 401, 403], true), 422, 'Proxmox heeft het verwijderverzoek geweigerd. Controleer de VM en API-rechten.');
         abort_if($response->status() === 401, 502, 'Proxmox weigert het API-token (HTTP 401). Controleer token-ID en opgeslagen secret.');
@@ -115,6 +129,45 @@ class Proxmox
                 sleep(3);
             }
         } while (true);
+    }
+
+    public function bootstrapGuest(string $base, string $script): void
+    {
+        $launcher = file_get_contents(resource_path('provisioning/start-bootstrap.sh'));
+        abort_unless(is_string($launcher) && $launcher !== '', 503, 'Bootstrapstarter ontbreekt.');
+        $attempt = bin2hex(random_bytes(16));
+        $file = '/run/olympra-bootstrap/'.$attempt.'/status';
+        $deadline = microtime(true) + 650;
+        $unavailable = 0;
+
+        // A restart loses the QGA PID. Never resubmit the launch on an ambiguous response.
+        $this->sendRequest('POST', $base.'/agent/exec', [
+            'command' => ['/bin/bash', '-c', $launcher, 'olympra-bootstrap', $attempt],
+            'input-data' => $script,
+        ], true);
+        do {
+            $data = $this->sendRequest('GET', $base.'/agent/file-read', ['file' => $file, 'count' => 64], true);
+            if ($data === null) {
+                abort_if(++$unavailable >= 20, 504, 'Bootstrapstatus onbereikbaar. Controleer de Guest Agent en systemd op de gast.');
+            } else {
+                $unavailable = 0;
+                $status = trim((string) ($data['content'] ?? ''));
+                if ($status === 'exit:0') {
+                    return;
+                }
+                if (preg_match('/^exit:([0-9]{1,3})$/D', $status, $match)) {
+                    abort(502, match ($match[1]) {
+                        '124' => 'Bootstrap overschreed de tijdslimiet van 600 seconden.',
+                        '125' => 'Bootstrap kon niet starten. Controleer of olympra-bootstrap.service al draait.',
+                        default => 'Bootstrap op de gast gestopt met exitcode '.$match[1].'.',
+                    });
+                }
+                abort_unless($status === 'running', 502, 'Ongeldige bootstrapstatus op de gast.');
+            }
+            Sleep::sleep(3);
+        } while (microtime(true) < $deadline);
+
+        abort(504, 'Geen eindstatus ontvangen van olympra-bootstrap.service.');
     }
 
     public function waitExec(string $base, int $pid, int $timeout = 650, ?string $failureMessage = null): array

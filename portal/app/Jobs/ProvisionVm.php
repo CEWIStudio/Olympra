@@ -116,8 +116,7 @@ class ProvisionVm implements ShouldQueue
             $api->waitAgent($base);
             $row->update(['stage' => 'bootstrapping']);
             $guestScript = isset($plan['vmRoot']) ? $bootstrap->script($plan['sshUsers'], $plan['vmRoot']) : $bootstrap->script($plan['sshUsers']);
-            $process = $api->request('POST', $base.'/agent/exec', ['command' => ['/usr/bin/timeout', '600', '/bin/bash', '-s'], 'input-data' => $guestScript]);
-            $api->waitExec($base, (int) $process['pid']);
+            $api->bootstrapGuest($base, $guestScript);
             $databaseEngine = $row->databaseEngine();
             $interfaces = $api->request('GET', $base.'/agent/network-get-interfaces');
             preg_match('/(?:virtio=|macaddr=)([a-f0-9:]{17})/i', $config['net0'] ?? '', $mac);

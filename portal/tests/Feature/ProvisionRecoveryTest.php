@@ -10,10 +10,13 @@ use App\Models\VmProvision;
 use App\Services\AnsibleRunner;
 use App\Services\GuestBootstrap;
 use App\Services\Identity;
+use App\Services\Proxmox;
 use App\Services\Target;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Sleep;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class ProvisionRecoveryTest extends TestCase
@@ -23,6 +26,8 @@ class ProvisionRecoveryTest extends TestCase
     private bool $changed = false;
 
     private string $status = 'running';
+
+    private string $bootstrapStatus = 'exit:0';
 
     private function fixture(): VmProvision
     {
@@ -36,6 +41,7 @@ class ProvisionRecoveryTest extends TestCase
             $data = match (true) {
                 str_ends_with($path, '/cluster/resources') => [['type' => 'qemu', 'vmid' => 102, 'name' => 'test-vm', 'node' => 'pve1', 'status' => $this->status]],
                 str_ends_with($path, '/config') => ['ciuser' => 'olympra-bootstrap', 'smbios1' => 'uuid=fixture', 'net0' => 'virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0'],
+                str_ends_with($path, '/agent/file-read') && str_starts_with($request['file'], '/run/olympra-bootstrap/') => ['content' => $this->bootstrapStatus],
                 str_ends_with($path, '/agent/file-read') => ['content' => 'ssh-ed25519 '.($this->changed ? 'CHANGED' : 'AAAA').' host'],
                 str_ends_with($path, '/agent/exec') => ['pid' => 123],
                 str_ends_with($path, '/agent/exec-status') => ['exited' => true, 'exitcode' => 0],
@@ -71,6 +77,41 @@ class ProvisionRecoveryTest extends TestCase
         $this->getJson('/api/servers/'.$row->fresh()->server_id.'/resources')->assertOk()->assertJsonPath('vmid', 102)->assertJsonPath('status', 'running');
         $this->actingAs(User::factory()->create(['subject' => 'local:other', 'role' => 'viewer', 'groups' => []]));
         $this->getJson('/api/servers/'.$row->fresh()->server_id.'/resources')->assertNotFound();
+    }
+
+    public function test_unavailable_bootstrap_status_is_bounded_and_never_resubmits_the_script(): void
+    {
+        Sleep::fake();
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/agent/exec' => Http::response(['data' => ['pid' => 42]]),
+            '*/agent/file-read?*' => Http::response(['message' => 'sensitive internal details'], 500),
+        ]);
+        $api = new Proxmox(['url' => 'https://pve.example.test', 'tokenId' => 'fixture', 'tokenSecret' => 'fixture']);
+        try {
+            $api->bootstrapGuest('/nodes/pve1/qemu/102', 'exit 0');
+            $this->fail('Missing bootstrap result was accepted.');
+        } catch (HttpException $error) {
+            $this->assertSame(504, $error->getStatusCode());
+            $this->assertStringNotContainsString('sensitive', $error->getMessage());
+        }
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'));
+        Http::assertSentCount(21);
+    }
+
+    public function test_failed_package_configuration_stops_recovery_before_registration(): void
+    {
+        $row = $this->fixture();
+        $this->bootstrapStatus = 'exit:100';
+        $this->postJson('/api/proxmox/provisions/'.$row->id.'/recover', ['confirm' => true])->assertAccepted();
+        $bootstrap = $this->mock(GuestBootstrap::class);
+        $bootstrap->shouldReceive('script')->once()->andReturn('exit 100');
+        $bootstrap->shouldNotReceive('trustHost');
+        (new ProvisionVm($row->id))->handle($bootstrap, app(Identity::class), app(Target::class));
+        $row->refresh();
+        $this->assertSame('failed', $row->state);
+        $this->assertStringContainsString('exitcode 100', $row->result['error']);
+        $this->assertDatabaseCount('managed_servers', 0);
     }
 
     public function test_changed_host_identity_blocks_worker_before_guest_writes(): void

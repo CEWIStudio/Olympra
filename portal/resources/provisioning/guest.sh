@@ -10,6 +10,8 @@ fi
 . /etc/os-release
 [[ $ID == debian || $ID == ubuntu ]]
 [[ $(dpkg --print-architecture) == amd64 ]]
+# Resume an interrupted package transaction before asking apt to install more.
+dpkg --configure -a
 apt-get update
 apt-get install -y ca-certificates curl openssh-server python3 sudo uidmap dbus-user-session slirp4netns fuse-overlayfs qemu-guest-agent
 install -d -m 755 /etc/apt/keyrings /usr/local/libexec /etc/ssh/sshd_config.d

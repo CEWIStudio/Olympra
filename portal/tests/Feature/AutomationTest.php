@@ -23,6 +23,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -108,6 +109,7 @@ class AutomationTest extends TestCase
             return ['action' => 'create', 'changes' => []];
         });
         Http::preventStrayRequests();
+        Sleep::fake();
         Http::fake(function ($request) use ($cloneFails) {
             $path = parse_url($request->url(), PHP_URL_PATH);
             if ($path === '/api2/json/cluster/resources') {
@@ -144,12 +146,22 @@ class AutomationTest extends TestCase
                 return Http::response(['data' => ['pid' => 42]]);
             }
             if (str_ends_with($path, '/agent/exec-status')) {
-                return Http::response(['data' => ['exited' => 1, 'exitcode' => 0]]);
+                return Http::response(['message' => 'guest-exec-status: PID not found'], 500);
             }
             if (str_ends_with($path, '/agent/network-get-interfaces')) {
                 return Http::response(['data' => ['result' => [['hardware-address' => 'AA:BB:CC:DD:EE:FF', 'ip-addresses' => [['ip-address-type' => 'ipv4', 'ip-address' => '10.20.30.40']]]]]]);
             }
             if (str_ends_with($path, '/agent/file-read')) {
+                if (str_starts_with($request['file'], '/run/olympra-bootstrap/')) {
+                    static $reads = 0;
+
+                    return match (++$reads) {
+                        1 => Http::response(['message' => 'agent restarting'], 500),
+                        2 => Http::response(['data' => ['content' => 'running']]),
+                        default => Http::response(['data' => ['content' => 'exit:0']]),
+                    };
+                }
+
                 return Http::response(['data' => ['content' => self::KEY]]);
             }
             throw new \RuntimeException('Unexpected test endpoint '.$request->method().' '.$path);
@@ -340,13 +352,14 @@ class AutomationTest extends TestCase
         $target->shouldReceive('run')->once()->withArgs(fn ($server, $payload) => $server->host === '10.20.30.40' && $server->ssh_user === 'olympra-apps' && $payload === ['action' => 'inventory'])->andReturn(['observedAt' => '2026-11-16T18:00:00Z', 'containers' => [], 'packages' => [], 'services' => []]);
         (new ProvisionVm($id))->handle($bootstrap, app(Identity::class), $target);
         $row = VmProvision::findOrFail($id);
-        $this->assertSame('succeeded', $row->state);
+        $this->assertSame('succeeded', $row->state, $row->result['error'] ?? '');
         $this->assertNotNull($row->server_id);
         $this->assertSame(['team-a'], ManagedServer::findOrFail($row->server_id)->groups);
         $this->assertSame('opentofu', $row->plan['engine']);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/clone') || str_ends_with($request->url(), '/status/start') || $request->method() === 'PUT');
         Http::assertSent(fn ($request) => str_ends_with(parse_url($request->url(), PHP_URL_PATH), '/agent/file-read'));
         (new ProvisionVm($id))->handle($bootstrap, app(Identity::class), $target); // Redelivery must not clone twice.
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/agent/exec')));
         $clones = Http::recorded(fn ($request) => str_ends_with($request->url(), '/clone'));
         $this->assertCount(0, $clones);
     }
@@ -364,7 +377,7 @@ class AutomationTest extends TestCase
         $target->shouldReceive('run')->once()->andReturn(['observedAt' => now()->toIso8601String(), 'containers' => [], 'packages' => [], 'services' => []]);
         (new ProvisionVm($id))->handle($bootstrap, app(Identity::class), $target);
         $row = VmProvision::findOrFail($id);
-        $this->assertSame('succeeded', $row->state);
+        $this->assertSame('succeeded', $row->state, $row->result['error'] ?? '');
         $this->assertNotNull($row->server_id);
         $registration = ZabbixHostRegistration::where('server_id', $row->server_id)->firstOrFail();
         $this->assertSame('failed', $registration->state);
