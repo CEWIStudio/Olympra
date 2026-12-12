@@ -11,6 +11,7 @@ use App\Services\AutomaticSshAccess;
 use App\Services\Identity;
 use App\Services\PlaybookSource;
 use App\Services\VmManagementTarget;
+use App\Services\ZabbixRegistration;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
@@ -59,8 +60,8 @@ class RunManagement implements ShouldQueue
             } else {
                 $actor = User::findOrFail($run->user_id);
                 app(Identity::class)->refresh($actor, true);
-                abort_unless($server->external_vmid === null ? $server->manageableBy($actor)
-                    : ($run->action === 'prepare' && $server->canPrepareExistingSsh($actor)), 403, 'Serverbeheerrechten zijn ingetrokken.');
+                abort_unless($server->external_vmid !== null && $run->action === 'prepare'
+                    ? $server->canPrepareExistingSsh($actor) : $server->softwareManageableBy($actor), 403, 'Serverbeheerrechten zijn ingetrokken.');
                 $actorSubject = $actor->subject;
                 if ($run->action === 'access') {
                     $run->update(['state' => 'superseded']);
@@ -81,17 +82,21 @@ class RunManagement implements ShouldQueue
                 return;
             }
             $run->update(['state' => 'running']);
-            abort_if($server->external_vmid !== null && ! in_array($run->action, ['prepare', 'access'], true), 403);
+            abort_if($server->external_vmid !== null && ! in_array($run->action, ['prepare', 'access', 'software', 'update'], true), 403);
             if ($run->action === 'prepare') {
                 $target->prepare($server);
             } else {
                 abort_unless($server->ansible_ready, 422, 'Initialiseer eerst de Ansible-beheerverbinding op deze VM.');
-                $target->inspect($server);
+                $target->inspect($server, $server->external_vmid !== null && $run->action !== 'access');
             }
             if ($run->action === 'access') {
                 $server->update(['ssh_sync_state' => 'running']);
             }
-            $result = $runner->run($server, $run->action, $plan['source'], $plan['profile'] ?? [], (bool) ($plan['reboot'] ?? false));
+            $profile = $plan['profile'] ?? [];
+            if ($run->action === 'software' && ($plan['component'] ?? null) === 'zabbix') {
+                $profile['packages'] = [];
+            }
+            $result = $runner->run($server, $run->action, $plan['source'], $profile, (bool) ($plan['reboot'] ?? false));
             if ($run->action === 'prepare') {
                 $server->update(['ansible_ready' => true]);
                 AutomaticSshAccess::changed();
@@ -109,6 +114,9 @@ class RunManagement implements ShouldQueue
             }
             $run->update(['state' => 'succeeded', 'result' => $result]);
             AuditEvent::record($actorSubject, 'ansible.'.$run->action.'.succeeded', $run->id);
+            if ($run->action === 'software' && ($plan['component'] ?? null) !== 'packages' && ! empty($profile['zabbix']['enabled'])) {
+                app(ZabbixRegistration::class)->queueAfterInstall($server);
+            }
         } catch (\Throwable $error) {
             $message = $error instanceof HttpExceptionInterface ? $error->getMessage() : 'Ansible-taak mislukt. Controleer configuratie, verbinding en playbookbron.';
             $run->update(['state' => 'failed', 'result' => ['error' => $message]]);

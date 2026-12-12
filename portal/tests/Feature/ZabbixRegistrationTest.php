@@ -4,10 +4,12 @@ namespace Tests\Feature;
 
 use App\Jobs\RegisterZabbixHost;
 use App\Models\ManagedServer;
+use App\Models\ManagementRun;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\PlaybookSource;
+use App\Services\VmManagementTarget;
 use App\Services\ZabbixRegistration;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
@@ -133,6 +135,25 @@ class ZabbixRegistrationTest extends TestCase
         Queue::assertNothingPushed();
         $this->postJson('/api/zabbix/settings', ['registration' => [...$this->apiData(true), 'token' => self::TOKEN]])->assertUnprocessable();
         $this->postJson('/api/zabbix/settings', ['registration' => [...$this->apiData(), 'url' => 'http://zabbix.example.test/api_jsonrpc.php', 'token' => self::TOKEN]])->assertUnprocessable();
+    }
+
+    public function test_prepared_import_registers_after_install_without_a_provision_record(): void
+    {
+        $this->enable();
+        $server = ManagedServer::create([
+            'name' => 'edge', 'host' => '192.0.2.50', 'port' => 22, 'ssh_user' => 'olympra-apps',
+            'groups' => [], 'subjects' => [], 'ansible_ready' => true, 'external_vmid' => 101,
+            'external_cluster' => str_repeat('a', 64), 'external_identity' => str_repeat('b', 64),
+            'software_profile' => ['zabbix' => ['enabled' => true, 'hostname' => 'edge', 'psk' => self::PSK]],
+        ]);
+        ManagementRun::create(['server_id' => $server->id, 'user_id' => auth()->id(), 'action' => 'software', 'state' => 'succeeded', 'plan' => ['component' => 'zabbix']]);
+        $this->mock(VmManagementTarget::class)->shouldReceive('inspect')->once()
+            ->withArgs(fn (ManagedServer $vm, bool $verify): bool => $vm->is($server) && $verify)->andReturn([]);
+        $service = app(ZabbixRegistration::class);
+        $row = $service->queue($server);
+        (new RegisterZabbixHost($row->id))->handle($service);
+        $this->assertSame('registered', $row->fresh()->state);
+        $this->assertSame(2, $this->creates[0]['tls_accept']);
     }
 
     public function test_retirement_finds_a_renamed_zabbix_host_by_its_saved_id(): void

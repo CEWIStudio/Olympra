@@ -196,6 +196,38 @@ class AnsibleManagementTest extends TestCase
         $this->assertStringNotContainsString(str_repeat('b', 64), ManagementRun::firstOrFail()->toJson());
     }
 
+    public function test_prepared_import_allows_admin_updates_and_checks_guest_identity_before_execution(): void
+    {
+        Queue::fake();
+        $admin = $this->actor();
+        $operator = $this->actor('operator');
+        $server = ManagedServer::create([
+            'name' => 'edge', 'host' => '192.0.2.20', 'port' => 22, 'ssh_user' => 'olympra-apps',
+            'groups' => [], 'subjects' => [$operator->subject], 'external_vmid' => 101,
+            'external_cluster' => str_repeat('a', 64), 'external_identity' => str_repeat('b', 64),
+        ]);
+        $path = '/api/servers/'.$server->id.'/management';
+        $this->actingAs($admin)->postJson($path, ['action' => 'update'])->assertForbidden();
+        $server->update(['ansible_ready' => true]);
+        $this->actingAs($operator)->postJson($path, ['action' => 'update'])->assertForbidden();
+        $this->actingAs($admin)->getJson($path)->assertOk()->assertJsonPath('supported', true);
+        $this->postJson($path, ['action' => 'prepare', 'confirm' => true])->assertForbidden();
+        $id = $this->postJson($path, ['action' => 'update'])->assertAccepted()->json('id');
+        Queue::assertPushed(RunManagement::class, 1);
+        $target = \Mockery::mock(VmManagementTarget::class);
+        $target->shouldReceive('inspect')->once()->withArgs(fn (ManagedServer $vm, bool $verify): bool => $vm->is($server) && $verify)->andReturn([]);
+        $runner = \Mockery::mock(AnsibleRunner::class);
+        $runner->shouldReceive('run')->once()->andReturn(['ok' => 1]);
+        (new RunManagement($id))->handle($runner, $target);
+        $this->assertSame('succeeded', ManagementRun::findOrFail($id)->state);
+        $this->assertFalse($server->manageableBy($admin));
+        $server->update(['coolify' => ['state' => 'ready']]);
+        $this->assertTrue($server->acceptsStacksFrom($admin));
+        $this->assertFalse($server->acceptsStacksFrom($operator));
+        $server->update(['ansible_ready' => false]);
+        $this->assertFalse($server->acceptsStacksFrom($admin));
+    }
+
     public function test_management_worker_checks_actor_and_does_not_repeat_successful_updates(): void
     {
         $admin = $this->actor();

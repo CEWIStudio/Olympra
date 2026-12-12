@@ -313,7 +313,7 @@ class PortalController extends Controller
 
         return response()->json(['existingVm' => $server->external_vmid !== null, 'externalInventory' => $server->external_inventory,
             'canOpenSsh' => $server->sshManageableBy($user) || $server->canPrepareExistingSsh($user),
-            'canInventory' => $server->inventoryableBy($user),
+            'canInventory' => $server->inventoryableBy($user), 'canManageSoftware' => $server->softwareManageableBy($user),
             'vmPaths' => app(VmLayout::class)->forServer($server), 'server' => [...$this->shape($server), 'environment' => $provision?->environment(), 'databaseEngine' => $provision?->databaseEngine()], 'snapshot' => $snapshot,
             'containerCount' => $inventory->containerCount($server, $inventorySettings['intervalMinutes']), 'deploy' => $server->manageableBy($user), 'canDeployApps' => $server->deployableBy($user), 'retiring' => (bool) $server->retiring_at, 'jobs' => $jobs, 'inventory' => $inventorySettings,
             'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,

@@ -7,7 +7,6 @@ use App\Models\AuditEvent;
 use App\Models\ManagedServer;
 use App\Models\ManagementRun;
 use App\Models\Setting;
-use App\Models\VmProvision;
 use App\Models\ZabbixHostRegistration;
 use App\Services\PlaybookSource;
 use App\Services\SoftwareProfile;
@@ -88,7 +87,7 @@ class ManagementController extends Controller
     public function show(Request $request, string $id): JsonResponse
     {
         $server = ManagedServer::findOrFail($id);
-        abort_unless($server->manageableBy($request->user()), 403);
+        abort_unless($server->softwareManageableBy($request->user()), 403);
         $defaults = app(PlaybookSource::class)->settings()['defaults'];
         $profile = $server->software_profile ?? $defaults;
         $profile['zabbix']['pskIdentity'] = ($profile['zabbix']['pskIdentity'] ?? '') ?: 'olympra';
@@ -98,7 +97,7 @@ class ManagementController extends Controller
 
         $registration = ZabbixHostRegistration::where('server_id', $id)->first();
 
-        return response()->json(['supported' => VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 'ready' => $server->ansible_ready, 'zabbixRegistration' => $registration ? ['state' => $registration->state, 'error' => $registration->result['error'] ?? null] : null, 'profile' => $profile,
+        return response()->json(['supported' => $server->supportsVmManagement(), 'ready' => $server->ansible_ready, 'zabbixRegistration' => $registration ? ['state' => $registration->state, 'error' => $registration->result['error'] ?? null] : null, 'profile' => $profile,
             'runs' => ManagementRun::where('server_id', $id)->latest()->limit(30)->get()->map(fn ($run) => ['id' => $run->id, 'action' => $run->action, 'state' => $run->state,
                 'component' => $run->plan['component'] ?? null, 'source' => $run->plan['source']['source'] ?? '', 'commit' => $run->plan['source']['commit'] ?? '', 'result' => $run->result, 'created' => $run->created_at->toIso8601String()])]);
     }
@@ -107,13 +106,13 @@ class ManagementController extends Controller
     {
         $server = ManagedServer::findOrFail($id);
         $data = $request->validate(['action' => 'required|in:prepare,software,update', 'reboot' => 'sometimes|boolean', 'component' => 'sometimes|in:packages,zabbix']);
-        $existing = $server->external_vmid !== null;
+        $existing = $server->external_vmid !== null && $data['action'] === 'prepare';
         if ($existing) {
             abort_unless($data['action'] === 'prepare' && $server->canPrepareExistingSsh($request->user()), 403);
             $request->validate(['confirm' => 'required|accepted']);
         } else {
-            abort_unless($server->manageableBy($request->user()), 403);
-            abort_unless(VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Deze server heeft geen succesvolle Olympra-VM-uitrol.');
+            abort_unless($server->softwareManageableBy($request->user()), 403);
+            abort_unless($server->supportsVmManagement(), 422, 'Deze VM is nog niet ingericht voor beheer.');
         }
         abort_unless($data['action'] === 'prepare' || $server->ansible_ready, 422, 'Initialiseer eerst Ansible op deze VM.');
         $profile = [];
@@ -127,7 +126,7 @@ class ManagementController extends Controller
         $snapshot = $data['action'] === 'prepare' ? ['source' => 'bundled', 'playbook' => 'connection.yml', 'commit' => 'bundled-0.12.0'] : $source->snapshot($data['action']);
         $run = DB::transaction(function () use ($server, $request, $data, $snapshot, $profile, $existing): ManagementRun {
             $current = ManagedServer::query()->lockForUpdate()->findOrFail($server->id);
-            abort_unless($existing ? $current->canPrepareExistingSsh($request->user()) : $current->manageableBy($request->user()), 403);
+            abort_unless($existing ? $current->canPrepareExistingSsh($request->user()) : $current->softwareManageableBy($request->user()), 403);
             if ($existing) {
                 abort_if(ManagementRun::where('server_id', $current->id)->where('action', 'prepare')
                     ->whereIn('state', ['queued', 'running'])->exists(), 409, 'SSH-beheer wordt al voorbereid.');

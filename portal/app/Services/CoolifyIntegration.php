@@ -47,6 +47,10 @@ class CoolifyIntegration
     {
         abort_if($server->refresh()->retiring_at, 409, 'Deze VM wordt verwijderd.');
         abort_if($server->isHub(), 403, 'De Olympra-hub is geen deploymentdoel.');
+        if ($server->external_vmid !== null) {
+            abort_unless($server->isPreparedImport() && ! $server->database_host, 403);
+            app(VmManagementTarget::class)->inspect($server, true);
+        }
         $this->client->assertOrigin($server->coolify);
         $data = $server->coolify;
         $data['state'] = 'running';

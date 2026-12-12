@@ -21,7 +21,13 @@
     - name: Refuse unmanaged account adoption
       ansible.builtin.assert:
         that: ansible_facts.getent_passwd['olympra-coolify'] == none or olympra_coolify_marker.stat.exists
+    - name: Check for an existing Docker Compose v2 installation
+      ansible.builtin.command: docker compose version --short
+      register: olympra_compose_version
+      changed_when: false
+      failed_when: false
     - name: Install Docker Compose plugin from existing Docker repository
+      when: olympra_compose_version.rc != 0
       ansible.builtin.apt:
         name: docker-compose-plugin
         state: present

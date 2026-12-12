@@ -372,7 +372,7 @@ class AutomationTest extends TestCase
         $bootstrap = $this->bootstrapMock();
         $this->proxmoxResponses();
         $id = $this->postJson('/api/proxmox/provisions', $this->plan())->assertAccepted()->json('id');
-        $this->mock(ZabbixRegistration::class)->shouldReceive('queue')->once()->withArgs(fn ($server) => VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists())->andThrow(new \RuntimeException('PRIVATE-EXCEPTION-SECRET'));
+        $this->partialMock(ZabbixRegistration::class)->shouldReceive('queue')->once()->withArgs(fn ($server) => VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists())->andThrow(new \RuntimeException('PRIVATE-EXCEPTION-SECRET'));
         $target = $this->mock(Target::class);
         $target->shouldReceive('run')->once()->andReturn(['observedAt' => now()->toIso8601String(), 'containers' => [], 'packages' => [], 'services' => []]);
         (new ProvisionVm($id))->handle($bootstrap, app(Identity::class), $target);

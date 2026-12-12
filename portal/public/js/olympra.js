@@ -580,6 +580,8 @@ async function serverPage(id, tab = null) {
   let retirementAction;
   if (data.deploy && !data.server.isHub) { root.querySelectorAll('.server-tab-panel').forEach(item=>item.hidden=true); await serverSshPanel(id); await serverManagementPanel(id); retirementAction = await serverInfrastructurePanel(id); }
   if (data.existingVm && data.canOpenSsh) await serverSshPanel(id);
+  if (data.existingVm && data.canManageSoftware) await serverManagementPanel(id);
+  const showStacks = !data.existingVm || data.canManageSoftware || stacks.length > 0;
   let renderHubZabbix;
   if (data.server.isHub && me.actor.role === 'admin') {
     const ansible = panel('Ansible vanaf de hub');
@@ -601,7 +603,7 @@ async function serverPage(id, tab = null) {
     renderHubZabbix(data.snapshot);
     root.append(ansible, zabbix);
   }
-  if (!data.existingVm) await serverCoolifyPanel(id, stacks, data.deploy, data.server.isHub);
+  if (showStacks) await serverCoolifyPanel(id, stacks, data.canManageSoftware ?? data.deploy, data.server.isHub);
   if (data.existingVm && me.actor.role === 'admin') {
     const inventorySettings = panel('SSH-inventarisatie');
     inventorySettings.classList.add('server-tab-panel');
@@ -613,12 +615,12 @@ async function serverPage(id, tab = null) {
   if (data.retiring && canOpenInfrastructure && !data.deploy) retirementAction = await serverInfrastructurePanel(id);
   const groups = [
     ['Status', [['overview', 'Overzicht'], ['jobs', 'Taken']]],
-    ['Workloads', [...(data.existingVm ? [] : [['coolify', 'Stacks']]), ['containers', 'Containers'], ['apps', 'Applicaties']]],
+    ['Workloads', [...(showStacks ? [['coolify', 'Stacks']] : []), ['containers', 'Containers'], ['apps', 'Applicaties']]],
     ['Systeem', [
       ['software', 'Software & services'],
       ...(data.existingVm && me.actor.role === 'admin' ? [['existing-inventory', 'SSH-inventarisatie']] : []),
       ...(canOpenInfrastructure ? [['infrastructure', 'VM-beheer']] : []),
-      ...(renderHubZabbix || (data.deploy && !data.server.isHub) ? [['management', 'Ansible'], ['zabbix', 'Zabbix']] : []),
+      ...(renderHubZabbix || ((data.canManageSoftware ?? data.deploy) && !data.server.isHub) ? [['management', 'Ansible'], ['zabbix', 'Zabbix']] : []),
     ]],
     ['Toegang', [
       ...((data.deploy || data.existingVm) && me.actor.role === 'admin' ? [['access', 'Toegang & verbinding']] : []),

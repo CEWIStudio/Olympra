@@ -8,7 +8,6 @@ use App\Models\ManagementRun;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
-use App\Models\ZabbixHostRegistration;
 use App\Services\AnsibleRunner;
 use App\Services\AutomaticSshAccess;
 use App\Services\Branding;
@@ -189,7 +188,7 @@ class ProvisionVm implements ShouldQueue
         foreach ([
             fn () => app(KumaMonitoring::class)->queueRegistration($server),
             fn () => AutomaticSshAccess::changed(),
-            fn () => $this->queueZabbix($server),
+            fn () => app(ZabbixRegistration::class)->queueAfterInstall($server),
             fn () => AuditEvent::record($user->subject, 'vm.succeeded', $row->id),
         ] as $followUp) {
             try {
@@ -197,17 +196,6 @@ class ProvisionVm implements ShouldQueue
             } catch (\Throwable $error) {
                 report($error);
             }
-        }
-    }
-
-    private function queueZabbix(ManagedServer $server): void
-    {
-        try {
-            app(ZabbixRegistration::class)->queue($server);
-        } catch (\Throwable $error) {
-            ZabbixHostRegistration::firstOrCreate(['server_id' => $server->id], ['state' => 'failed', 'plan' => [], 'result' => ['error' => 'Hostregistratie kon niet worden ingepland. Controleer de API-instellingen en probeer registratie opnieuw.']]);
-            AuditEvent::record('system:zabbix', 'zabbix.registration.not_queued', $server->id);
-            report($error);
         }
     }
 

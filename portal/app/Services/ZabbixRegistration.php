@@ -7,7 +7,6 @@ use App\Models\AuditEvent;
 use App\Models\ManagedServer;
 use App\Models\ManagementRun;
 use App\Models\Setting;
-use App\Models\VmProvision;
 use App\Models\ZabbixHostRegistration;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -51,8 +50,9 @@ class ZabbixRegistration
     private function plan(ManagedServer $server, array $config): array
     {
         abort_unless($config['enabled'] && $config['generation'] && $config['instanceId'] && hash_equals($this->fingerprint($config), (string) $config['verifiedKey']) && $config['groupIds'] && $config['templateIds'], 422, 'Schakel hostregistratie in na de API-test en kies een hostgroep en template.');
-        abort_unless(VmProvision::where('server_id', $server->id)->where('state', 'succeeded')->exists(), 422, 'Deze VM is niet succesvol via Olympra uitgerold.');
+        abort_unless($server->supportsVmManagement(), 422, 'Deze VM is nog niet ingericht voor beheer.');
         $lastSoftware = ManagementRun::where('server_id', $server->id)->where('action', 'software')->latest()->first();
+        abort_if($server->external_vmid !== null && ! $lastSoftware, 422, 'Installeer eerst de agent via Ansible.');
         abort_if($lastSoftware && $lastSoftware->state !== 'succeeded', 422, 'Rond eerst het softwareprofiel via Ansible succesvol af.');
         $agent = $server->software_profile['zabbix'] ?? [];
         abort_unless(! empty($agent['enabled']), 422, 'De Zabbix-agent is voor deze VM niet ingericht.');
@@ -60,6 +60,17 @@ class ZabbixRegistration
         abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && preg_match('/^[A-Za-z0-9_.-]{1,128}$/D', $name), 422, 'De VM heeft geen geldige agenthostnaam of IPv4-adres.');
 
         return ['generation' => $config['generation'], 'endpointKey' => $this->fingerprint($config), 'instanceId' => $config['instanceId'], 'name' => $name, 'ip' => $server->host, 'groups' => $config['groupIds'], 'templates' => $config['templateIds'], 'proxy' => $config['proxyId'], 'psk' => $agent['psk'] ?? '', 'pskIdentity' => $agent['pskIdentity'] ?? 'olympra'];
+    }
+
+    public function queueAfterInstall(ManagedServer $server): void
+    {
+        try {
+            $this->queue($server);
+        } catch (\Throwable $error) {
+            ZabbixHostRegistration::firstOrCreate(['server_id' => $server->id], ['state' => 'failed', 'plan' => [], 'result' => ['error' => 'Hostregistratie kon niet worden ingepland. Controleer de API-instellingen en probeer registratie opnieuw.']]);
+            AuditEvent::record('system:zabbix', 'zabbix.registration.not_queued', $server->id);
+            report($error);
+        }
     }
 
     public function queue(ManagedServer $server, bool $retry = false): ?ZabbixHostRegistration
@@ -115,6 +126,9 @@ class ZabbixRegistration
         $server = ManagedServer::findOrFail($row->server_id);
         abort_if($server->retiring_at, 409, 'Deze VM wordt verwijderd.');
         abort_unless($server->host === $plan['ip'], 409, 'VM-adres gewijzigd. Start registratie opnieuw.');
+        if ($server->external_vmid !== null) {
+            app(VmManagementTarget::class)->inspect($server, true);
+        }
         $currentPlan = $this->plan($server, $this->settings());
         abort_unless($currentPlan === $plan, 409, 'Agentprofiel of VM-gegevens gewijzigd. Controleer Ansible en start registratie opnieuw.');
         $api = new ZabbixApi($this->settings());

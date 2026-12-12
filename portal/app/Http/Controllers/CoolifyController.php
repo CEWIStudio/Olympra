@@ -116,7 +116,7 @@ class CoolifyController extends Controller
         $server = ManagedServer::findOrFail($id);
         abort_if($server->database_host, 422, 'Een databasehost wordt niet aan Coolify gekoppeld.');
         abort_unless($this->supportsCoolifyConnection($server)
-            && VmProvision::where('server_id', $id)->where('state', 'succeeded')->exists(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
+            && $server->supportsVmManagement(), 422, 'Alleen een succesvol beheerde Olympra-VM met Ansible kan worden gekoppeld.');
         abort_unless($client->settings()['enabled'], 422, 'Schakel Coolify eerst in.');
 
         return Cache::lock('coolify-connect:'.$id, 10)->block(2, function () use ($server, $data, $client, $request): JsonResponse {
@@ -208,7 +208,7 @@ class CoolifyController extends Controller
             $setup = [
                 'coolifyEnabled' => (bool) $settings['enabled'],
                 'servers' => $servers
-                    ->filter(fn (ManagedServer $server) => ! $server->retiring_at && $provisionedIds->has($server->id) && $this->supportsCoolifyConnection($server))
+                    ->filter(fn (ManagedServer $server) => ! $server->retiring_at && ($server->isPreparedImport() || $provisionedIds->has($server->id)) && $this->supportsCoolifyConnection($server))
                     ->map(fn (ManagedServer $server) => ['id' => $server->id, 'name' => $server->name, 'state' => $server->coolify['state'] ?? 'unlinked'])
                     ->values(),
             ];

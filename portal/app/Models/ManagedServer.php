@@ -58,6 +58,24 @@ class ManagedServer extends Model
         return $this->external_vmid === null && ! $this->retiring_at && $this->visibleTo($user) && $user->isServerAdministrator();
     }
 
+    public function isPreparedImport(): bool
+    {
+        return $this->external_vmid !== null && $this->ansible_ready && ! $this->retiring_at
+            && ! $this->isHub() && $this->port === 22 && $this->external_cluster && $this->external_identity;
+    }
+
+    public function softwareManageableBy(User $user): bool
+    {
+        return $this->external_vmid === null ? $this->manageableBy($user)
+            : $this->isPreparedImport() && $user->isSuperUser();
+    }
+
+    public function supportsVmManagement(): bool
+    {
+        return $this->external_vmid !== null ? $this->isPreparedImport()
+            : VmProvision::where('server_id', $this->id)->where('state', 'succeeded')->exists();
+    }
+
     public function inventoryableBy(User $user): bool
     {
         return $this->external_vmid === null ? $this->manageableBy($user)
@@ -83,6 +101,6 @@ class ManagedServer extends Model
     public function acceptsStacksFrom(User $user): bool
     {
         return ! $this->isHub() && ! $this->database_host && ! $this->retiring_at && ($this->coolify['state'] ?? '') === 'ready'
-            && ($this->deployableBy($user) || (($this->coolify['selfService'] ?? false) && $this->visibleTo($user)));
+            && ($this->softwareManageableBy($user) || (($this->coolify['selfService'] ?? false) && $this->visibleTo($user)));
     }
 }
