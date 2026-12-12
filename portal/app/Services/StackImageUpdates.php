@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 class StackImageUpdates
@@ -16,10 +17,14 @@ class StackImageUpdates
 
     private const ACCEPT = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json';
 
+    private const VERSION = '/^(v?)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/D';
+
+    private const CHANNELS = ['stable', 'latest', 'main'];
+
     /**
      * @param  list<array{service: string, reference: string}>  $images
      * @param  list<array{service: string, reference: string, imageId?: string, repoDigests?: list<string>}>  $running
-     * @return list<array{service: string, reference: string, state: string, candidate?: string}>
+     * @return list<array{service: string, reference: string, state: string, candidate?: string, currentTag?: string}>
      */
     public function check(array $images, array $running): array
     {
@@ -38,7 +43,8 @@ class StackImageUpdates
 
             try {
                 $lookup = $lookups[$reference] ??= $this->lookup($source, $deadline);
-                $results[] = $result + $this->compare($source, $lookup, $image['service'], $running);
+                $results[] = $result + ($source['digest']
+                    ? $lookup : $this->compare($source, $lookup, $image['service'], $running));
             } catch (\Exception) {
                 $lookups[$reference] = ['state' => 'unknown'];
                 $results[] = $result + ['state' => 'unknown'];
@@ -48,7 +54,7 @@ class StackImageUpdates
         return $results;
     }
 
-    /** @return array{registry: string, repository: string, tag: ?string}|null */
+    /** @return array{registry: string, repository: string, tag: ?string, digest: ?string}|null */
     private function reference(string $reference): ?array
     {
         if (strlen($reference) > 255 || ! preg_match('~^([a-z0-9][a-z0-9._/-]*)(?::([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}))?(?:@(sha256:[a-f0-9]{64}))?$~D', $reference, $parts)) {
@@ -72,18 +78,19 @@ class StackImageUpdates
             array_unshift($segments, 'library');
         }
 
-        return ['registry' => $registry, 'repository' => implode('/', $segments),
+        return ['registry' => $registry, 'repository' => implode('/', $segments), 'digest' => $parts[3] ?? null,
             'tag' => ($parts[2] ?? '') !== '' ? $parts[2] : (isset($parts[3]) ? null : 'latest')];
     }
 
     /**
-     * @param  array{registry: string, repository: string, tag: ?string}  $source
-     * @return array{state: string, candidate?: string, digests?: list<string>, configId?: string, complete?: bool}
+     * @param  array{registry: string, repository: string, tag: ?string, digest: ?string}  $source
+     * @return array{state: string, candidate?: string, currentTag?: string, digests?: list<string>, configId?: string, complete?: bool}
      */
     private function lookup(array $source, float $deadline): array
     {
-        if ($source['tag'] === null) {
-            return ['state' => 'pinned'];
+        if ($source['digest'] && $source['tag'] === null && in_array($source['registry'], ['docker.io', 'docker.n8n.io'], true)
+            && substr_count($source['repository'], '/') === 1) {
+            return $this->dockerHubDigest($source['repository'], $source['digest'], $deadline);
         }
         [$host, $auth, $service] = self::REGISTRIES[$source['registry']];
         $scope = 'repository:'.$source['repository'].':pull';
@@ -92,6 +99,9 @@ class StackImageUpdates
             return ['state' => 'unknown'];
         }
         $base = 'https://'.$host.'/v2/'.$source['repository'];
+        if ($source['digest']) {
+            return $this->registryDigest($base, $token, $source['digest'], $source['tag'], $deadline);
+        }
         $tag = $source['tag'];
         [$manifest, $headers] = $this->json($this->get($base.'/manifests/'.$tag, [], $token, $deadline), $deadline);
         $digest = $headers['Docker-Content-Digest'] ?? null;
@@ -105,19 +115,10 @@ class StackImageUpdates
             }
         }
 
-        if (preg_match('/^(v?)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/D', $tag, $current)) {
+        if (preg_match(self::VERSION, $tag)) {
             try {
-                $candidate = $tag;
                 [$tags, $result['complete']] = $this->tags($base, $token, $deadline);
-                foreach ($tags as $version) {
-                    if (is_string($version) && preg_match('/^(v?)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/D', $version, $parts)
-                        && $parts[1] === $current[1] && $parts[2] === $current[2]
-                        && ($current[2] !== '0' || $parts[3] === $current[3])
-                        && version_compare(ltrim($version, 'v'), ltrim($candidate, 'v'), '>')) {
-                        $candidate = $version;
-                    }
-                }
-                if ($candidate !== $tag) {
+                if ($candidate = $this->newerVersion($tag, $tags)) {
                     $result['candidate'] = $candidate;
                 }
             } catch (\Exception) {
@@ -126,6 +127,127 @@ class StackImageUpdates
         }
 
         return $result;
+    }
+
+    /** @param list<string> $tags */
+    private function newerVersion(string $tag, array $tags): ?string
+    {
+        preg_match(self::VERSION, $tag, $current);
+        $candidate = $tag;
+        foreach ($tags as $version) {
+            if (preg_match(self::VERSION, $version, $parts) && $parts[1] === $current[1] && $parts[2] === $current[2]
+                && ($current[2] !== '0' || $parts[3] === $current[3])
+                && version_compare(ltrim($version, 'v'), ltrim($candidate, 'v'), '>')) {
+                $candidate = $version;
+            }
+        }
+
+        return $candidate === $tag ? null : $candidate;
+    }
+
+    /** @return array{state: string, currentTag?: string, candidate?: string} */
+    private function dockerHubDigest(string $repository, string $digest, float $deadline): array
+    {
+        $base = 'https://hub.docker.com/v2/repositories/'.$repository.'/tags';
+        $tags = [];
+        $complete = false;
+        for ($page = 1; $page <= 4; $page++) {
+            [$list] = $this->json($this->get($base, ['page_size' => 100, 'page' => $page], null, $deadline), $deadline);
+            foreach ($list['results'] ?? [] as $row) {
+                if (is_string($row['name'] ?? null) && preg_match('/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/D', $row['name'])) {
+                    $tags[$row['name']] = array_filter([$row['digest'] ?? null, ...array_column($row['images'] ?? [], 'digest')]);
+                }
+            }
+            $complete = empty($list['next']) && isset($list['results']);
+            if ($complete || array_filter($tags, fn (array $digests, string $tag): bool => preg_match(self::VERSION, $tag) && in_array($digest, $digests, true), ARRAY_FILTER_USE_BOTH)) {
+                break;
+            }
+        }
+        $versions = $this->versionTags(array_keys($tags));
+        $key = $this->digestKey($base, $digest);
+        foreach ([...$versions, ...self::CHANNELS] as $tag) {
+            if (in_array($digest, $tags[$tag] ?? [], true)) {
+                return $this->resolved($key, $tag, array_keys($tags), $complete);
+            }
+        }
+        $previous = Cache::get($key);
+        if (in_array($previous, self::CHANNELS, true) && isset($tags[$previous]) && $tags[$previous] !== []) {
+            return ['state' => 'digest', 'currentTag' => $previous];
+        }
+        if (is_string($previous) && preg_match(self::VERSION, $previous)) {
+            return $this->resolved($key, $previous, array_keys($tags), $complete);
+        }
+
+        return ['state' => 'unknown'];
+    }
+
+    /** @return array{state: string, currentTag?: string, candidate?: string} */
+    private function registryDigest(string $base, ?string $token, string $digest, ?string $tag, float $deadline): array
+    {
+        $key = $this->digestKey($base, $digest);
+        $previous = $tag ?? Cache::get($key);
+        if (in_array($previous, self::CHANNELS, true) || ($tag && ! preg_match(self::VERSION, $tag))) {
+            $digests = $this->manifestDigests($base, $previous, $token, $deadline);
+
+            return ['state' => in_array($digest, $digests, true) ? 'current' : 'digest', 'currentTag' => $previous];
+        }
+
+        [$tags, $complete] = $this->tags($base, $token, $deadline);
+        if (is_string($previous) && preg_match(self::VERSION, $previous)) {
+            return $this->resolved($key, $previous, $tags, $complete);
+        }
+        $versions = array_slice($this->versionTags($tags), 0, 12);
+        foreach ([...$versions, ...self::CHANNELS] as $candidate) {
+            try {
+                if (in_array($digest, $this->manifestDigests($base, $candidate, $token, $deadline), true)) {
+                    return $this->resolved($key, $candidate, $tags, $complete);
+                }
+            } catch (\Exception) {
+                if (microtime(true) >= $deadline) {
+                    break;
+                }
+            }
+        }
+
+        return ['state' => 'unknown'];
+    }
+
+    /** @return list<string> */
+    private function manifestDigests(string $base, string $tag, ?string $token, float $deadline): array
+    {
+        [$data, $headers] = $this->json($this->get($base.'/manifests/'.$tag, [], $token, $deadline), $deadline);
+        $digest = $headers['Docker-Content-Digest'] ?? '';
+        if (! preg_match('/^sha256:[a-f0-9]{64}$/D', $digest)) {
+            throw new \RuntimeException('Manifestdigest ontbreekt.');
+        }
+
+        return [$digest, ...array_column($data['manifests'] ?? [], 'digest')];
+    }
+
+    /** @param list<string> $tags @return list<string> */
+    private function versionTags(array $tags): array
+    {
+        $versions = array_values(array_filter($tags, fn (string $tag): bool => (bool) preg_match(self::VERSION, $tag)));
+        usort($versions, fn (string $a, string $b): int => version_compare(ltrim($b, 'v'), ltrim($a, 'v')) ?: strcmp($a, $b));
+
+        return $versions;
+    }
+
+    private function digestKey(string $base, string $digest): string
+    {
+        return 'stack-image-tag:'.hash('sha256', $base.'@'.$digest);
+    }
+
+    /** @param list<string> $tags @return array{state: string, currentTag: string, candidate?: string} */
+    private function resolved(string $key, string $tag, array $tags, bool $complete): array
+    {
+        Cache::put($key, $tag, now()->addDays(90));
+        $numeric = (bool) preg_match(self::VERSION, $tag);
+        if ($numeric && ($candidate = $this->newerVersion($tag, $tags))) {
+            return ['state' => 'version', 'currentTag' => $tag, 'candidate' => $candidate];
+        }
+
+        return ['state' => $complete || ! $numeric ? 'current' : 'no-newer', 'currentTag' => $tag];
     }
 
     /** @return array{list<string>, bool} */
@@ -155,7 +277,7 @@ class StackImageUpdates
     }
 
     /**
-     * @param  array{registry: string, repository: string, tag: ?string}  $source
+     * @param  array{registry: string, repository: string, tag: ?string, digest: ?string}  $source
      * @param  array{state: string, candidate?: string, digests?: list<string>, configId?: string, complete?: bool}  $lookup
      * @param  list<array{service: string, reference: string, imageId?: string, repoDigests?: list<string>}>  $running
      * @return array{state: string, candidate?: string}

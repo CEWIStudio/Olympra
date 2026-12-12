@@ -2884,14 +2884,15 @@ function addStackImageUpdates(target, stack) {
   const result = node('div');
   result.setAttribute('aria-live', 'polite');
   const labels = {current:'Actueel', digest:'Tag verwijst naar een andere digest', version:'Nieuwere versie beschikbaar',
-    pinned:'Vaste digest', unsupported:'Registry wordt niet ondersteund', unknown:'Controle niet bevestigd'};
+    'no-newer':'Geen nieuwere tag gevonden in de gecontroleerde resultaten',
+    unsupported:'Registry wordt niet ondersteund', unknown:'Controle niet bevestigd'};
   async function check(force = false) {
     result.replaceChildren(node('p','Images controleren…','muted'));
     try {
       const {images} = await getStackUpdate(stack.id, {images: stackImages(stack), force});
       if (!section.isConnected) return;
-      result.replaceChildren(table(['Service','Compose-image','Update'], images.map(image => [
-        image.service, image.reference, [labels[image.state], image.candidate].filter(Boolean).join(' · '),
+      result.replaceChildren(table(['Service','Compose-image','Herkende tag','Update'], images.map(image => [
+        image.service, image.reference, image.currentTag || '—', [labels[image.state], image.candidate].filter(Boolean).join(' · '),
       ])));
     } catch (error) {
       if (section.isConnected && error.name !== 'AbortError') result.replaceChildren(node('p',error.message,'monitoring-warning'));
@@ -2957,8 +2958,9 @@ async function stacksPage(page = 'stacks') {
             else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
             else if (git.status === 'rejected' || registry.status === 'rejected' || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
               setUpdate(stack.id, 'Controle onvolledig', 'unknown');
-            } else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
-            else setUpdate(stack.id, 'Vaste images', 'unknown');
+            } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
+            else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
+            else setUpdate(stack.id, 'Controle onvolledig', 'unknown');
           } catch (error) {
             if (error.name === 'AbortError') break;
             setUpdate(stack.id, 'Controle mislukt', 'unknown');

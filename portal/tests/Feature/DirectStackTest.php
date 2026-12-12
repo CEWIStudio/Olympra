@@ -6,6 +6,7 @@ use App\Models\Application;
 use App\Models\ManagedServer;
 use App\Models\User;
 use App\Services\DirectStack;
+use App\Services\StackImageUpdates;
 use App\Services\StackReservations;
 use App\Services\StackVolumes;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -16,6 +17,43 @@ use Tests\TestCase;
 class DirectStackTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_pinned_digests_find_stable_tags_and_remember_a_verified_channel(): void
+    {
+        $pinned = 'sha256:'.str_repeat('a', 64);
+        $other = 'sha256:'.str_repeat('b', 64);
+        $tags = [
+            ['name' => 'latest', 'digest' => $pinned],
+            ['name' => '3.5.6', 'digest' => $pinned],
+            ['name' => '3.5.7', 'digest' => $other],
+            ['name' => '4.0.0', 'digest' => $other],
+        ];
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://hub.docker.com/v2/repositories/n8nio/n8n/tags*' => Http::response(['results' => $tags, 'next' => null]),
+            'https://ghcr.io/token*' => fn () => Http::response(['token' => 'fixture']),
+            'https://ghcr.io/v2/example/lemonade/tags/list*' => Http::response(['tags' => ['v2026.50.10', 'v2026.50.11']]),
+            'https://ghcr.io/v2/example/lemonade/manifests/v2026.50.11' => Http::response(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $other]),
+            'https://ghcr.io/v2/example/lemonade/manifests/v2026.50.10' => Http::response(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $pinned]),
+            'https://ghcr.io/v2/example/webui/tags/list*' => Http::response(['tags' => ['latest', 'main']]),
+            'https://ghcr.io/v2/example/webui/manifests/stable' => Http::response([], 404),
+            'https://ghcr.io/v2/example/webui/manifests/latest' => Http::sequence()
+                ->push(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $pinned])
+                ->push(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $other]),
+        ]);
+        $images = [
+            ['service' => 'n8n', 'reference' => 'docker.n8n.io/n8nio/n8n@'.$pinned],
+            ['service' => 'lemonade', 'reference' => 'ghcr.io/example/lemonade@'.$pinned],
+            ['service' => 'webui', 'reference' => 'ghcr.io/example/webui@'.$pinned],
+        ];
+        $updates = app(StackImageUpdates::class);
+        $this->assertSame([
+            $images[0] + ['state' => 'version', 'currentTag' => '3.5.6', 'candidate' => '3.5.7'],
+            $images[1] + ['state' => 'version', 'currentTag' => 'v2026.50.10', 'candidate' => 'v2026.50.11'],
+            $images[2] + ['state' => 'current', 'currentTag' => 'latest'],
+        ], $updates->check($images, []));
+        $this->assertSame([$images[2] + ['state' => 'digest', 'currentTag' => 'latest']], $updates->check([$images[2]], []));
+    }
 
     public function test_image_updates_use_all_compose_services_and_the_running_image_digest(): void
     {
