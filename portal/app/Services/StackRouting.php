@@ -79,7 +79,7 @@ class StackRouting
     {
         $ports = $app->provider_data['ports'] ?? [];
 
-        return count($ports) === 1 && isset($ports[$app->port]) && $app->port >= 20000 && $app->port <= 40000;
+        return count(array_diff_key($ports, [53 => true])) === 1 && isset($ports[$app->port]) && $app->port >= 20000 && $app->port <= 40000;
     }
 
     public function reserve(Application $app, string $domain, string $exposure = 'internal'): StackRoute

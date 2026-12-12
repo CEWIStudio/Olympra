@@ -7,7 +7,7 @@ use Symfony\Component\Yaml\Yaml;
 
 class DirectStack
 {
-    public function prepare(array $data): array
+    public function prepare(array $data, ?string $serverHost = null): array
     {
         try {
             if ($data['source'] === 'image') {
@@ -89,6 +89,7 @@ class DirectStack
             'cpus' => floor($budget['cpus'] * 100 / $count) / 100,
             'pids' => intdiv($budget['pids'], $count),
         ], $budget);
+        $hasDnsPair = false;
         $ports = [];
         $images = [];
         foreach ($compose['services'] as $name => &$service) {
@@ -119,12 +120,25 @@ class DirectStack
             foreach (['ports', 'volumes'] as $key) {
                 abort_if(isset($service[$key]) && (! is_array($service[$key]) || ! array_is_list($service[$key])), 422, 'Gebruik een lijst voor poorten en volumes.');
             }
+            $dns = [];
             foreach ($service['ports'] ?? [] as $mapping) {
+                if (is_string($mapping) && preg_match('~^([0-9.]+):53:53/(tcp|udp)$~D', $mapping, $binding)) {
+                    abort_unless($data['source'] === 'compose' && $binding[1] === $serverHost
+                        && filter_var($serverHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+                        && ! isset($dns[$binding[2]]) && ! isset($ports[53]), 422, 'Bind DNS alleen aan het IPv4-adres van de deploymenthost.');
+                    $dns[$binding[2]] = true;
+                    continue;
+                }
                 abort_unless(is_string($mapping) && preg_match('/^([1-9][0-9]{0,4}):([1-9][0-9]{0,4})(?:\/tcp)?$/D', $mapping, $match)
                     && (int) $match[1] <= 65535 && (int) $match[2] <= 65535, 422, 'Gebruik voor TCP-poorten de vorm HOSTPOORT:CONTAINERPOORT.');
                 $port = (int) $match[1];
                 abort_if(isset($ports[$port]), 422, 'Een hostpoort komt meer dan één keer voor.');
                 $ports[$port] = (int) $match[2];
+            }
+            if ($dns) {
+                abort_unless(count($dns) === 2 && ! isset($ports[53]), 422, 'Gebruik voor DNS op dezelfde service zowel TCP als UDP op poort 53.');
+                $hasDnsPair = true;
+                $ports[53] = 53;
             }
             foreach ($service['volumes'] ?? [] as $mount) {
                 abort_unless(is_string($mount) && preg_match('~^([A-Za-z0-9_.-]+):(/[A-Za-z0-9_./-]+)(?::ro)?$~D', $mount, $match)
@@ -137,6 +151,10 @@ class DirectStack
             $images[] = ['service' => $name, 'reference' => $image];
         }
         unset($service);
+        if (isset($ports[53]) && count($ports) > 1) {
+            abort_unless($hasDnsPair, 422, 'Combineer poort 53 alleen met een volledige DNS-binding.');
+            $ports = array_diff_key($ports, [53 => true]) + [53 => $ports[53]];
+        }
         abort_if(count($ports) > 8, 422, 'Gebruik maximaal acht hostpoorten.');
 
         if ($discovery) {

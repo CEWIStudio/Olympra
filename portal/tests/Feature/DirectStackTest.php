@@ -27,6 +27,26 @@ class DirectStackTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_dns_requires_both_protocols_on_the_deployment_host_and_keeps_http_primary(): void
+    {
+        $prepare = fn ($ports) => app(DirectStack::class)->prepare(['source' => 'compose',
+            'compose' => json_encode(['services' => ['dns' => ['image' => 'technitium/dns-server:latest', 'ports' => $ports],
+                'admin' => ['image' => 'nginx:alpine', 'ports' => ['25380:5380']]]])], '192.168.40.246');
+        $tcp = '192.168.40.246:53:53/tcp';
+        $udp = '192.168.40.246:53:53/udp';
+        $result = $prepare([$tcp, $udp]);
+        $this->assertSame([25380 => 5380, 53 => 53], $result['ports']);
+        $this->assertSame([$tcp, $udp], json_decode($result['compose'], true)['services']['dns']['ports']);
+        foreach ([[$udp], [$tcp], [$udp, $udp], [$tcp, '192.168.40.53:53:53/udp'], ['53:53/udp'], [$tcp, $udp, '53:42']] as $invalid) {
+            try {
+                $prepare($invalid);
+                $this->fail('Invalid DNS configuration accepted');
+            } catch (HttpException $e) {
+                $this->assertSame(422, $e->getStatusCode());
+            }
+        }
+    }
+
     public function test_compose_builds_are_classified_as_git_managed_without_a_registry_request(): void
     {
         Http::fake();

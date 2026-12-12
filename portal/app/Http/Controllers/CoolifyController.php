@@ -856,12 +856,12 @@ class CoolifyController extends Controller
             $data['automaticPort']['host'] = $reservations->nextPort($server);
         }
         abort_if(empty($data['domain']) && app(StackRouting::class)->internalTest($server), 422, 'Vul de interne HTTPS-naam voor Test in.');
-        $config = app(DirectStack::class)->prepare($data);
+        $config = app(DirectStack::class)->prepare($data, $server->host);
         foreach (array_keys($config['ports']) as $port) {
             $reservations->assertFree($server->id, $port);
         }
         if (! empty($data['domain'])) {
-            abort_unless(count($config['ports']) === 1 && array_key_first($config['ports']) >= 20000
+            abort_unless(count(array_diff_key($config['ports'], [53 => true])) === 1 && array_key_first($config['ports']) >= 20000
                 && array_key_first($config['ports']) <= 40000, 422, 'Kies voor domeinroutering één HTTP-hostpoort tussen 20000 en 40000.');
             abort_if($data['exposure'] === 'external' && empty($data['publish']), 422, 'Bevestig externe publicatie.');
             $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure'], $server->coolify['environment']);
