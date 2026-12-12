@@ -108,29 +108,66 @@ class ComposeImageRelease
         return $this->switchImage($target, $plan, $image['image']);
     }
 
-    private function verifyCompose(Application $app, array $plan): string
+    public function registryTarget(Application $app, User $actor, string $service, string $reference): string
+    {
+        $server = ManagedServer::findOrFail($app->server_id);
+        $environment = $server->coolify['environment'] ?? '';
+        abort_unless(! $server->isHub() && in_array($environment, ['test', 'acceptatie', 'productie'], true), 409);
+        $this->environment($app, $actor, $environment);
+        abort_if(! empty($app->provider_data['migration']) || ! empty($app->provider_data['deleting']), 409, 'De stack is in onderhoud.');
+        $raw = $app->provider_data['compose'] ?? '';
+        $compose = Yaml::parse($raw, Yaml::PARSE_EXCEPTION_ON_ALIAS);
+        abort_unless(($compose['services'][$service]['image'] ?? null) === $reference, 409, 'Het image in Compose is ondertussen gewijzigd.');
+
+        return hash('sha256', $raw);
+    }
+
+    /**
+     * @param  array{service: string, previousReference: string, reference: string, digests: list<string>, tag: string, targetComposeHash: string}  $plan
+     */
+    public function applyRegistry(Application $app, User $actor, array $plan): array
+    {
+        abort_unless($this->registryTarget($app, $actor, $plan['service'], $plan['previousReference']) === $plan['targetComposeHash'],
+            409, 'De Compose-configuratie is ondertussen gewijzigd.');
+
+        return $this->switchImage($app, $plan, $plan['reference'], true);
+    }
+
+    private function verifyCompose(Application $app, array $plan, bool $checkRemote = true): string
     {
         $app->refresh();
         $compose = $app->provider_data['compose'];
         abort_unless(hash_equals($plan['targetComposeHash'], hash('sha256', $compose)), 409, 'De Compose-configuratie is gewijzigd.');
-        abort_unless(trim(app(CoolifyIntegration::class)->remote($app)['docker_compose_raw'] ?? '') === $compose, 409, 'De Compose in Coolify wijkt af.');
+        if ($checkRemote) {
+            abort_unless(trim(app(CoolifyIntegration::class)->remote($app)['docker_compose_raw'] ?? '') === $compose, 409, 'De Compose in Coolify wijkt af.');
+        }
 
         return $compose;
     }
 
-    private function switchImage(Application $target, array $plan, string $image): array
+    private function switchImage(Application $target, array $plan, string $image, bool $registry = false): array
     {
-        $previous = $this->verifyCompose($target, $plan);
+        $previous = $this->verifyCompose($target, $plan, ! $registry);
         $coolify = app(CoolifyClient::class);
         $integration = app(CoolifyIntegration::class);
         $compose = Yaml::parse($previous, Yaml::PARSE_EXCEPTION_ON_ALIAS);
         abort_unless(is_string($compose['services'][$plan['service']]['image'] ?? null), 422, 'De service heeft geen image.');
         $compose['services'][$plan['service']]['image'] = $image;
-        $compose['services'][$plan['service']]['pull_policy'] = 'never';
+        $compose['services'][$plan['service']]['pull_policy'] = $registry ? 'missing' : 'never';
         $raw = trim(Yaml::dump($compose, 15, 2));
         $path = '/services/'.$coolify->id($target->provider_uuid);
-        $coolify->request('PATCH', $path, ['docker_compose_raw' => base64_encode($raw), 'instant_deploy' => false]);
-        abort_unless(trim($integration->remote($target)['docker_compose_raw'] ?? '') === $raw, 502, 'Coolify heeft de nieuwe Productie-Compose niet bevestigd.');
+        $remote = $registry ? trim($integration->remote($target)['docker_compose_raw'] ?? '') : $previous;
+        abort_unless($remote === $previous || $remote === $raw, 409, 'De Compose in Coolify wijkt af.');
+        if ($remote !== $raw) {
+            try {
+                $coolify->request('PATCH', $path, ['docker_compose_raw' => base64_encode($raw), 'instant_deploy' => false]);
+            } catch (\Throwable $error) {
+                if (! $registry || trim($integration->remote($target)['docker_compose_raw'] ?? '') !== $raw) {
+                    throw $error;
+                }
+            }
+            abort_unless(trim($integration->remote($target)['docker_compose_raw'] ?? '') === $raw, 502, 'Coolify heeft de nieuwe Compose niet bevestigd.');
+        }
         $current = $target->fresh()->provider_data;
         abort_unless($current['compose'] === $previous, 409, 'De stack is tijdens de uitrol gewijzigd.');
         $current['compose'] = $raw;
@@ -140,6 +177,9 @@ class ComposeImageRelease
             }
         }
         unset($row);
+        if ($registry) {
+            unset($current['serviceRevisions'][$plan['service']], $current['repositoryRevision']);
+        }
         $target->update(['provider_data' => $current]);
         $integration->action($target, 'restart');
 
@@ -167,6 +207,19 @@ class ComposeImageRelease
             $server = ManagedServer::findOrFail($app->server_id);
             $remote = app(CoolifyIntegration::class)->remote($app);
             abort_unless(str_starts_with($remote['status'] ?? '', 'running') && ! str_contains($remote['status'], 'unhealthy'), 409);
+            if ($job->action === 'registry-image') {
+                $images = app(StackVolumes::class)->observedImages($server, $app->provider_uuid) ?? [];
+                $replicas = array_filter($images, fn (array $image): bool => $image['service'] === $data['service']);
+                abort_if($replicas === [], 409);
+                foreach ($replicas as $replica) {
+                    abort_unless($replica['reference'] === $data['reference'] && array_filter($replica['repoDigests'] ?? [],
+                        fn (string $reference): bool => in_array(explode('@', $reference, 2)[1] ?? '', $data['digests'], true)), 409);
+                }
+                $job->update(['state' => 'succeeded', 'result' => [...$data, 'message' => 'De gekozen registry-digest draait.',
+                    'observedAt' => now()->toIso8601String()]]);
+
+                return true;
+            }
             $result = app(StackVolumes::class)->releaseImage($server, $app->provider_uuid, $data['service'], $data['revision']);
             abort_unless($result['imageId'] === $data['imageId'] && ($result['references'] ?? []) === [$data['reference']], 409);
         } catch (\Throwable) {

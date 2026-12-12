@@ -92,6 +92,10 @@ class WorkspaceOverviewTest extends TestCase
             ->assertDontSee('private-webhook')->assertDontSee('hidden.test');
         $this->getJson('/api/overview/docker-counts')->assertOk()->assertJsonCount(1, 'servers')
             ->assertJsonPath('servers.0.id', $visible->id)->assertJsonPath('counts.containers', 1);
+        $this->getJson('/api/overview?summary=1')->assertOk()
+            ->assertJsonPath('counts.activeJobs', 3)->assertJsonPath('jobs.0.server', 'Visible')
+            ->assertJsonCount(1, 'servers')->assertJsonMissingPath('applications')
+            ->assertJsonMissingPath('servers.0.containerCount')->assertDontSee('hidden.test');
         $this->travel(8)->minutes();
         $this->getJson('/api/overview/docker-counts')->assertOk()->assertJsonPath('servers.0.containerCount', null)
             ->assertJsonPath('counts.containerSourcesUnavailable', 1);

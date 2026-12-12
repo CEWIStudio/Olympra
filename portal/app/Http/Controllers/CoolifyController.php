@@ -35,6 +35,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\Yaml\Yaml;
 
 class CoolifyController extends Controller
 {
@@ -500,14 +501,61 @@ class CoolifyController extends Controller
         $app = $this->stack($request, $id, true);
         $server = ManagedServer::findOrFail($app->server_id);
         abort_if($server->isHub(), 404);
-        $declared = $app->isDirectStack()
-            ? ($app->provider_data['images'] ?? [])
-            : ($this->latestRelease($app)?->result['declaredImages'] ?? []);
+        $release = $app->isDirectStack() ? null : $this->latestRelease($app);
+        $declared = $app->isDirectStack() ? ($app->provider_data['images'] ?? []) : ($release?->result['declaredImages'] ?? []);
+        if ($release?->sha && ($app->provider_data['buildPack'] ?? '') === 'dockercompose'
+            && collect($declared)->contains(fn (array $image): bool => is_string($image['reference'] ?? null) && ! array_key_exists('built', $image))) {
+            try {
+                $built = Cache::remember('stack-built-services:'.$release->id, now()->addHour(), function () use ($app, $release): array {
+                    $path = ltrim($app->provider_data['path'], '/');
+                    $compose = Yaml::parse(GitLab::forApplication($app)->file($app->project, $path, $release->sha));
+
+                    return array_keys(array_filter($compose['services'] ?? [], fn ($service): bool => isset($service['build'])));
+                });
+                foreach ($declared as &$image) {
+                    $image['built'] ??= in_array($image['service'], $built, true);
+                }
+                unset($image);
+            } catch (\Exception) {
+                // Older deployments can still be checked using their recorded image references.
+            }
+        }
         $images = array_values(array_filter($declared, fn (array $image): bool => is_string($image['reference'] ?? null)
             && is_string($image['service'] ?? null)));
         $running = $app->provider_uuid && $images ? ($volumes->observedImages($server, $app->provider_uuid) ?? []) : [];
 
         return response()->json(['images' => $updates->check($images, $running)]);
+    }
+
+    public function deployImageUpdate(Request $request, string $id, StackImageUpdates $updates, ComposeImageRelease $releases, StackVolumes $volumes): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor->isSuperUser(), 403);
+        $input = $request->validate([
+            'service' => ['required', 'regex:/^[a-zA-Z0-9_-]{1,63}$/D'],
+            'reference' => 'required|string|max:255',
+            'candidate' => ['required', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/D'],
+            'confirm' => 'required|accepted',
+        ]);
+        $app = $this->stack($request, $id, true);
+        $composeHash = $releases->registryTarget($app, $actor, $input['service'], $input['reference']);
+        $running = $volumes->observedImages(ManagedServer::findOrFail($app->server_id), $app->provider_uuid) ?? [];
+        $candidate = $updates->prepareUpdate($input['reference'], $input['candidate'], $input['service'], $running);
+        $job = Cache::lock('stack-reservation', 10)->block(2, function () use ($app, $actor, $input, $composeHash, $candidate, $releases): Deployment {
+            abort_unless($composeHash === $releases->registryTarget($app->fresh(), $actor, $input['service'], $input['reference']),
+                409, 'De Compose-configuratie is ondertussen gewijzigd.');
+            abort_if(Deployment::where('application_id', $app->id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(),
+                409, 'Wacht tot de lopende stacktaak klaar is.');
+
+            return Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $actor->id,
+                'action' => 'registry-image', 'state' => 'queued',
+                'result' => [...$candidate, 'service' => $input['service'], 'previousReference' => $input['reference'],
+                    'tag' => $input['candidate'], 'targetComposeHash' => $composeHash]]);
+        });
+        RunDeployment::dispatch($job->id);
+        AuditEvent::record($actor->subject, 'stack.image.registry.queued', $job->id);
+
+        return response()->json(['id' => $job->id, 'state' => 'queued'], 202);
     }
 
     public function updateCandidate(Request $request, string $id): JsonResponse

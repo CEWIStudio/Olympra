@@ -224,7 +224,7 @@ function listFilter(parent,title,rows,matches,draw) {
   const refresh=()=>{const query=search.value.trim().toLocaleLowerCase('nl-NL');const filtered=current.filter(row=>!query||matches(row).toLocaleLowerCase('nl-NL').includes(query));count.textContent=filtered.length+' van '+current.length+' resultaten';content.replaceChildren(draw(filtered));};
   search.addEventListener('input',refresh);refresh();return {update:rows=>{current=rows;refresh();}};
 }
-function taskLabel(action){return ({deploy:'Deployment',inventory:'Inventarisatie','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten','ansible:prepare':'Initialiseren','ansible:access':'SSH en sudo','ansible:software':'Softwareprofiel','ansible:update':'VM-updates'})[action]||action;}
+function taskLabel(action){return ({deploy:'Deployment','registry-image':'Docker-image bijwerken',inventory:'Inventarisatie','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten','ansible:prepare':'Initialiseren','ansible:access':'SSH en sudo','ansible:software':'Softwareprofiel','ansible:update':'VM-updates'})[action]||action;}
 function refreshWhileVisible(anchor,callback,delay=15000){
   async function refresh(){if(!anchor.isConnected)return;try{if(!document.hidden)await callback();}catch(error){if(anchor.isConnected&&error.name!=='AbortError')anchor.dataset.refreshError='true';}finally{if(anchor.isConnected)setTimeout(refresh,delay);}}
   setTimeout(refresh,delay);
@@ -234,57 +234,105 @@ function shortcut(title, text, symbol, page) {
 }
 async function dashboard() {
   clear('Overzicht', '', 'dashboard');
-  const data = await api('/overview');
-  const release = [data.version && 'Portal '+data.version, data.build && 'Build '+data.build].filter(Boolean).join(' · ');
-  const footer = document.querySelector('#hub-footer-version');
-  footer.textContent = release;
-  const metrics = node('div', undefined, 'workspace-metrics dashboard-summary-metrics');
-  for (const [page, label, value, symbol] of [
-    ['servers', 'Mijn servers', data.counts.servers ?? data.servers.length, 'server'],
-    ['stacks', 'Mijn stacks', data.counts.stacks ?? data.applications.filter(app=>app.engine==='coolify').length, 'layers'],
-    ['active-tasks', 'Actieve taken', data.counts.activeJobs, 'activity'],
-    ['status', 'Status en meetgeschiedenis', null, 'activity'],
-  ]) {
-    const card = routeLink(page, '', 'stat-card');
-    card.dataset.metric=page; card.append(icon(symbol), append(node('span'), value === null ? null : node('strong', value, 'stat-value'), node('span', label)));
-    metrics.append(card);
+  window.scrollTo(0,0);
+  const title = root.querySelector('.page-heading h1');
+  const status = node('span','Status ophalen…','home-hero-status');
+  const hero = append(node('section',undefined,'hero home-hero'),append(node('div',undefined,'hero-copy'),status,title,
+    append(node('div',undefined,'form-actions'),routeLink('stacks','Stacks openen','button primary'),
+      me.actor.role === 'admin' ? routeLink('provision','Nieuwe VM','button') : routeLink('servers','Servers openen','button'))));
+  root.replaceChildren(hero);
+  const metrics = node('div',undefined,'home-metrics');
+  const values = new Map();
+  for (const [page,label,symbol] of [['servers','Servers','server'],['stacks','Stacks','layers'],['active-tasks','Actieve taken','activity'],['status','Monitors online','shield']]) {
+    const value = node('strong','—','stat-value');
+    values.set(page,value);
+    metrics.append(append(routeLink(page,'','stat-card'),icon(symbol),node('span',label,'stat-label'),value));
   }
   root.append(metrics);
-  const monitoring = panel('Beschikbaarheid');
-  monitoring.classList.add('monitoring-panel', 'workspace-monitoring');
-  const recent = panel('Mijn servers');
-  recent.replaceChildren(append(node('div', undefined, 'section-heading'),
-    node('h2', 'Mijn servers'), routeLink('servers', 'Alle servers', 'text-link')));
-  for (const server of data.servers.slice(0, 4)) {
-    const link = routeLink('server/'+encodeURIComponent(server.id), '', 'server-row dashboard-server-link');
-    link.append(append(node('span', undefined, 'server-symbol'), icon('server')),
-      append(node('span', undefined, 'server-info'), node('strong', server.name), node('small', server.host)));
-    recent.append(link);
-  }
-  if (!data.servers.length) recent.append(node('p', 'Er zijn nog geen servers aan je account gekoppeld.', 'muted'));
 
-  const tasks = panel('Recente taken');
-  tasks.replaceChildren(append(node('div', undefined, 'section-heading'),
-    node('h2', 'Recente taken'), routeLink('deployments', 'Alle taken', 'text-link')));
-  const taskBody=node('div');tasks.append(taskBody);
-  const updateTasks = current => { const recentJobs = [...current.jobs, ...(current.managementRuns || [])].sort((a, b) => b.created.localeCompare(a.created));
-  taskBody.replaceChildren(recentJobs.length ? table(['Server', 'Actie', 'Status'], recentJobs.slice(0, 4).map(job => [
-    current.servers.find(server => server.id === job.serverId)?.name || 'Server',
-    taskLabel(job.action),
-    statusTag(job.state),
-  ])) : node('p', 'Nog geen taken.', 'muted')); }; updateTasks(data);
-  const lastUpdated=node('small','Automatisch bijgewerkt','muted');tasks.append(lastUpdated);
-  refreshWhileVisible(tasks,async()=>{const latest=await api('/overview');if(!tasks.isConnected)return;updateTasks(latest);const value=metrics.querySelector('[data-metric=active-tasks] .stat-value');if(value)value.textContent=latest.counts.activeJobs;const stacks=metrics.querySelector('[data-metric=stacks] .stat-value');if(stacks)stacks.textContent=latest.counts.stacks ?? latest.applications.filter(app=>app.engine==='coolify').length;lastUpdated.textContent='Bijgewerkt '+new Date().toLocaleTimeString('nl-NL');delete tasks.dataset.refreshError;},30000);
-
-  const dashboardGrid = append(node('div', undefined, 'workspace-home'), recent, monitoring, tasks);
-  root.append(dashboardGrid);
-  loadKumaDashboard(monitoring);
-  if (me.actor.role === 'admin') {
-    const cluster = panel('Proxmox');
-    cluster.classList.add('workspace-cluster');
-    dashboardGrid.append(cluster);
-    loadProxmoxInventory(cluster, true);
+  function overviewPanel(title, route, label) {
+    const body = node('div',undefined,'home-list');
+    const section = append(panel(title),body);
+    const heading = section.querySelector('h2');
+    section.prepend(append(node('div',undefined,'section-heading'),heading,routeLink(route,label,'text-link')));
+    body.append(node('p','Ophalen…','muted'));
+    return {section,body};
   }
+  const health = overviewPanel('Beschikbaarheid','status','Status openen');
+  const servers = overviewPanel('Servers','servers','Alle servers');
+  const tasks = overviewPanel('Recente taken','deployments','Alle taken');
+  const infra = append(node('div',undefined,'home-infra'),health.section,servers.section);
+  root.append(append(node('div',undefined,'home-dashboard-layout'),infra,tasks.section));
+
+  const taskBody = tasks.body;
+  let monitoringHeadline = 'Status ophalen…';
+  let failedJobs = 0;
+  let monitoringTone = 'pending';
+  function drawHeadline() {
+    status.dataset.tone = failedJobs ? 'attention' : monitoringTone;
+    status.textContent = [monitoringHeadline, failedJobs ? failedJobs+' '+(failedJobs===1?'recente taak mislukt':'recente taken mislukt') : ''].filter(Boolean).join(' · ');
+  }
+  async function loadOverview() {
+    const data = await api('/overview?summary=1');
+    if (!hero.isConnected) return;
+    document.querySelector('#hub-footer-version').textContent = [data.version && 'Portal '+data.version,data.build && 'Build '+data.build].filter(Boolean).join(' · ');
+    for (const [key,value] of [['servers',data.counts.servers],['stacks',data.counts.stacks],['active-tasks',data.counts.activeJobs]]) {
+      values.get(key).textContent = value ?? '—';
+    }
+    const names = new Map(data.servers.map(server => [server.id,server.name]));
+    const jobs = [...data.jobs,...(data.managementRuns || [])].sort((a,b) => b.created.localeCompare(a.created)).slice(0,5);
+    failedJobs = jobs.filter(job => ['failed','interrupted','unconfirmed'].includes(job.state) && Date.now()-Date.parse(job.created)<86400000).length;
+    drawHeadline();
+    const priority = job => ['failed','interrupted','unconfirmed'].includes(job.state) && Date.now()-Date.parse(job.created)<86400000 ? 0 : 1;
+    jobs.sort((a,b) => priority(a)-priority(b));
+    taskBody.replaceChildren(...(jobs.length ? jobs.map(job => append(node('div',undefined,'home-list-row'),
+      append(node('span',undefined,'home-row-icon'),icon('activity')),
+      append(node('div'), node('strong',taskLabel(job.action)),node('small',[job.server || names.get(job.serverId),new Date(job.created).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'})].filter(Boolean).join(' · '),'muted')),
+      statusTag(job.state))) : [node('p','Nog geen taken.','muted')]));
+    servers.body.replaceChildren(...(data.servers.length ? data.servers.slice(0,4).map(server => {
+      const row = routeLink('server/'+encodeURIComponent(server.id),'','home-list-row');
+      return append(row,append(node('span',undefined,'home-row-icon'),icon('server')),
+        append(node('div'),node('strong',server.name),node('small',server.host,'muted')),icon('arrow'));
+    }) : [node('p','Er zijn nog geen servers aan je account gekoppeld.','muted')]));
+  }
+  async function loadHealth() {
+    const data = await api('/monitoring?summary=1');
+    if (!hero.isConnected) return;
+    const total = Object.values(data.counts).reduce((sum,value) => sum+value,0);
+    const offline = data.counts.down || 0;
+    const up = data.counts.up || 0;
+    values.get('status').textContent = data.configured && data.healthy && total ? up+'/'+total : '—';
+    monitoringTone = offline || (data.configured && !data.healthy) ? 'attention' : (data.healthy && total && up === total ? 'healthy' : 'pending');
+    monitoringHeadline = !data.configured ? 'Monitoring niet gekoppeld' : !data.healthy ? 'Monitoring niet actueel'
+      : offline ? offline+' '+(offline===1?'monitor offline':'monitors offline') : total ? up+' van '+total+' monitors online' : 'Geen monitors gekoppeld';
+    drawHeadline();
+    const rows = data.healthy ? data.monitors.filter(row => row.state === 'down' || !row.state).slice(0,4) : [];
+    health.body.replaceChildren(...(rows.length ? rows.map(monitor => {
+      const href = monitor.applicationId ? 'stack/'+encodeURIComponent(monitor.applicationId)
+        : monitor.serverId ? 'server/'+encodeURIComponent(monitor.serverId) : 'status';
+      return append(routeLink(href,'','home-list-row'),append(node('span',undefined,'home-row-icon'),icon('activity')),
+        node('strong',monitor.name),node('span','Offline','monitor-state down'));
+    }) : [node('p',monitoringHeadline,'muted')]));
+  }
+  const refreshOverview = async () => {
+    try { await loadOverview(); }
+    catch (error) {
+      if (hero.isConnected && error.name !== 'AbortError') taskBody.replaceChildren(node('p','Overzicht kon niet worden opgehaald.','monitoring-warning'),button('Opnieuw proberen',refreshOverview));
+    }
+  };
+  const refreshHealth = async () => {
+    try { await loadHealth(); }
+    catch (error) {
+      if (!hero.isConnected || error.name === 'AbortError') return;
+      monitoringHeadline = 'Monitoring niet bereikbaar';
+      monitoringTone = 'attention';
+      drawHeadline();
+      health.body.replaceChildren(node('p',monitoringHeadline,'monitoring-warning'),button('Opnieuw proberen',refreshHealth));
+    }
+  };
+  void refreshOverview();
+  void refreshHealth();
+  refreshWhileVisible(hero, () => Promise.all([refreshOverview(),refreshHealth()]), 30000);
 }
 
 async function statusPage() {
@@ -2885,15 +2933,32 @@ function addStackImageUpdates(target, stack) {
   result.setAttribute('aria-live', 'polite');
   const labels = {current:'Actueel', digest:'Tag verwijst naar een andere digest', version:'Nieuwere versie beschikbaar',
     'no-newer':'Geen nieuwere tag gevonden in de gecontroleerde resultaten',
-    unsupported:'Registry wordt niet ondersteund', unknown:'Controle niet bevestigd'};
+    built:'Bijwerken via Git', unsupported:'Registry wordt niet ondersteund', unknown:'Controle niet bevestigd'};
+  const canDeploy = ['image','compose'].includes(stack.source) && stack.stage === 'ready' && me.actor.role === 'admin';
+  const busy = stack.jobs?.some(job => ['queued','running','submitted'].includes(job.state));
   async function check(force = false) {
     result.replaceChildren(node('p','Images controleren…','muted'));
     try {
       const {images} = await getStackUpdate(stack.id, {images: stackImages(stack), force});
       if (!section.isConnected) return;
-      result.replaceChildren(table(['Service','Compose-image','Herkende tag','Update'], images.map(image => [
-        image.service, image.reference, image.currentTag || '—', [labels[image.state], image.candidate].filter(Boolean).join(' · '),
-      ])));
+      result.replaceChildren(append(node('div',undefined,'stack-dashboard-updates'), ...images.map(image => {
+        const tag = image.candidate || (image.state === 'digest' ? image.currentTag : null);
+        const deploy = tag && !busy ? button('Update naar '+tag, async () => {
+          if (!confirm('Service '+image.service+' bijwerken naar '+tag+' op '+(vmEnvironmentLabels[stack.environment] || stack.environment)+'? De stack wordt herstart.')) return;
+          await api('/stacks/'+stack.id+'/image-updates', 'POST',
+            {service:image.service, reference:image.reference, candidate:tag, confirm:true});
+          stackUpdateChecks.delete(stack.id+'/images/'+JSON.stringify(stackImages(stack)));
+          await stackPage(stack.id);
+          notice('Image-update ingepland.');
+        },'primary') : null;
+        const detail = append(node('details',undefined,'stack-image-digest'), node('summary','Compose-image'), node('code',image.reference));
+        return append(node('article',undefined,'stack-dashboard-update'),
+          append(node('div',undefined,'stack-dashboard-update-title'),node('strong',image.service),
+            image.currentTag ? node('span',image.currentTag,'tag neutral') : null, detail),
+          node('span',[labels[image.state], image.candidate].filter(Boolean).join(' · '),
+            ['version','digest'].includes(image.state) ? 'tag' : 'muted'),
+          deploy || (tag && busy ? node('span','Stacktaak loopt','muted') : null));
+      })));
     } catch (error) {
       if (section.isConnected && error.name !== 'AbortError') result.replaceChildren(node('p',error.message,'monitoring-warning'));
     }
@@ -2940,32 +3005,36 @@ async function stacksPage(page = 'stacks') {
       refresh.setAttribute('aria-busy', 'true');
       try {
         for (const stack of candidates) setUpdate(stack.id, 'In wachtrij', 'unknown');
-        for (const stack of candidates) {
-          if (!list.isConnected) break;
-          setUpdate(stack.id, 'Controleren…', 'pending');
-          try {
-            const [git, registry] = await Promise.allSettled([
-              canCheckStackUpdate(stack) ? getStackUpdate(stack.id, {force}) : null,
-              canCheckStackImages(stack) ? getStackUpdate(stack.id, {images: stackImages(stack), force}) : null,
-            ]);
-            if (!list.isConnected) break;
-            const imageStates = registry.value?.images.map(image => image.state) ?? [];
-            const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
-            const gitUpdate = git.value?.available && !git.value.validationError;
-            if (gitUpdate && imageUpdate) setUpdate(stack.id, 'Git- en image-update', 'up');
-            else if (gitUpdate) setUpdate(stack.id, 'Git-update beschikbaar', 'up');
-            else if (imageUpdate) setUpdate(stack.id, 'Image-update beschikbaar', 'up');
-            else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
-            else if (git.status === 'rejected' || registry.status === 'rejected' || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
-              setUpdate(stack.id, 'Controle onvolledig', 'unknown');
-            } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
-            else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
-            else setUpdate(stack.id, 'Controle onvolledig', 'unknown');
-          } catch (error) {
-            if (error.name === 'AbortError') break;
-            setUpdate(stack.id, 'Controle mislukt', 'unknown');
+        const queue = candidates.values();
+        async function checkNext() {
+          for (const stack of queue) {
+            if (!list.isConnected) return;
+            setUpdate(stack.id, 'Controleren…', 'pending');
+            try {
+              const [git, registry] = await Promise.allSettled([
+                canCheckStackUpdate(stack) ? getStackUpdate(stack.id, {force}) : null,
+                canCheckStackImages(stack) ? getStackUpdate(stack.id, {images: stackImages(stack), force}) : null,
+              ]);
+              if (!list.isConnected) return;
+              const imageStates = registry.value?.images.map(image => image.state) ?? [];
+              const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
+              const gitUpdate = git.value?.available && !git.value.validationError;
+              if (gitUpdate && imageUpdate) setUpdate(stack.id, 'Git- en image-update', 'up');
+              else if (gitUpdate) setUpdate(stack.id, 'Git-update beschikbaar', 'up');
+              else if (imageUpdate) setUpdate(stack.id, 'Image-update beschikbaar', 'up');
+              else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
+              else if (git.status === 'rejected' || registry.status === 'rejected' || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
+                setUpdate(stack.id, 'Controle onvolledig', 'unknown');
+              } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
+              else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
+              else setUpdate(stack.id, 'Controle onvolledig', 'unknown');
+            } catch (error) {
+              if (error.name === 'AbortError') return;
+              setUpdate(stack.id, 'Controle mislukt', 'unknown');
+            }
           }
         }
+        await Promise.all(Array.from({length:Math.min(3,candidates.length)},checkNext));
       } finally {
         checking = false;
         refresh.disabled = false;
@@ -3034,7 +3103,9 @@ async function stacksPage(page = 'stacks') {
     };
     search.addEventListener('input', draw);
     draw();
-    if (candidates.length) void checkUpdates();
+    if (candidates.length) requestAnimationFrame(() => setTimeout(() => {
+      if (list.isConnected) void checkUpdates();
+    },0));
     return;
   }
   const options = await api('/stack-options');
@@ -3463,47 +3534,103 @@ function appendStackUpdatePanel(list, environment, stacks) {
   list.append(updates);
 }
 
+function stackDashboardHeader(stack, actions) {
+  const status = node('span',undefined,'stack-dashboard-status');
+  function showStatus(value) {
+    const label = stackStatusLabel(value);
+    status.textContent = label;
+    status.dataset.online = String(label === 'Online');
+  }
+  showStatus(stack.status);
+  const metrics = node('dl',undefined,'stack-dashboard-metrics');
+  const environment = vmEnvironmentLabels[stack.environment] || stack.environment;
+  for (const [label, value] of [['Omgeving',environment],['Deploymenthost',stack.serverName],['Eigenaar',stack.owner],
+    [stack.branch && !['image','compose'].includes(stack.source) ? 'Git-branch' : 'Services',
+      stack.branch && !['image','compose'].includes(stack.source) ? stack.branch : String(stack.images?.length ?? 0)]]) {
+    metrics.append(append(node('div'), node('dt',label), node('dd',value || '—')));
+  }
+  let link;
+  if (typeof stack.url === 'string' && /^https?:\/\//i.test(stack.url)) {
+    link = node('a','App openen','button');
+    link.href = stack.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.append(icon('external'));
+    actions.prepend(link);
+  }
+  const header = append(node('section',undefined,'panel stack-dashboard-header'),
+    append(node('div',undefined,'stack-detail-bar'), status, actions), metrics);
+  header.dataset.stackId = stack.id;
+  if (stack.error) header.append(node('p',stack.error,'monitoring-warning'));
+  root.append(header);
+  return showStatus;
+}
+
+function stackTaskList(jobs) {
+  if (!jobs.length) return node('p', 'Er zijn nog geen taken.', 'muted');
+  return append(node('div', undefined, 'stack-task-list stack-dashboard-tasks'), ...jobs.map(job => {
+    const label = ({deploy:'Uitrollen','coolify:stop':'Stoppen','coolify:restart':'Herstarten','promote-image':'Test-image naar Productie','git-test-image':'Git-update op Test','registry-image':'Docker-image bijwerken'})[job.action] || job.action;
+    return append(node('div', undefined, 'stack-task'),
+      append(node('div', undefined, 'stack-task-heading'), node('strong', label), statusTag(job.state)),
+      job.created ? node('small', new Date(job.created).toLocaleString('nl-NL'), 'muted') : null,
+      job.error || job.message ? node('small', job.error || job.message, 'muted') : null);
+  }));
+}
+
 async function stackPage(id, selectedView = 0) {
-  const data=await api('/stacks/'+id);clear(data.name,data.environment+' · '+data.serverName+' · '+data.owner,'stacks');
+  const previous = root.querySelector('.stack-dashboard-header')?.dataset.stackId;
+  const data=await api('/stacks/'+id);clear(data.name,'','stacks');
+  if (previous !== String(id)) window.scrollTo(0,0);
   const back=data.canOpenServer?button('Stacks op '+data.serverName,()=>serverPage(data.serverId,'coolify'),'stack-back-link'):routeLink('stacks','Alle stacks','stack-back-link');
   back.prepend(icon('back'));root.append(append(node('div',undefined,'stack-page-back'),back));
   if (data.source === 'image' || data.source === 'compose') {
     const isRunning = (data.status || '').startsWith('running') && !data.status.includes('unhealthy');
-    const status = node('span', stackStatusLabel(data.status), isRunning ? 'tag' : 'tag neutral');
     const actions = node('div', undefined, 'form-actions');
-    const overview = append(node('section', undefined, 'panel'),
-      append(node('div', undefined, 'stack-detail-bar'),
-        append(node('div', undefined, 'stack-detail-status'),
-          node('h2', data.source === 'image' ? 'Docker-image' : 'Docker Compose'), status), actions));
+    const showStatus = stackDashboardHeader(data, actions);
     if (data.canManage && me.actor.role === 'admin') {
       for (const [action, label] of [['deploy','Uitrollen'], ['stop','Stoppen'], ['restart','Herstarten']]) {
         if (action !== 'deploy' && data.stage !== 'ready') continue;
         actions.append(button(label, async () => {
           if (action === 'stop' && !confirm('Deze stack stoppen?')) return;
           await api('/stacks/'+id+'/actions', 'POST', {action});
-          await stackPage(id);
-        }, action === 'deploy' ? 'primary' : ''));
+          await stackPage(id, selectedView);
+        }, action === 'deploy' && data.stage !== 'ready' ? 'primary' : ''));
       }
     }
-    actions.append(button('Status vernieuwen', () => stackPage(id)));
-    if (data.error) overview.append(node('p', data.error, 'monitoring-warning'));
-    const services = panel('Services');
-    services.append(table(['Service', 'Image'], data.images.map(({service, reference}) => {
-      const digest = reference.match(/^(.+@sha256:)([a-f0-9]{64})$/i);
-      return [service, digest
+    actions.append(button('Status vernieuwen', () => stackPage(id, selectedView)));
+    const services = panel(data.source === 'image' ? 'Docker-image' : 'Compose-services');
+    function showServices(stack) {
+      const body = node('div',undefined,'stack-dashboard-services');
+      for (const {service, reference} of stack.images) {
+        const digest = reference.match(/^(.+@sha256:)([a-f0-9]{64})$/i);
+        body.append(append(node('div'), node('strong',service), digest
         ? append(node('details', undefined, 'stack-image-digest'), node('summary', digest[1]+digest[2].slice(0, 12)+'…'), node('code', reference))
-        : node('code', reference)];
-    })), node('p', Object.entries(data.ports).map(([host, guest]) => host+' → '+guest).join(' · ') || 'Geen hostpoorten', 'muted'));
-    const jobs = append(panel('Recente taken'), data.jobs.length
-      ? append(node('div', undefined, 'stack-task-list'), ...data.jobs.map(job => {
-        const label = ({deploy:'Uitrollen','coolify:stop':'Stoppen','coolify:restart':'Herstarten','promote-image':'Test-image naar Productie','git-test-image':'Git-update op Test'})[job.action] || job.action;
-        return append(node('div', undefined, 'stack-task'),
-          append(node('div', undefined, 'stack-task-heading'), node('strong', label), statusTag(job.state)),
-          job.created ? node('small', new Date(job.created).toLocaleString('nl-NL'), 'muted') : null,
-          job.error || job.message ? node('small', job.error || job.message, 'muted') : null);
-      })) : node('p', 'Er zijn nog geen taken.', 'muted'));
-    root.append(overview, append(node('div', undefined, 'stack-detail-columns'), services, jobs));
-    addStackImageUpdates(root, data);
+        : node('code', reference)));
+      }
+      const ports = Object.entries(stack.ports).map(([host,guest]) => host+' → '+guest);
+      services.replaceChildren(services.querySelector('h2'), body, node('p',ports.join(' · ') || 'Geen hostpoorten','muted'));
+    }
+    showServices(data);
+    const jobs = panel('Recente taken');
+    const imageUpdates = node('div',undefined,'stack-view');
+    const settings = node('div',undefined,'stack-view');
+    let visibleJobs = data.jobs;
+    let allJobs = false;
+    const jobToggle = button('Alle taken tonen', () => {
+      allJobs = !allJobs;
+      showJobs();
+    });
+    const taskBody = node('div');
+    function showJobs() {
+      taskBody.replaceChildren(stackTaskList(allJobs ? visibleJobs : visibleJobs.slice(0,5)));
+      jobToggle.textContent = allJobs ? 'Alleen recente taken tonen' : 'Alle taken tonen';
+      jobToggle.setAttribute('aria-expanded',String(allJobs));
+      jobToggle.hidden = visibleJobs.length <= 5;
+    }
+    jobs.append(taskBody,jobToggle);
+    showJobs();
+    root.append(imageUpdates, append(node('div', undefined, 'stack-detail-columns stack-dashboard-grid'), services, jobs), settings);
+    addStackImageUpdates(imageUpdates, data);
     if (data.canBuildImage && data.images.length && !data.maintenance) {
       const build = panel('Bijwerken vanuit Git');
       const inputs = node('div', undefined, 'grid');
@@ -3544,7 +3671,7 @@ async function stackPage(id, selectedView = 0) {
             await stackPage(id);
           }, 'primary'));
       }), review);
-      root.append(build);
+      settings.append(build);
     }
     if (data.canPromoteImage && isRunning && !data.maintenance) {
       const release = panel('Getest image naar Productie');
@@ -3570,13 +3697,39 @@ async function stackPage(id, selectedView = 0) {
           await navigate('stack/'+result.id);
         }, 'primary'));
       }), preview);
-      root.append(release);
+      settings.append(release);
     }
     if (data.canRouteDirect) {
-      await stackRoutingPanel({...data, canManage:data.canManage && data.canAssign}, true);
+      await stackRoutingPanel({...data, canManage:data.canManage && data.canAssign}, true, settings);
     }
+    let last = data;
+    const poll = async () => {
+      if (!jobs.isConnected) return;
+      try {
+        const latest = await api('/stacks/'+id);
+        if (!jobs.isConnected) return;
+        showStatus(latest.status);
+        if (JSON.stringify(latest.jobs) !== JSON.stringify(last.jobs)) {
+          visibleJobs = latest.jobs;
+          showJobs();
+        }
+        if (JSON.stringify(latest.images) !== JSON.stringify(last.images)) showServices(latest);
+        const busy = stack => stack.jobs.some(job => ['queued','running','submitted'].includes(job.state));
+        if (busy(latest) !== busy(last) || JSON.stringify(latest.images) !== JSON.stringify(last.images)) {
+          stackUpdateChecks.delete(id+'/images/'+JSON.stringify(stackImages(latest)));
+          imageUpdates.replaceChildren();
+          addStackImageUpdates(imageUpdates, latest);
+        }
+        last = latest;
+      } catch (error) {
+        if (error.name !== 'AbortError') showStatus('unknown');
+      }
+      if (jobs.isConnected) refreshTimer = setTimeout(poll,10000);
+    };
+    refreshTimer = setTimeout(poll,10000);
     return;
   }
+  const dashboardStatus = stackDashboardHeader(data,append(node('div',undefined,'form-actions'),button('Status vernieuwen',()=>stackPage(id,selectedView))));
   const views = ['Overzicht', 'Deployments', 'Instellingen', 'Beheer'].map(label => ({
     label, content: node('section', undefined, 'stack-view'),
   }));
@@ -3645,7 +3798,20 @@ async function stackPage(id, selectedView = 0) {
   }
   showRelease(data.release);
   if(data.url){const link=node('a','Applicatie openen','button primary stack-action-main');link.append(icon('external'));link.href=data.url;link.target='_blank';link.rel='noopener noreferrer';overview.append(link);}
-  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');summary.append(jobs); const progress = node('p', '', 'monitoring-warning'); jobs.append(progress); const jobList=node('div');jobs.append(jobList);let stackBusy = false; const showJobs=rows=>{ stackBusy = rows.some(job=>['queued','running','submitted'].includes(job.state)); progress.hidden = !stackBusy; progress.textContent = stackBusy ? 'Deployment wordt verwerkt. De status wordt automatisch vernieuwd.' : ''; jobList.replaceChildren(rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const load=()=>api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,await load(),load);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted'));};showJobs(data.jobs);
+  const jobs=panel('Recente deployments');jobs.classList.add('stack-jobs');summary.append(jobs); const progress = node('p', '', 'monitoring-warning'); jobs.append(progress); const jobList=node('div');jobs.append(jobList,button('Alle deployments',()=>showView(1)));let stackBusy = false;
+  const deploymentHistory=panel('Deploymenthistorie');deployments.prepend(deploymentHistory);
+  const deploymentRows=node('div');deploymentHistory.append(deploymentRows);
+  function jobTable(rows) {
+    return rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const load=()=>api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,await load(),load);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted');
+  }
+  const showJobs=rows=>{
+    stackBusy = rows.some(job=>['queued','running','submitted'].includes(job.state));
+    progress.hidden = !stackBusy;
+    progress.textContent = stackBusy ? 'Deployment wordt verwerkt. De status wordt automatisch vernieuwd.' : '';
+    jobList.replaceChildren(jobTable(rows.slice(0,5)));
+    deploymentRows.replaceChildren(jobTable(rows));
+  };
+  showJobs(data.jobs);
   if(data.maintenance)side.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
   if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');management.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
@@ -3761,7 +3927,7 @@ async function stackPage(id, selectedView = 0) {
     if (!content.childElementCount) viewButtons[index].hidden = true;
   });
   showView(viewButtons[selectedView]&&!viewButtons[selectedView].hidden?selectedView:0);
-  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
+  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);dashboardStatus(latest.status);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')dashboardStatus('unknown');}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name, initial, load = null) {
   const structured = typeof initial === 'object' && initial !== null;

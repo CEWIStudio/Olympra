@@ -89,7 +89,7 @@ def validate(document, host_port, policy=None):
         for key, value in totals.items():
             require(value <= policy['budget'][key] + 0.000001, 'De som van containergrenzen overschrijdt het stackbudget.')
     return {'ok': True, 'services': len(services), 'volumes': list(volumes), 'dockerfiles': sorted(dockerfiles),
-            'images': [{'service': name, 'reference': service.get('image')} for name, service in services.items()]}
+            'images': [{'service': name, 'reference': service.get('image'), 'built': 'build' in service} for name, service in services.items()]}
 
 
 try:

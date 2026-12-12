@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Models\VmProvision;
 use App\Services\AutomaticSshAccess;
 use App\Services\Branding;
+use App\Services\ExistingProxmoxVm;
 use App\Services\GitLab;
 use App\Services\InventoryCollection;
 use App\Services\Proxmox;
@@ -26,6 +27,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 class PortalController extends Controller
 {
@@ -99,6 +101,26 @@ class PortalController extends Controller
         $activeDeployments = (clone $jobs)->whereIn('state', ['queued', 'running', 'submitted']);
         $activeManagement = (clone $managementRuns)->whereIn('state', ['queued', 'running']);
         $activeProvisions = $user->role === 'admin' ? VmProvision::whereIn('state', ['queued', 'running']) : null;
+        if ($request->boolean('summary') && ! $activeOnly) {
+            $recentDeployments = (clone $jobs)->latest()->limit(5)->get(['server_id', 'action', 'state', 'created_at']);
+            $recentManagement = (clone $managementRuns)->latest()->limit(5)->get(['server_id', 'action', 'state', 'created_at']);
+            $recent = $recentDeployments->toBase()->concat($recentManagement->map(fn (ManagementRun $run) => [
+                'server_id' => $run->server_id, 'action' => 'ansible:'.$run->action, 'state' => $run->state, 'created_at' => $run->created_at,
+            ]))->sortByDesc('created_at')->take(5)->values();
+            $names = $servers->keyBy('id');
+            $build = base_path('BUILD_ID');
+
+            return response()->json([
+                'version' => Str::after(config('olympra.portal_image', ''), 'olympra-portal:') ?: null,
+                'build' => is_file($build) ? trim(file_get_contents($build)) : null,
+                'counts' => ['servers' => $servers->count(), 'stacks' => $apps->where('engine', 'coolify')->count(),
+                    'activeJobs' => $activeDeployments->count() + $activeManagement->count() + ($activeProvisions?->count() ?? 0)],
+                'servers' => $servers->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)->take(4)->values()
+                    ->map(fn (ManagedServer $server) => ['id' => $server->id, 'name' => $server->displayName(), 'host' => $server->host]),
+                'jobs' => $recent->map(fn ($job) => ['server' => $names->get($job['server_id'])?->displayName(), 'action' => $job['action'],
+                    'state' => $job['state'], 'created' => $job['created_at']->toIso8601String()]),
+            ]);
+        }
         $management = $activeOnly ? $activeManagement->latest()->get() : (clone $managementRuns)->latest()->limit(50)->get();
         $provisions = $activeOnly ? $activeProvisions?->latest()->get() : null;
         $inventory = app(InventoryCollection::class);
@@ -108,7 +130,7 @@ class PortalController extends Controller
         $buildFile = base_path('BUILD_ID');
 
         return response()->json([
-            'version' => \Illuminate\Support\Str::after(config('olympra.portal_image', ''), 'olympra-portal:') ?: null,
+            'version' => Str::after(config('olympra.portal_image', ''), 'olympra-portal:') ?: null,
             'build' => is_file($buildFile) ? trim(file_get_contents($buildFile)) : null,
             'managementRuns' => $management->map(fn ($run) => ['id' => $run->id, 'serverId' => $run->server_id, 'action' => 'ansible:'.$run->action, 'state' => $run->state, 'commit' => $run->plan['source']['commit'] ?? '', 'error' => $run->result['error'] ?? null, 'created' => $run->created_at->toIso8601String()]),
             'provisions' => $provisions?->map(fn ($row) => ['name' => $row->plan['displayName'] ?? $row->plan['name'] ?? 'VM '.$row->vmid,
@@ -139,7 +161,7 @@ class PortalController extends Controller
     }
 
     /**
-     * @param Collection<int, array{containerCount: int|null, ...}> $servers
+     * @param  Collection<int, array{containerCount: int|null, ...}>  $servers
      * @return array{containers: int|null, containerSourcesUnavailable: int}
      */
     private function dockerTotals(Collection $servers): array
@@ -259,7 +281,7 @@ class PortalController extends Controller
         if ($server->external_vmid !== null) {
             abort_unless($server->external_cluster === hash('sha256', $settings['url'] ?? ''), 409, 'Proxmox-koppeling gewijzigd.');
             $vmid = (int) $server->external_vmid;
-            [$vm, $identity] = app(\App\Services\ExistingProxmoxVm::class)->read(new Proxmox($settings), $vmid);
+            [$vm, $identity] = app(ExistingProxmoxVm::class)->read(new Proxmox($settings), $vmid);
             abort_unless(hash_equals($server->external_identity, $identity), 409, 'Dit VMID verwijst naar een andere Proxmox-VM.');
         } elseif ($row) {
             $vmid = $row->vmid;

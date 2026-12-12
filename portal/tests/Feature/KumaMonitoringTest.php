@@ -124,7 +124,8 @@ class KumaMonitoringTest extends TestCase
         $adds = [];
         $this->protocol($catalog, $adds, [2 => 0]);
         app(KumaMonitoring::class)->poll();
-        $result = app(KumaMonitoring::class)->dashboard($this->user('admin'));
+        $admin = $this->user('admin');
+        $result = app(KumaMonitoring::class)->dashboard($admin);
         $this->assertTrue($result['healthy']);
         $this->assertSame(1, $result['counts']['up']);
         $this->assertSame(1, $result['counts']['down']);
@@ -133,6 +134,9 @@ class KumaMonitoringTest extends TestCase
         $this->assertDatabaseCount('kuma_samples', 6);
         $this->assertStringNotContainsString('PRIVATE-URL', json_encode($result));
         $this->assertStringNotContainsString('PRIVATE-HEARTBEAT-MESSAGE', json_encode($result));
+        $this->actingAs($admin)->getJson('/api/monitoring?summary=1')->assertOk()
+            ->assertJsonPath('counts.down', 1)->assertJsonCount(1, 'monitors')
+            ->assertJsonMissingPath('monitors.0.history')->assertDontSee('PRIVATE-URL');
         app(KumaMonitoring::class)->poll();
         $this->assertDatabaseCount('kuma_samples', 6);
     }

@@ -8,8 +8,8 @@ use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\StackMove;
 use App\Models\User;
-use App\Services\CoolifyIntegration;
 use App\Services\ComposeImageRelease;
+use App\Services\CoolifyIntegration;
 use App\Services\GitLab;
 use App\Services\Identity;
 use App\Services\InventoryCollection;
@@ -75,12 +75,14 @@ class RunDeployment implements ShouldQueue
                 abort_if($app->engine === 'coolify' && StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'De stack wordt verhuisd.');
                 abort_unless($app->engine === 'coolify' ? $app->manageableBy($user) : ($app->user_id === $user->id || $user->isSuperUser()), 403);
                 abort_if($app->isDirectStack() && (! $user->isSuperUser() || $job->automatic), 403);
-                if (in_array($job->action, ['promote-image', 'git-test-image'], true)) {
+                if (in_array($job->action, ['promote-image', 'git-test-image', 'registry-image'], true)) {
                     abort_unless($app->isDirectStack() && $user->isSuperUser(), 403);
                     $release = app(ComposeImageRelease::class);
-                    $result = $job->action === 'promote-image'
-                        ? $release->apply($app, $user, $job->result, $job->id)
-                        : $release->updateTest($app, $user, $job->result, $job->id);
+                    $result = match ($job->action) {
+                        'promote-image' => $release->apply($app, $user, $job->result, $job->id),
+                        'git-test-image' => $release->updateTest($app, $user, $job->result, $job->id),
+                        'registry-image' => $release->applyRegistry($app, $user, $job->result),
+                    };
                     $job->update(['state' => 'submitted', 'result' => $result]);
                     AuditEvent::record($actorSubject, 'stack.image.release.submitted', $job->id);
 
@@ -124,7 +126,7 @@ class RunDeployment implements ShouldQueue
                 : ($job->action === 'inventory'
                     ? 'De SSH-inventarisatie kon niet worden opgehaald. Controleer de verbinding en de Olympra-targethelper.'
                     : 'Controleer actuele rechten, verbinding, GitLab-toegang, Dockerfile en targetstatus. Geen automatische rollback.');
-            $job->update(['state' => 'failed', 'result' => ['error' => $message]]);
+            $job->update(['state' => 'failed', 'result' => [...($job->action === 'registry-image' ? $job->result : []), 'error' => $message]]);
             AuditEvent::record($job->background_inventory ? 'system:inventory' : (string) $job->user_id, 'job.failed', $job->id);
         } finally {
             $lock->release();
@@ -133,6 +135,10 @@ class RunDeployment implements ShouldQueue
 
     public function failed(?\Throwable $exception): void
     {
-        Deployment::whereKey($this->deploymentId)->update(['state' => 'interrupted', 'result' => json_encode(['error' => 'Worker gestopt of timeout bereikt. Controleer target.'])]);
+        $job = Deployment::find($this->deploymentId);
+        $job?->update(['state' => 'interrupted', 'result' => [
+            ...($job->action === 'registry-image' ? $job->result : []),
+            'error' => 'Worker gestopt of timeout bereikt. Controleer target.',
+        ]]);
     }
 }

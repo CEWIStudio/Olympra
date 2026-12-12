@@ -2,21 +2,102 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\RunDeployment;
 use App\Models\Application;
+use App\Models\Deployment;
 use App\Models\ManagedServer;
 use App\Models\User;
+use App\Services\ComposeImageRelease;
+use App\Services\CoolifyClient;
+use App\Services\CoolifyIntegration;
 use App\Services\DirectStack;
+use App\Services\Identity;
 use App\Services\StackImageUpdates;
 use App\Services\StackReservations;
 use App\Services\StackVolumes;
+use App\Services\Target;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\Yaml\Yaml;
 use Tests\TestCase;
 
 class DirectStackTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_compose_builds_are_classified_as_git_managed_without_a_registry_request(): void
+    {
+        Http::fake();
+        $images = [['service' => 'entry', 'reference' => 'agentos-0.1.0', 'built' => true]];
+        $this->assertSame([['service' => 'entry', 'reference' => 'agentos-0.1.0', 'state' => 'built']],
+            app(StackImageUpdates::class)->check($images, []));
+        Http::assertNothingSent();
+    }
+
+    public function test_registry_update_pins_the_approved_tag_and_waits_for_the_running_digest(): void
+    {
+        Queue::fake();
+        $admin = User::factory()->create(['subject' => 'local:admin', 'role' => 'admin']);
+        $server = ManagedServer::create(['name' => 'Test', 'host' => '192.0.2.10', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => [], 'coolify' => ['state' => 'ready', 'environment' => 'productie']]);
+        $old = 'sha256:'.str_repeat('a', 64);
+        $new = 'sha256:'.str_repeat('b', 64);
+        $platform = 'sha256:'.str_repeat('c', 64);
+        $reference = 'docker.n8n.io/n8nio/n8n@'.$old;
+        $pinned = 'docker.n8n.io/n8nio/n8n:3.6.2@'.$new;
+        $compose = json_encode(['services' => [
+            'n8n' => ['image' => $reference, 'volumes' => ['data:/home/node/.n8n']],
+            'db' => ['image' => 'postgres:16'],
+        ], 'volumes' => ['data' => new \stdClass]], JSON_THROW_ON_ERROR);
+        $stack = Application::create(['server_id' => $server->id, 'user_id' => $admin->id, 'slug' => 'n8n',
+            'port' => 5678, 'engine' => 'coolify', 'provider_uuid' => 'stack123',
+            'provider_data' => ['source' => 'compose', 'compose' => $compose, 'images' => [['service' => 'n8n', 'reference' => $reference],
+                ['service' => 'db', 'reference' => 'postgres:16']]]]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://hub.docker.com/v2/repositories/n8nio/n8n/tags?*' => fn () => Http::response(['results' => [
+                ['name' => '3.5.6', 'digest' => $old], ['name' => '3.6.2', 'digest' => $new],
+            ]]),
+            'https://hub.docker.com/v2/repositories/n8nio/n8n/tags/3.6.2' => Http::response(['digest' => $new, 'images' => [['digest' => $platform]]]),
+        ]);
+        $running = $this->mock(StackVolumes::class);
+        $running->shouldReceive('observedImages')->andReturn(
+            [], [], [['service' => 'n8n', 'reference' => $reference, 'repoDigests' => ['docker.n8n.io/n8nio/n8n@'.$old]]],
+            [['service' => 'n8n', 'reference' => $pinned, 'repoDigests' => ['docker.n8n.io/n8nio/n8n@'.$platform]]],
+        );
+        $remote = $compose;
+        $integration = $this->mock(CoolifyIntegration::class);
+        $integration->shouldReceive('remote')->andReturnUsing(function () use (&$remote): array {
+            return ['docker_compose_raw' => $remote, 'status' => 'running'];
+        });
+        $integration->shouldReceive('action')->once()->withArgs(fn (Application $app, string $action): bool => $app->is($stack) && $action === 'restart')->andReturn([]);
+        $client = $this->mock(CoolifyClient::class);
+        $client->shouldReceive('id')->with('stack123')->andReturn('stack123');
+        $client->shouldReceive('request')->once()->withArgs(function (string $method, string $path, array $data) use (&$remote, $pinned): bool {
+            $remote = base64_decode($data['docker_compose_raw'], true);
+            $updated = Yaml::parse($remote);
+
+            return $method === 'PATCH' && $path === '/services/stack123' && $data['instant_deploy'] === false
+                && $updated['services']['n8n']['image'] === $pinned
+                && $updated['services']['n8n']['volumes'] === ['data:/home/node/.n8n']
+                && $updated['services']['db']['image'] === 'postgres:16';
+        })->andReturn([]);
+
+        $path = '/api/stacks/'.$stack->id.'/image-updates';
+        $payload = ['service' => 'n8n', 'reference' => $reference, 'candidate' => '3.6.2', 'confirm' => true];
+        $this->actingAs($admin)->postJson($path, [...$payload, 'candidate' => '99.0.0'])->assertConflict();
+        $id = $this->postJson($path, $payload)->assertAccepted()->assertJsonPath('state', 'queued')->json('id');
+        Queue::assertPushed(RunDeployment::class);
+        $this->assertSame($reference, $stack->fresh()->provider_data['images'][0]['reference']);
+        (new RunDeployment($id))->handle(app(Target::class), app(Identity::class));
+        $job = Deployment::findOrFail($id);
+        $this->assertSame('submitted', $job->state);
+        $this->assertFalse(app(ComposeImageRelease::class)->confirm($stack->fresh(), $job));
+        $this->assertTrue(app(ComposeImageRelease::class)->confirm($stack->fresh(), $job));
+        $this->assertSame('succeeded', $job->fresh()->state);
+    }
 
     public function test_pinned_digests_find_stable_tags_and_remember_a_verified_channel(): void
     {
@@ -86,7 +167,7 @@ class DirectStackTest extends TestCase
         $this->actingAs($admin)->getJson('/api/stacks/'.$stack->id.'/image-updates')->assertOk()
             ->assertExactJson(['images' => [
                 ['service' => 'web', 'reference' => 'nginx:1.28.0', 'state' => 'version', 'candidate' => '1.29.2'],
-                ['service' => 'worker', 'reference' => 'ghcr.io/example/worker:main', 'state' => 'digest'],
+                ['service' => 'worker', 'reference' => 'ghcr.io/example/worker:main', 'state' => 'digest', 'currentTag' => 'main'],
                 ['service' => 'db', 'reference' => 'redis:7', 'state' => 'current'],
                 ['service' => 'private', 'reference' => 'internal.example/app:latest', 'state' => 'unsupported'],
             ]]);

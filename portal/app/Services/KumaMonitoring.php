@@ -72,14 +72,14 @@ class KumaMonitoring
         Cache::put('kuma:health', ['ok' => true, 'observedAt' => now()->toIso8601String()], now()->addDays(2));
     }
 
-    public function dashboard(User $user): array
+    public function dashboard(User $user, bool $summary = false): array
     {
         $config = $this->settings();
         $health = Cache::get('kuma:health');
         $visibleServers = ManagedServer::all()->filter(fn ($server) => $server->visibleTo($user))->pluck('id')->all();
         $monitors = $config['enabled'] ? KumaMonitor::with(['server', 'application'])->orderBy('name')->get()->filter(fn ($monitor) => $monitor->visibleTo($user, $visibleServers)) : collect();
         $history = [];
-        foreach (array_chunk($monitors->pluck('id')->all(), 200) as $ids) {
+        foreach ($summary ? [] : array_chunk($monitors->pluck('id')->all(), 200) as $ids) {
             foreach (DB::table('kuma_samples')->whereIn('kuma_monitor_id', $ids)->where('checked_at', '>=', now()->subDay())->orderBy('checked_at')->cursor() as $sample) {
                 $time = CarbonImmutable::parse($sample->checked_at, 'UTC');
                 $bucket = (int) floor($time->timestamp / 300);
@@ -117,7 +117,9 @@ class KumaMonitoring
 
         return ['generatedAt' => now()->toIso8601String(), 'configured' => (bool) ($config['enabled'] && $config['controlToken']), 'enabled' => (bool) $config['enabled'],
             'observedAt' => $health['observedAt'] ?? null, 'healthy' => (bool) (($health['ok'] ?? false) && CarbonImmutable::parse($health['observedAt'])->gte(now()->subMinutes(3))),
-            'error' => $health['error'] ?? null, 'counts' => $counts, 'monitors' => $rows];
+            'error' => $health['error'] ?? null, 'counts' => $counts, 'monitors' => $summary
+                ? $rows->where('state', 'down')->take(4)->values()->map(fn (array $row) => array_intersect_key($row,
+                    array_flip(['id', 'name', 'serverId', 'applicationId']))) : $rows];
     }
 
     public function queueRegistration(ManagedServer $server): void

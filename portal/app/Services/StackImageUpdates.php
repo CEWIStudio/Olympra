@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class StackImageUpdates
 {
@@ -35,6 +36,11 @@ class StackImageUpdates
             $reference = $image['reference'];
             $source = $this->reference($reference);
             $result = ['service' => $image['service'], 'reference' => $reference];
+            if ($image['built'] ?? false) {
+                $results[] = $result + ['state' => 'built'];
+
+                continue;
+            }
             if (! $source) {
                 $results[] = $result + ['state' => 'unsupported'];
 
@@ -52,6 +58,39 @@ class StackImageUpdates
         }
 
         return $results;
+    }
+
+    /** @return array{reference: string, digests: list<string>} */
+    public function prepareUpdate(string $reference, string $tag, string $service, array $running): array
+    {
+        $source = $this->reference($reference);
+        abort_unless($source, 422, 'Deze image-registry wordt niet ondersteund.');
+        $deadline = microtime(true) + 18;
+        try {
+            $update = $this->lookup($source, $deadline);
+            $comparison = $source['digest'] ? $update : $this->compare($source, $update, $service, $running);
+            $available = $comparison['candidate'] ?? (($comparison['state'] === 'digest') ? ($comparison['currentTag'] ?? $source['tag']) : null);
+            abort_unless($available === $tag, 409, 'De aangeboden image-update is gewijzigd. Controleer opnieuw.');
+            if (in_array($source['registry'], ['docker.io', 'docker.n8n.io'], true)) {
+                $url = 'https://hub.docker.com/v2/repositories/'.$source['repository'].'/tags/'.$tag;
+                [$manifest] = $this->json($this->get($url, [], null, $deadline), $deadline);
+                $digests = [$manifest['digest'] ?? '', ...array_column($manifest['images'] ?? [], 'digest')];
+            } else {
+                [$base, $token] = $this->registryAccess($source, $deadline);
+                $digests = $this->manifestDigests($base, $tag, $token, $deadline);
+            }
+        } catch (HttpException $error) {
+            throw $error;
+        } catch (\Exception) {
+            abort(502, 'De registry heeft het nieuwe image niet bevestigd. Probeer opnieuw.');
+        }
+        abort_unless(preg_match('/^sha256:[a-f0-9]{64}$/D', $digests[0] ?? '') && $digests[0] !== $source['digest'],
+            409, 'De registry heeft geen nieuw image-digest bevestigd.');
+        $pinned = $source['registry'].'/'.$source['repository'].':'.$tag.'@'.$digests[0];
+        abort_unless(strlen($pinned) <= 255, 422, 'De vastgezette imageverwijzing is te lang.');
+
+        return ['reference' => $pinned, 'digests' => array_values(array_filter($digests,
+            fn ($digest): bool => is_string($digest) && (bool) preg_match('/^sha256:[a-f0-9]{64}$/D', $digest)))];
     }
 
     /** @return array{registry: string, repository: string, tag: ?string, digest: ?string}|null */
@@ -92,13 +131,7 @@ class StackImageUpdates
             && substr_count($source['repository'], '/') === 1) {
             return $this->dockerHubDigest($source['repository'], $source['digest'], $deadline);
         }
-        [$host, $auth, $service] = self::REGISTRIES[$source['registry']];
-        $scope = 'repository:'.$source['repository'].':pull';
-        $token = $auth ? $this->json($this->get($auth, ['service' => $service, 'scope' => $scope], null, $deadline), $deadline)[0]['token'] ?? null : null;
-        if ($auth && ! is_string($token)) {
-            return ['state' => 'unknown'];
-        }
-        $base = 'https://'.$host.'/v2/'.$source['repository'];
+        [$base, $token] = $this->registryAccess($source, $deadline);
         if ($source['digest']) {
             return $this->registryDigest($base, $token, $source['digest'], $source['tag'], $deadline);
         }
@@ -127,6 +160,22 @@ class StackImageUpdates
         }
 
         return $result;
+    }
+
+    /**
+     * @param  array{registry: string, repository: string, tag: ?string, digest: ?string}  $source
+     * @return array{string, ?string}
+     */
+    private function registryAccess(array $source, float $deadline): array
+    {
+        [$host, $auth, $service] = self::REGISTRIES[$source['registry']];
+        $scope = 'repository:'.$source['repository'].':pull';
+        $token = $auth ? $this->json($this->get($auth, ['service' => $service, 'scope' => $scope], null, $deadline), $deadline)[0]['token'] ?? null : null;
+        if ($auth && ! is_string($token)) {
+            throw new \RuntimeException('Registry gaf geen toegang.');
+        }
+
+        return ['https://'.$host.'/v2/'.$source['repository'], $token];
     }
 
     /** @param list<string> $tags */
@@ -315,7 +364,7 @@ class StackImageUpdates
             if ($digests === []) {
                 $confirmed = false;
             } elseif (! array_intersect($digests, $lookup['digests'])) {
-                return ['state' => 'digest'];
+                return ['state' => 'digest', 'currentTag' => $source['tag']];
             }
         }
 

@@ -426,7 +426,7 @@ class CoolifyIntegration
                 $app = Application::findOrFail($job->application_id);
                 // Read-only system monitoring of work already accepted by the provider.
                 abort_unless($app->engine === 'coolify' && $app->server_id === $job->server_id, 409);
-                if (in_array($job->action, ['promote-image', 'git-test-image'], true)) {
+                if (in_array($job->action, ['promote-image', 'git-test-image', 'registry-image'], true)) {
                     $count += (int) app(ComposeImageRelease::class)->confirm($app, $job);
 
                     continue;

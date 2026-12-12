@@ -22,7 +22,7 @@ class MonitoringController extends Controller
 
     public function dashboard(Request $request, KumaMonitoring $kuma): JsonResponse
     {
-        return response()->json($kuma->dashboard($request->user()))->header('Cache-Control', 'no-store');
+        return response()->json($kuma->dashboard($request->user(), $request->boolean('summary')))->header('Cache-Control', 'no-store');
     }
 
     public function settings(Request $request, KumaMonitoring $kuma): JsonResponse
