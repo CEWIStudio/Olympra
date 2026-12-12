@@ -81,7 +81,7 @@ function button(text, action, className = '') {
   return element;
 }
 function notice(text) { clearTimeout(noticeTimer); const element = document.querySelector('#notice'); element.setAttribute('role','status'); element.setAttribute('aria-live','polite'); element.textContent = text; element.style.display = 'block'; noticeTimer=setTimeout(() => { element.style.display = 'none'; }, 7000); }
-async function api(path, method = 'GET', data) {
+async function api(path, method = 'GET', data, {keepOnNavigation = false} = {}) {
   if(redirectingToLogin) throw new DOMException('Opnieuw aanmelden','AbortError');
   const token = renderToken;
   const multipart = data instanceof FormData;
@@ -97,7 +97,7 @@ async function api(path, method = 'GET', data) {
     if (response.ok) throw error;
     return {};
   });
-  if (method === 'GET' && token !== renderToken) throw new DOMException('Pagina gewijzigd', 'AbortError');
+  if (method === 'GET' && !keepOnNavigation && token !== renderToken) throw new DOMException('Pagina gewijzigd', 'AbortError');
   if (!response.ok) throw new Error(value?.error || value?.message || `Actie mislukt (HTTP ${response.status}).`);
   return value;
 }
@@ -2842,6 +2842,66 @@ function canCheckStackUpdate(stack) {
   return stack.canCheckRepositoryUpdate && stack.canManage && !stack.promotedProduction && !stack.maintenance && !stack.deleting;
 }
 
+const stackUpdateChecks = new Map();
+const stackUpdateMaxAge = 60000;
+
+function canCheckStackImages(stack) {
+  return stack.canManage && !stack.maintenance && !stack.deleting && stackImages(stack).length > 0;
+}
+
+function stackImages(stack) {
+  const declared = stack.source === 'image' || stack.source === 'compose'
+    ? stack.images : (stack.release?.declaredImages ?? stack.declaredImages);
+  return (declared ?? []).filter(image => image.reference);
+}
+
+function getStackUpdate(id, {force = false, deployed = null, images = null} = {}) {
+  const key = images ? id+'/images/'+JSON.stringify(images) : id;
+  const cached = stackUpdateChecks.get(key);
+  if (cached?.pending) return cached.pending;
+  if (!force && cached && Date.now() - cached.checkedAt < stackUpdateMaxAge
+      && (!deployed || cached.update.deployed === deployed)) return Promise.resolve(cached.update);
+
+  const entry = {};
+  const endpoint = images ? '/image-updates' : '/update-candidate';
+  entry.pending = api('/stacks/'+id+endpoint, 'GET', undefined, {keepOnNavigation: true})
+    .then(update => {
+      if (stackUpdateChecks.get(key) === entry) {
+        stackUpdateChecks.set(key, {update, checkedAt: Date.now()});
+      }
+      return update;
+    }).catch(error => {
+      if (stackUpdateChecks.get(key) === entry) stackUpdateChecks.delete(key);
+      throw error;
+    });
+  stackUpdateChecks.set(key, entry);
+  return entry.pending;
+}
+
+function addStackImageUpdates(target, stack) {
+  if (!canCheckStackImages(stack)) return;
+  const section = panel('Docker-image-updates');
+  const result = node('div');
+  result.setAttribute('aria-live', 'polite');
+  const labels = {current:'Actueel', digest:'Tag verwijst naar een andere digest', version:'Nieuwere versie beschikbaar',
+    pinned:'Vaste digest', unsupported:'Registry wordt niet ondersteund', unknown:'Controle niet bevestigd'};
+  async function check(force = false) {
+    result.replaceChildren(node('p','Images controleren…','muted'));
+    try {
+      const {images} = await getStackUpdate(stack.id, {images: stackImages(stack), force});
+      if (!section.isConnected) return;
+      result.replaceChildren(table(['Service','Compose-image','Update'], images.map(image => [
+        image.service, image.reference, [labels[image.state], image.candidate].filter(Boolean).join(' · '),
+      ])));
+    } catch (error) {
+      if (section.isConnected && error.name !== 'AbortError') result.replaceChildren(node('p',error.message,'monitoring-warning'));
+    }
+  }
+  section.append(result,button('Images opnieuw controleren', () => check(true), 'stack-secondary-action'));
+  target.append(section);
+  void check();
+}
+
 async function stacksPage(page = 'stacks') {
   clear(pageInfo[page][0], '', page);
   if (page === 'stacks' || page === 'stacks/updates') {
@@ -2859,7 +2919,7 @@ async function stacksPage(page = 'stacks') {
     search.placeholder = 'Stack, host, eigenaar of image';
     const countLabel = node('p', '', 'muted stack-inventory-count');
     countLabel.setAttribute('role', 'status');
-    const candidates = data.filter(canCheckStackUpdate);
+    const candidates = data.filter(stack => canCheckStackUpdate(stack) || canCheckStackImages(stack));
     const updateStates = new Map();
     const updateCells = new Map();
     let checking = false;
@@ -2872,7 +2932,7 @@ async function stacksPage(page = 'stacks') {
       updateStates.set(id, {label, tone});
       updateCells.get(id)?.replaceChildren(updateLabel(id));
     };
-    const checkUpdates = async () => {
+    const checkUpdates = async (force = false) => {
       if (checking) return;
       checking = true;
       refresh.disabled = true;
@@ -2883,11 +2943,22 @@ async function stacksPage(page = 'stacks') {
           if (!list.isConnected) break;
           setUpdate(stack.id, 'Controleren…', 'pending');
           try {
-            const update = await api('/stacks/'+stack.id+'/update-candidate');
-            if (update.available === false) setUpdate(stack.id, 'Actueel', 'unknown');
-            else if (update.available !== true) setUpdate(stack.id, 'Onbekend', 'unknown');
-            else if (update.validationError) setUpdate(stack.id, 'Update geblokkeerd', 'pending');
-            else setUpdate(stack.id, 'Update beschikbaar', 'up');
+            const [git, registry] = await Promise.allSettled([
+              canCheckStackUpdate(stack) ? getStackUpdate(stack.id, {force}) : null,
+              canCheckStackImages(stack) ? getStackUpdate(stack.id, {images: stackImages(stack), force}) : null,
+            ]);
+            if (!list.isConnected) break;
+            const imageStates = registry.value?.images.map(image => image.state) ?? [];
+            const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
+            const gitUpdate = git.value?.available && !git.value.validationError;
+            if (gitUpdate && imageUpdate) setUpdate(stack.id, 'Git- en image-update', 'up');
+            else if (gitUpdate) setUpdate(stack.id, 'Git-update beschikbaar', 'up');
+            else if (imageUpdate) setUpdate(stack.id, 'Image-update beschikbaar', 'up');
+            else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
+            else if (git.status === 'rejected' || registry.status === 'rejected' || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
+              setUpdate(stack.id, 'Controle onvolledig', 'unknown');
+            } else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
+            else setUpdate(stack.id, 'Vaste images', 'unknown');
           } catch (error) {
             if (error.name === 'AbortError') break;
             setUpdate(stack.id, 'Controle mislukt', 'unknown');
@@ -2899,7 +2970,7 @@ async function stacksPage(page = 'stacks') {
         refresh.removeAttribute('aria-busy');
       }
     };
-    const refresh = button('Updates controleren', checkUpdates);
+    const refresh = button('Updates controleren', () => checkUpdates(true));
     toolbar.append(append(node('div', undefined, 'stack-inventory-tools'), countLabel, candidates.length && refresh));
     const results = node('div');
     list.append(toolbar, results);
@@ -2934,7 +3005,7 @@ async function stacksPage(page = 'stacks') {
         return;
       }
 
-      const inventory = table(['Stack', 'Repository-update', 'Omgeving', 'Deploymenthost', 'Status', 'Eigenaar', 'Toegang', 'Actie'], rows.map(stack => {
+      const inventory = table(['Stack', 'Update', 'Omgeving', 'Deploymenthost', 'Status', 'Eigenaar', 'Toegang', 'Actie'], rows.map(stack => {
         const stale = stack.statusObservedAt && Date.now() - new Date(stack.statusObservedAt).getTime() > 120000;
         const status = stale ? 'Status verouderd' : stackStatusLabel(stack.status);
         const tone = status === 'Online' ? 'up' : status === 'Gestopt' || status === 'Online · controle mislukt' ? 'down' : 'unknown';
@@ -3336,7 +3407,8 @@ function appendStackUpdatePanel(list, environment, stacks) {
       for (const stack of candidates) {
         if (environment.value !== targetEnvironment) return;
         try {
-          const update = await api('/stacks/'+stack.id+'/update-candidate');
+          const update = await getStackUpdate(stack.id, {force: true});
+          if (!list.isConnected || environment.value !== targetEnvironment) return;
           const selection = node('input');
           selection.type = 'checkbox';
           selection.setAttribute('aria-label', 'Update voor '+stack.name+' selecteren');
@@ -3429,6 +3501,7 @@ async function stackPage(id, selectedView = 0) {
           job.error || job.message ? node('small', job.error || job.message, 'muted') : null);
       })) : node('p', 'Er zijn nog geen taken.', 'muted'));
     root.append(overview, append(node('div', undefined, 'stack-detail-columns'), services, jobs));
+    addStackImageUpdates(root, data);
     if (data.canBuildImage && data.images.length && !data.maintenance) {
       const build = panel('Bijwerken vanuit Git');
       const inputs = node('div', undefined, 'grid');
@@ -3594,23 +3667,34 @@ async function stackPage(id, selectedView = 0) {
     }
     const environment=append(node('details'),node('summary','Omgevingsvariabelen en secrets'));settings.append(environment);const values=field(environment,'Nieuwe waarden · KEY=VALUE per regel','','textarea');environment.append(node('p','Bestaande secretwaarden worden niet teruggelezen. Na opslaan moet je opnieuw deployen om wijzigingen toe te passen.','muted'),button('Waarden veilig opslaan',async()=>{const variables=values.value.split('\n').filter(line=>line.trim()).map(line=>{const split=line.indexOf('=');if(split<1)throw new Error('Gebruik KEY=VALUE per regel.');return {key:line.slice(0,split),value:line.slice(split+1)};});await api('/stacks/'+id+'/environment','PUT',{variables});values.value='';notice('Omgevingsvariabelen opgeslagen.');}));
   }
-  if (data.canManage && !data.maintenance && !data.deleting && data.release?.commit && data.branch && !data.promotedProduction) {
+  let refreshStackUpdate = null;
+  addStackImageUpdates(summary, data);
+  let deployedCommit = data.release?.commit;
+  if (data.canManage && !data.maintenance && !data.deleting && deployedCommit && data.branch && !data.promotedProduction) {
     const updates = panel('Repository-update');
     const result = node('div');
-    side.append(updates);
-    async function checkUpdate() {
+    result.setAttribute('role', 'status');
+    summary.insertBefore(updates, jobs);
+    async function checkUpdate(force = false) {
+      if (!updates.isConnected) return;
+      if (stackBusy) {
+        result.replaceChildren(node('p','Deployment wordt verwerkt…','monitoring-warning'));
+        return;
+      }
+      result.replaceChildren(node('p','Controleren…','muted'));
       try {
-        const update = await api('/stacks/'+id+'/update-candidate');
+        const update = await getStackUpdate(id, {force, deployed: deployedCommit});
         if (!updates.isConnected) return;
+        if (stackBusy) return;
         result.replaceChildren(node('p', update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
         if (update.deployed) result.append(node('p', 'Gedeployed: '+update.deployed.slice(0,12), 'muted'));
         if (update.candidate) result.append(node('p', 'Repository ('+data.branch+'): '+update.candidate.slice(0,12), 'muted'));
         if (update.containerStatus && !update.containerStatus.startsWith('running')) result.append(node('p', 'Containerstatus: '+stackStatusLabel(update.containerStatus)+'. Een repository-update kan de applicatie herstellen.', 'monitoring-warning'));
         if (update.validationError) result.append(node('p', update.validationError, 'monitoring-warning'));
-        if (stackBusy) { result.replaceChildren(node('p','Deployment wordt verwerkt…','monitoring-warning')); return; }
         if (update.available && !update.validationError) {
           result.append(button('Update uitvoeren', async () => {
             await api('/stacks/'+id+'/actions','POST',{action:'deploy',expectedCommit:update.candidate,environment:data.environment});
+            stackUpdateChecks.delete(id);
             notice('Repository-update ingepland.');
             await stackPage(id);
           }, 'primary'));
@@ -3619,7 +3703,8 @@ async function stackPage(id, selectedView = 0) {
         if (error.name !== 'AbortError' && updates.isConnected) result.replaceChildren(node('p',error.message,'muted'));
       }
     }
-    const updateCheck = button('Op update controleren',checkUpdate,'stack-secondary-action'); updateCheck.prepend(icon('refresh')); updateCheck.dataset.stackUpdateCheck = ''; updates.append(result,updateCheck);
+    const updateCheck = button('Opnieuw controleren',()=>checkUpdate(true),'stack-secondary-action'); updateCheck.prepend(icon('refresh')); updates.append(result,updateCheck);
+    refreshStackUpdate = checkUpdate;
     checkUpdate();
     const refreshUpdates = async () => {
       if (!updates.isConnected) return;
@@ -3674,7 +3759,7 @@ async function stackPage(id, selectedView = 0) {
     if (!content.childElementCount) viewButtons[index].hidden = true;
   });
   showView(viewButtons[selectedView]&&!viewButtons[selectedView].hidden?selectedView:0);
-  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;showJobs(latest.jobs);if(wasBusy!==stackBusy) { const refresh=side.querySelector('[data-stack-update-check]'); refresh?.click(); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
+  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')state.textContent='Status onbekend';}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name, initial, load = null) {
   const structured = typeof initial === 'object' && initial !== null;

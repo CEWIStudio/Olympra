@@ -7,13 +7,55 @@ use App\Models\ManagedServer;
 use App\Models\User;
 use App\Services\DirectStack;
 use App\Services\StackReservations;
+use App\Services\StackVolumes;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class DirectStackTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_image_updates_use_all_compose_services_and_the_running_image_digest(): void
+    {
+        $admin = User::factory()->create(['subject' => 'local:admin', 'role' => 'admin']);
+        $server = ManagedServer::create(['name' => 'Test', 'host' => '192.0.2.10', 'port' => 22,
+            'ssh_user' => 'olympra-apps', 'groups' => [], 'subjects' => []]);
+        $plan = app(DirectStack::class)->prepare([
+            'source' => 'compose',
+            'compose' => "services:\n  web:\n    image: nginx:1.28.0\n  worker:\n    image: ghcr.io/example/worker:main\n  db:\n    image: redis:7\n  private:\n    image: internal.example/app:latest\n",
+        ]);
+        $stack = Application::create(['server_id' => $server->id, 'user_id' => $admin->id, 'slug' => 'updates',
+            'port' => 80, 'engine' => 'coolify', 'provider_uuid' => 'stack123',
+            'provider_data' => ['source' => 'compose', ...$plan]]);
+        $running = 'sha256:'.str_repeat('a', 64);
+        $changed = 'sha256:'.str_repeat('b', 64);
+        $this->mock(StackVolumes::class)->shouldReceive('observedImages')->once()->andReturn([
+            ['service' => 'worker', 'reference' => 'ghcr.io/example/worker:main', 'repoDigests' => ['ghcr.io/example/worker@'.$running]],
+            ['service' => 'db', 'reference' => 'redis:7', 'repoDigests' => ['redis@'.$running]],
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://auth.docker.io/token*' => fn () => Http::response(['token' => 'fixture']),
+            'https://ghcr.io/token*' => Http::response(['token' => 'fixture']),
+            'https://registry-1.docker.io/v2/library/nginx/manifests/1.28.0' => Http::response(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $running]),
+            'https://registry-1.docker.io/v2/library/nginx/tags/list*' => Http::response(['tags' => ['1.28.1', '1.29.2', '1.30.0-rc.1', '2.0.0']]),
+            'https://ghcr.io/v2/example/worker/manifests/main' => Http::response(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $changed]),
+            'https://registry-1.docker.io/v2/library/redis/manifests/7' => Http::response(['schemaVersion' => 2], 200, ['Docker-Content-Digest' => $running]),
+        ]);
+
+        $this->actingAs($admin)->getJson('/api/stacks/'.$stack->id.'/image-updates')->assertOk()
+            ->assertExactJson(['images' => [
+                ['service' => 'web', 'reference' => 'nginx:1.28.0', 'state' => 'version', 'candidate' => '1.29.2'],
+                ['service' => 'worker', 'reference' => 'ghcr.io/example/worker:main', 'state' => 'digest'],
+                ['service' => 'db', 'reference' => 'redis:7', 'state' => 'current'],
+                ['service' => 'private', 'reference' => 'internal.example/app:latest', 'state' => 'unsupported'],
+            ]]);
+        $viewer = User::factory()->create(['subject' => 'local:viewer', 'role' => 'viewer']);
+        $this->actingAs($viewer)->getJson('/api/stacks/'.$stack->id.'/image-updates')->assertNotFound();
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'internal.example'));
+    }
 
     public function test_an_image_can_generate_compose_with_multiple_host_ports(): void
     {

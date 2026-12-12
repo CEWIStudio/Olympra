@@ -94,6 +94,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
     Route::delete('/stacks/{id}', [CoolifyController::class, 'destroy'])->middleware('throttle:5,1,stack-delete:');
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
+    Route::get('/stacks/{id}/image-updates', [CoolifyController::class, 'imageUpdates']);
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');
     Route::put('/stacks/{id}/access', [CoolifyController::class, 'access'])->middleware('throttle:10,1,stack-access:');
     Route::get('/stacks/{id}/logs', [CoolifyController::class, 'logs'])->middleware('throttle:10,1,stack-logs:');

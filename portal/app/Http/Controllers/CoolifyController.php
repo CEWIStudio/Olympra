@@ -22,6 +22,7 @@ use App\Services\DirectStack;
 use App\Services\GitHubRepository;
 use App\Services\GitLab;
 use App\Services\StackCatalog;
+use App\Services\StackImageUpdates;
 use App\Services\StackKumaMonitoring;
 use App\Services\StackReservations;
 use App\Services\StackResources;
@@ -492,6 +493,21 @@ class CoolifyController extends Controller
     private function assertActiveStack(Application $app): void
     {
         abort_unless(str_starts_with($this->repositoryStackStatus($app), 'running'), 409, 'Coolify bevestigt geen actieve stack.');
+    }
+
+    public function imageUpdates(Request $request, string $id, StackImageUpdates $updates, StackVolumes $volumes): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $server = ManagedServer::findOrFail($app->server_id);
+        abort_if($server->isHub(), 404);
+        $declared = $app->isDirectStack()
+            ? ($app->provider_data['images'] ?? [])
+            : ($this->latestRelease($app)?->result['declaredImages'] ?? []);
+        $images = array_values(array_filter($declared, fn (array $image): bool => is_string($image['reference'] ?? null)
+            && is_string($image['service'] ?? null)));
+        $running = $app->provider_uuid && $images ? ($volumes->observedImages($server, $app->provider_uuid) ?? []) : [];
+
+        return response()->json(['images' => $updates->check($images, $running)]);
     }
 
     public function updateCandidate(Request $request, string $id): JsonResponse
