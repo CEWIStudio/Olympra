@@ -2809,6 +2809,19 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   webDomain.maxLength = 253;
   const webExposure = selectInput(domainFields, 'Beschikbaarheid', [['internal', 'Alleen intern'], ['external', 'Extern via Cloudflare']], 'internal');
   const confirmPublication = field(domainOptions, 'Ik bevestig externe publicatie en heb de app-toegang gecontroleerd', '', 'checkbox');
+  function updateDirectExposure() {
+    const target = server ? servers.find(item => item.id === server.value) : servers[0];
+    webExposure.options[1].disabled = Boolean(target?.internalTest);
+    if (target?.internalTest) {
+      domainOptions.open = true;
+      webExposure.value = 'internal';
+      confirmPublication.checked = false;
+      confirmPublication.closest('.field').hidden = true;
+    }
+    domainOptions.querySelector('summary').textContent = target?.internalTest ? 'Interne HTTPS-naam verplicht in Test' : 'Webadres koppelen';
+  }
+  server?.addEventListener('change', updateDirectExposure);
+  updateDirectExposure();
   domainOptions.prepend(domainOptions.querySelector('summary'), domainFields);
   domainOptions.append(node('p', 'Gebruik één HTTP-hostpoort. Voor externe publicatie verzorgt de applicatie haar eigen inlog.', 'muted'));
   compose.placeholder = 'services:\n  proxy:\n    image: traefik:<versie>\n    ports:\n      - "80:80"';
@@ -3228,7 +3241,9 @@ async function stacksPage(page = 'stacks') {
     exposure.options[1].disabled = !routingEnabled || !routing?.allowExternal;
     if (exposure.options[1].disabled) { exposure.value = 'internal'; publish.checked = false; }
     else if (routing.externalOnly) { exposure.value = 'external'; }
-    routingHint.textContent = !routingEnabled
+    routingHint.textContent = routing?.internalTest
+      ? 'Test vereist een interne HTTPS-naam. Bij een bevestigde verhuizing naar Productie wordt dezelfde naam extern bereikbaar.'
+      : !routingEnabled
       ? 'Je kunt de URL alvast invullen. Stel domeinroutering in voor '+(vmEnvironmentLabels[selected?.environment] || 'deze omgeving')+' voordat je de stack aanmaakt.'
       : 'Vul een hostnaam of HTTPS-URL in onder '+routing.baseDomain+'. Olympra geeft het resulterende adres door als OLYMPRA_APP_URL.';
     routingSettingsLink.hidden = routingEnabled || me.actor.role !== 'admin';
@@ -4016,9 +4031,11 @@ async function stackMovePanel(stack, parent = root) {
     section.insertBefore(promotion, card);
   }
   const labels={planned:'Plan klaar',queued:'In wachtrij',preparing_target:'Doel voorbereiden',creating_target:'Doelstack aanmaken',configuring_target:'Secrets instellen',stopping_source:'Bron stoppen',copying_volumes:'Volumes kopiëren',starting_target:'Doel deployen',awaiting_verification:'Wacht op jouw controle',finalizing_route:'Routewissel wacht op afronding',completed:'Verhuizing afgerond',failed:'Verhuizing onderbroken',verifying_source:'Wacht op een gezonde bronstack',cancelled:'Bronstack hersteld'};
-  async function finishMove(id) {
+  async function finishMove(id, move) {
+    const publish = move.routeExposure === 'external';
+    if (publish && !confirm('https://'+move.routeDomain+' wordt publiek bereikbaar. Heb je de toegang tot de productieapp gecontroleerd en wil je publiceren?')) return;
     try {
-      await api('/stack-moves/'+id+'/finish','POST',{confirm:true,applicationChecked:true});
+      await api('/stack-moves/'+id+'/finish','POST',{confirm:true,applicationChecked:true,publish});
     } catch(error) {
       await showMove(id);
       throw error;
@@ -4038,15 +4055,16 @@ async function stackMovePanel(stack, parent = root) {
     const move=await api('/stack-moves/'+id);if(!card.isConnected)return;
     result.replaceChildren(node('h3',move.source+' → '+move.target),node('p',labels[move.state] || 'Onbekende status','tag neutral'));
     result.append(table(['Overdracht','Gegevens'],[['Repositorycommit',move.sha.slice(0,12)],['Named volumes',move.volumes.map(volume=>volume.name+' · '+Math.ceil(volume.bytes/1048576)+' MiB').join(', ') || 'Geen'],['Omgevingsvariabelen',move.environmentKeys.join(', ') || 'Geen']]));
+    if (move.routeDomain) result.append(node('p','https://'+move.routeDomain+(move.routeExposure === 'external' ? ' wordt bij afronding extern bereikbaar.' : ' blijft intern bereikbaar.'),'monitoring-warning'));
     if (move.firewall) result.append(node('p',firewallRuleText(move.firewall),'monitoring-warning'));
     if(move.state==='failed' && move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
     if(move.state==='planned')result.append(button('Verhuizing uitvoeren',async()=>{if(!confirm('Bronstack stoppen en met downtime verhuizen naar '+move.target+'? Alleen data in de getoonde named volumes worden gekopieerd.'))return;await api('/stack-moves/'+id+'/execute','POST',{confirm:true,downtimeAccepted:true});await showMove(id);},'primary'));
     if(move.state==='awaiting_verification'){
       result.append(node('p','Doeldeployment: '+(({finished:'Geslaagd',failed:'Mislukt',queued:'In wachtrij',in_progress:'Bezig',unknown:'Onbekend'})[move.deploymentStatus] || 'Bezig'),'muted'),button('Doelstatus vernieuwen',()=>showMove(id)),button('Doeldeploymentlog',async()=>{const details=await api('/stack-moves/'+id+'/logs');openStackLogs(stack.name+' · doel',details.logs);}));
       const link=node('a','Doelapplicatie controleren ↗','button');link.href=move.targetUrl;link.target='_blank';link.rel='noopener noreferrer';result.append(link);
-      result.append(button('Doel gecontroleerd · verhuizing afronden',async()=>{if(!confirm('Heb je de applicatie en data op de doelserver gecontroleerd? Olympra schakelt de stackkoppeling nu om. Eventuele DNS pas je apart aan.'))return;await finishMove(id);},'primary'));
+      result.append(button('Doel gecontroleerd · verhuizing afronden',async()=>{if(!confirm('Heb je de applicatie en data op de doelserver gecontroleerd? Olympra schakelt de stackkoppeling nu om. Eventuele DNS pas je apart aan.'))return;await finishMove(id, move);},'primary'));
     }
-    if(move.state==='finalizing_route')result.append(node('p','De route kan al naar de doelstack wijzen. Olympra controleert het doel en bevestigt dezelfde routewissel opnieuw.'),button('Routewissel hervatten',()=>finishMove(id),'primary'));
+    if(move.state==='finalizing_route')result.append(node('p','De route kan al naar de doelstack wijzen. Olympra controleert het doel en bevestigt dezelfde routewissel opnieuw.'),button('Routewissel hervatten',()=>finishMove(id, move),'primary'));
     if(['failed','awaiting_verification','finalizing_route','recovering_source'].includes(move.state))result.append(button('Doel stoppen en oorspronkelijke bron hervatten',async()=>{if(!confirm('Doel stoppen en de oorspronkelijke brondata hervatten? Nieuwe wijzigingen op het doel worden niet teruggekopieerd. Doeldata blijven wel bewaard.'))return;await recoverMove(id);}));
     if(move.state==='verifying_source')result.append(button('Bronstatus opnieuw controleren',()=>recoverMove(id)));
     if(!['planned','completed','cancelled','failed','awaiting_verification','verifying_source','finalizing_route','recovering_source'].includes(move.state))setTimeout(()=>{if(card.isConnected)showMove(id).catch(error=>notice(error.message));},5000);
@@ -4122,8 +4140,8 @@ async function stackRoutingPanel(data, direct = false, parent = root) {
     section.append(node('p','Olympra past het domein toe zodra Coolify bevestigt dat de stack draait.','muted'));
   }
   if(data.routing){const route=data.routing;if(route.url){const link=node('a',route.domain+' ↗','button');link.href=route.url;link.target='_blank';link.rel='noopener noreferrer';section.append(link);}
-    if(data.canManage&&!data.maintenance){const options=append(node('details',undefined,'stack-route-edit'),node('summary','Routering wijzigen'));options.open=route.state!=='configured';section.append(options);const fields=node('div',undefined,'grid');options.append(fields);const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],route.exposure);const publish=field(fields,'Externe publicatie bevestigen','','checkbox');options.append(button('Beschikbaarheid toepassen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:route.domain,exposure:exposure.value,publish:publish.checked});await stackPage(data.id,direct?0:2);notice('Beschikbaarheid opgeslagen. Controleer de bevestigde routestatus.');},'primary'),button(route.state==='configured'?'Route opnieuw toepassen':'Route toepassen',async()=>{await api('/stacks/'+data.id+'/domain/apply','POST',{});await stackPage(data.id,direct?0:2);notice('Routebestand bevestigd. Controleer de applicatie afzonderlijk.');}));}}
-  else if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const domain=field(fields,'Domein','');const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(section,'Externe publicatie bevestigen','','checkbox');section.append(button('Domein vastleggen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:domain.value,exposure:exposure.value,publish:publish.checked});await stackPage(data.id,direct?0:2);notice(direct?'Domein vastgelegd. Olympra past de route toe zodra Coolify de draaiende stack bevestigt.':'Domein vastgelegd. De volgende geslaagde deployment past de route toe.');},'primary'));}
+    if(data.canManage&&!data.maintenance){const options=append(node('details',undefined,'stack-route-edit'),node('summary','Routering wijzigen'));options.open=route.state!=='configured';section.append(options);const fields=node('div',undefined,'grid');options.append(fields);const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],route.exposure);const publish=field(fields,'Externe publicatie bevestigen','','checkbox');if(data.internalTest){exposure.options[1].disabled=true;publish.closest('.field').hidden=true;}options.append(button('Beschikbaarheid toepassen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:route.domain,exposure:exposure.value,publish:publish.checked});await stackPage(data.id,direct?0:2);notice('Beschikbaarheid opgeslagen. Controleer de bevestigde routestatus.');},'primary'),button(route.state==='configured'?'Route opnieuw toepassen':'Route toepassen',async()=>{await api('/stacks/'+data.id+'/domain/apply','POST',{});await stackPage(data.id,direct?0:2);notice('Routebestand bevestigd. Controleer de applicatie afzonderlijk.');}));}}
+  else if(data.canManage&&!data.maintenance){const fields=node('div',undefined,'grid');section.append(fields);const domain=field(fields,'Domein','');const exposure=selectInput(fields,'Beschikbaarheid',[['internal','Alleen intern'],['external','Extern via Cloudflare']],'internal');const publish=field(section,'Externe publicatie bevestigen','','checkbox');if(data.internalTest){exposure.options[1].disabled=true;publish.closest('.field').hidden=true;}section.append(button('Domein vastleggen',async()=>{await api('/stacks/'+data.id+'/domain','PUT',{domain:domain.value,exposure:exposure.value,publish:publish.checked});await stackPage(data.id,direct?0:2);notice(direct?'Domein vastgelegd. Olympra past de route toe zodra Coolify de draaiende stack bevestigt.':'Domein vastgelegd. De volgende geslaagde deployment past de route toe.');},'primary'));}
   const help=append(node('details'),node('summary','Internetoegang en interne DNS'));section.append(help);
   help.append(node('p','Intern gebruikt een eigen Traefik-ingang buiten de tunnel; interne DNS of hosts moet naar het LAN-adres van Traefik wijzen. Houd ook de VM-poorten en interne proxy-ingang buiten WAN/NAT. Extern vraagt expliciete publicatie. De website regelt haar eigen aanmelding. Olympra-rechten gelden voor stackbeheer.','muted'));
   help.append(node('p','Routebestand bevestigd is geen bereikbaarheidstest. Bij een mislukte wijziging kan de oude route nog gelden. Verhuizen behoudt het domein en de beschikbaarheidskeuze.','muted'));
@@ -4193,9 +4211,11 @@ async function routingSettingsPage(edge = 'default') {
     port.value = String(selected.port);
   });
   const enabled=field(section,'Domeinroutering inschakelen','','checkbox');enabled.checked=data.enabled;const allowExternal=field(section,'Externe publicatie van stacks toestaan','','checkbox');allowExternal.checked=data.allowExternal;
+  const promote = field(section,'Test alleen intern via HTTPS en bij verhuizing naar Productie extern publiceren','','checkbox');
+  promote.checked=Boolean(data.publishOnProductionMove);
   section.append(node('p', data.externalOnly ? 'Deze koppeling publiceert via Cloudflare. Zet de stack op intern om de externe Traefik-route in te trekken.' :
     'Sla een handmatige koppeling eerst uitgeschakeld op en test SSH voordat je routering inschakelt. Zet een stack op intern om externe publicatie te stoppen.', 'muted'));
-  section.append(button('Routinginstellingen opslaan',async()=>{await api('/routing/settings','POST',{edge,enabled:enabled.checked,host:host.value,port:Number(port.value),baseDomain:base.value.trim().toLowerCase(),entryPoint:entrypoint.value,internalEntryPoint:internalEntry.value,internalPort:Number(internalPort.value),internalScheme:internalScheme.value,allowExternal:allowExternal.checked,hostKey:hostKey.value.trim()});notice('Routinginstellingen opgeslagen.');await routingSettingsPage(edge);},'primary'),button('Opgeslagen SSH-koppeling testen',async()=>{const result=await api('/routing/test','POST',{edge});notice(result.message);await routingSettingsPage(edge);}));
+  section.append(button('Routinginstellingen opslaan',async()=>{await api('/routing/settings','POST',{edge,enabled:enabled.checked,host:host.value,port:Number(port.value),baseDomain:base.value.trim().toLowerCase(),entryPoint:entrypoint.value,internalEntryPoint:internalEntry.value,internalPort:Number(internalPort.value),internalScheme:internalScheme.value,allowExternal:allowExternal.checked,publishOnProductionMove:promote.checked,hostKey:hostKey.value.trim()});notice('Routinginstellingen opgeslagen.');await routingSettingsPage(edge);},'primary'),button('Opgeslagen SSH-koppeling testen',async()=>{const result=await api('/routing/test','POST',{edge});notice(result.message);await routingSettingsPage(edge);}));
   const key=panel('Beperkte routingsleutel');root.append(key);if(data.publicKey){const code=node('pre',data.publicKey);code.style.whiteSpace='pre-wrap';code.style.overflowWrap='anywhere';key.append(code);}else key.append(button('Routingsleutel aanmaken',async()=>{await api('/routing/key','POST',{});await routingSettingsPage(edge);}));
   key.append(node('p','De private sleutel blijft op de hub. Gebruik de getoonde publieke sleutel bij ops/install-routing-edge.sh op jullie aparte VM. Zie de README voor het installatiecommando en de Docker-mount. Neem de hostkey over vanuit een vertrouwde VM-console.','muted'));
   const cf=panel('Cloudflare-tunnelroute');root.append(cf);cf.append(node('span',data.cloudflareReady?(data.cloudflare?.hostname || data.cloudflare?.wildcard || 'Cloudflare-route')+' bevestigd':'Cloudflare-route nog niet bevestigd','tag neutral'));

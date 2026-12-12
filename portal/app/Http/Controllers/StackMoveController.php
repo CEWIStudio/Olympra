@@ -10,6 +10,7 @@ use App\Models\StackMove;
 use App\Services\CoolifyClient;
 use App\Services\StackMover;
 use App\Services\StackReservations;
+use App\Services\StackRouting;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -26,12 +27,12 @@ class StackMoveController extends Controller
     private function shape(StackMove $move): array
     {
         $plan = $move->plan;
-        $routing = app(\App\Services\StackRouting::class);
+        $routing = app(StackRouting::class);
         $stack = Application::findOrFail($move->application_id);
         $target = ManagedServer::findOrFail($move->target_id);
 
         return ['id' => $move->id, 'state' => $move->state, 'source' => ManagedServer::findOrFail($move->source_id)->name,
-            'target' => $target->name, 'sha' => $plan['sha'],
+            'target' => $target->name, 'sha' => $plan['sha'], 'routeExposure' => $plan['routeExposure'] ?? null, 'routeDomain' => $plan['routeDomain'] ?? null,
             'volumes' => array_map(fn ($volume) => ['name' => $volume['suffix'], 'bytes' => $volume['bytes']], $plan['volumes']['volumes']),
             'environmentKeys' => array_column($plan['environment'], 'key'), 'result' => $move->result,
             'targetUrl' => 'http://'.$target->host.':'.$move->target_port,
@@ -118,6 +119,9 @@ class StackMoveController extends Controller
         $this->admin($request);
         $request->validate(['confirm' => 'required|accepted', 'applicationChecked' => 'required|accepted']);
         $move = StackMove::findOrFail($id);
+        if (($move->plan['routeExposure'] ?? null) === 'external') {
+            $request->validate(['publish' => 'required|accepted']);
+        }
         Cache::lock('stack-move-finalize:'.$id, 1900)->block(2, fn () => $mover->finish($move->fresh(), $request->user()));
         AuditEvent::record($request->user()->subject, 'stack.move.completed', $move->id);
 

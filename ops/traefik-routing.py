@@ -98,7 +98,10 @@ def handle(payload, config):
             require(current is None)
             # Establish ownership before publishing a route for the first time.
             atomic(metadata, json.dumps(record).encode(), 0o600)
-        if current != checksum:
+        # An empty HTTP section invalidates the entire Traefik file provider.
+        if not document['http']:
+            route.unlink(missing_ok=True)
+        elif current != checksum:
             atomic(route, content, 0o644)
         if previous and previous != record:
             atomic(metadata, json.dumps(record).encode(), 0o600)

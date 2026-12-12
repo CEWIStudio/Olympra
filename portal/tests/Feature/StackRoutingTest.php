@@ -308,6 +308,37 @@ class StackRoutingTest extends TestCase
         $this->assertSame(2, $route->fresh()->sequence);
     }
 
+    public function test_test_domain_is_private_until_production_cutover_and_private_again_on_recovery(): void
+    {
+        $routing = app(StackRouting::class);
+        $edge = [...$routing->settings(), 'internalScheme' => 'https', 'internalPort' => 443, 'publishOnProductionMove' => true];
+        $edge['verified'] = $routing->fingerprint($edge);
+        Setting::saveCurrent([...Setting::current(), 'routing' => $edge]);
+        $admin = $this->actor('admin');
+        $app = $this->stack($admin);
+        $source = ManagedServer::findOrFail($app->server_id);
+        $target = ManagedServer::findOrFail($this->stack($admin, '192.168.40.24')->server_id);
+        $target->update(['coolify' => [...$target->coolify, 'environment' => 'productie']]);
+        $domain = 'portal.apps.example.test';
+        $this->actingAs($admin)->putJson('/api/stacks/'.$app->id.'/domain', ['domain' => $domain, 'exposure' => 'external', 'publish' => true])->assertUnprocessable();
+        $route = $routing->reserve($app, $domain);
+        $this->assertSame('https://portal.apps.example.test', $routing->shape($app)['url']);
+        $routing->assertMoveEdge($app, $target);
+        $this->assertSame('internal', $route->fresh()->exposure);
+        $move = StackMove::create(['application_id' => $app->id, 'source_id' => $source->id, 'target_id' => $target->id, 'target_port' => $app->port,
+            'user_id' => $admin->id, 'state' => 'awaiting_verification', 'plan' => ['routeExposure' => 'external', 'routeDomain' => $domain]]);
+        $this->postJson('/api/stack-moves/'.$move->id.'/finish', ['confirm' => true, 'applicationChecked' => true])->assertUnprocessable();
+        $this->mock(RoutingTransport::class)->shouldReceive('send')->twice()
+            ->andReturnUsing(fn ($settings, $payload) => $this->ack($payload));
+        $routing->apply($app, $target, $move);
+        $this->assertSame('external', $route->fresh()->applied_exposure);
+        $this->assertSame($target->host, $route->fresh()->applied_host);
+        $routing->apply($app, $source, $move->fresh(), restoreSource: true);
+        $this->assertSame('internal', $route->fresh()->applied_exposure);
+        $this->assertSame($source->host, $route->fresh()->applied_host);
+        $this->assertSame($domain, $route->fresh()->domain);
+    }
+
     public function test_interrupted_route_cutover_can_be_resumed_without_allocating_a_new_sequence(): void
     {
         $admin = $this->actor('admin');

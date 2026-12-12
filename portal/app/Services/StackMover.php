@@ -70,6 +70,8 @@ class StackMover
         $environment = $this->environments($app, $safety);
         $move = StackMove::create(['application_id' => $app->id, 'source_id' => $app->server_id, 'target_id' => $target->id, 'target_port' => $app->port, 'user_id' => $actor->id, 'state' => 'planned',
             'plan' => ['origin' => $this->client->origin(), 'fingerprint' => $this->fingerprint($app), 'sourceUuid' => $app->provider_uuid,
+                'routeExposure' => app(StackRouting::class)->moveExposure($app, $target),
+                'routeDomain' => StackRoute::find($app->id)?->domain,
                 'sourceHost' => ManagedServer::findOrFail($app->server_id)->host, 'targetHost' => $target->host,
                 'sha' => $sha, 'config' => $app->provider_data, 'environment' => $environment, 'volumes' => $snapshot,
                 'automatic' => $app->auto_deploy, 'safety' => $safety, 'expiresAt' => now()->addMinutes(15)->toIso8601String()]]);
@@ -158,8 +160,15 @@ class StackMover
         abort_unless(($remote['description'] ?? '') === 'Olympra managed '.$move->application_id
             && ($remote['destination']['server']['uuid'] ?? '') === $target->coolify['uuid']
             && str_starts_with($remote['status'] ?? '', 'running') && ! str_contains($remote['status'], 'unhealthy'), 409, 'Controleer eerst de doelstack; status of identiteit is niet bevestigd.');
-        app(StackRouting::class)->apply($app, $target, $move);
+        $routing = app(StackRouting::class);
+        $exposure = $routing->moveExposure($app, $target);
+        if (array_key_exists('routeExposure', $plan)) {
+            abort_unless($plan['routeExposure'] === $exposure && ($plan['routeDomain'] ?? null) === StackRoute::find($app->id)?->domain, 409, 'Het domein of de bereikbaarheid wijkt af van het verhuisplan.');
+        } else {
+            abort_if($exposure === 'external' && $routing->internalTest(ManagedServer::findOrFail($move->source_id)), 409, 'Dit oude plan bevat geen goedgekeurde externe publicatie.');
+        }
         $images = $this->volumes->observedImages($target, $plan['targetUuid']);
+        $routing->apply($app, $target, $move);
         DB::transaction(function () use ($move, $plan, $actor, $remote, $images): void {
             $app = Application::query()->lockForUpdate()->findOrFail($move->application_id);
             abort_unless($app->server_id === $move->source_id && $app->provider_uuid === $plan['sourceUuid'], 409, 'De oorspronkelijke stackkoppeling is gewijzigd.');

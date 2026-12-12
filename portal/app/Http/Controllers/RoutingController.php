@@ -104,7 +104,7 @@ class RoutingController extends Controller
         abort_unless($request->user()->isSuperUser(), 403);
         $edge = $this->edge($request);
         $values = $request->validate(['enabled' => 'required|boolean', 'host' => 'required|ipv4', 'port' => 'required|integer|min:1|max:65535',
-            'allowExternal' => 'required|boolean', 'internalPort' => 'required|integer|min:1|max:65535|not_in:8088', 'internalScheme' => 'required|in:http,https',
+            'publishOnProductionMove' => 'sometimes|boolean', 'allowExternal' => 'required|boolean', 'internalPort' => 'required|integer|min:1|max:65535|not_in:8088', 'internalScheme' => 'required|in:http,https',
             'internalEntryPoint' => ['required', 'different:entryPoint', 'regex:/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/D'],
             'hostKey' => ['required', 'string', 'regex:/^ssh-ed25519 [A-Za-z0-9+\/]{40,200}={0,3}$/D'],
             'entryPoint' => ['required', 'regex:/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/D'],
@@ -113,6 +113,8 @@ class RoutingController extends Controller
         $values['internalPort'] = (int) $values['internalPort'];
         Cache::lock('stack-reservation', 20)->block(2, fn () => Cache::lock('edge-routing-write', 180)->block(2, function () use ($values, $routing, $edge): void {
             $old = $routing->settings($edge);
+            $values['publishOnProductionMove'] ??= $old['publishOnProductionMove'] ?? false;
+            abort_if($values['publishOnProductionMove'] && (! empty($old['externalOnly']) || $values['internalScheme'] !== 'https' || $values['internalPort'] !== 443), 422, 'Gebruik voor Test interne HTTPS op poort 443.');
             if (! empty($old['externalOnly'])) {
                 $values['externalOnly'] = true;
                 $values['externalPort'] = $old['externalPort'];

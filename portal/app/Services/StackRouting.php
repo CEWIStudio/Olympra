@@ -54,6 +54,7 @@ class StackRouting
     public function active(bool $external = false, ?string $environment = null): array
     {
         $settings = $this->settings($this->edgeFor($environment));
+        abort_if($external && $environment === 'test' && ! empty($settings['publishOnProductionMove']), 422, 'Test is uitsluitend intern bereikbaar. Verhuis naar Productie om extern te publiceren.');
         abort_unless($settings['enabled'] && (! $external || ($settings['allowExternal'] && $settings['cloudflareReady'])) && hash_equals($settings['verified'], $this->fingerprint($settings)), 422,
             'Test en activeer eerst centrale domeinroutering. Extern vereist ook toestemming en een bevestigde Cloudflare-wildcard.');
 
@@ -108,19 +109,44 @@ class StackRouting
         }
         $settings = $this->settings($this->edgeFor($this->environmentFor($app)));
         $url = $route->exposure === 'external' ? 'https://'.$route->domain
-            : (empty($settings['externalOnly']) ? $settings['internalScheme'].'://'.$route->domain.':'.$settings['internalPort'] : null);
+            : (empty($settings['externalOnly']) ? $settings['internalScheme'].'://'.$route->domain.($settings['internalScheme'] === 'https' && (int) $settings['internalPort'] === 443 ? '' : ':'.$settings['internalPort']) : null);
 
         return ['domain' => $route->domain, 'url' => $url, 'exposure' => $route->exposure, 'appliedExposure' => $route->applied_exposure, 'state' => $route->state,
             'updatedAt' => $route->updated_at->toIso8601String()];
     }
 
+    public function internalTest(ManagedServer $server): bool
+    {
+        return ($server->coolify['environment'] ?? 'test') === 'test'
+            && ! empty($this->settings($this->edgeFor('test'))['publishOnProductionMove']);
+    }
+
+    public function moveExposure(Application $app, ManagedServer $target): ?string
+    {
+        $route = StackRoute::find($app->id);
+        $source = $this->environmentFor($app);
+        $destination = $target->coolify['environment'] ?? 'test';
+        $settings = $this->settings($this->edgeFor($destination));
+        if (empty($settings['publishOnProductionMove'])) {
+            return $route?->exposure;
+        }
+        if ($source === 'test' && $destination === 'productie') {
+            abort_unless($route, 422, 'Koppel eerst een intern testdomein aan deze stack.');
+
+            return 'external';
+        }
+
+        return $route && $destination === 'test' ? 'internal' : $route?->exposure;
+    }
+
     public function assertMoveEdge(Application $app, ManagedServer $target): void
     {
+        $exposure = $this->moveExposure($app, $target);
         if ($route = StackRoute::find($app->id)) {
             $environment = $this->environmentFor($app);
             abort_unless($this->edgeFor($environment) === $this->edgeFor($target->coolify['environment'] ?? 'test'), 409,
                 'De doelomgeving gebruikt een andere Traefik-koppeling. Voor dit domein is eerst een afzonderlijke routemigratie nodig.');
-            $this->active($route->exposure === 'external', $environment);
+            $this->domain($route->domain, $exposure, $target->coolify['environment'] ?? 'test');
         }
     }
 
@@ -173,10 +199,18 @@ class StackRouting
             $server = $target ?? ManagedServer::findOrFail(Application::findOrFail($app->id)->server_id);
             $route = StackRoute::findOrFail($app->id);
             abort_if(in_array($route->state, ['withdrawing', 'withdrawn'], true), 409, 'De stackroute wordt verwijderd.');
-            $this->assertMoveEdge($app, $server);
             $environment = $server->coolify['environment'] ?? 'test';
-            $settings = $this->active($route->exposure === 'external', $environment);
-            $this->domain($route->domain, $route->exposure, $environment);
+            $exposure = $route->exposure;
+            if ($restoreSource) {
+                $exposure = $cutover?->plan['routeCutover']['sourceExposure'] ?? $exposure;
+            } elseif ($cutover !== null) {
+                $this->assertMoveEdge($app, $server);
+                $exposure = $this->moveExposure($app, $server);
+            } else {
+                $this->assertMoveEdge($app, $server);
+            }
+            $settings = $this->active($exposure === 'external', $environment);
+            $this->domain($route->domain, $exposure, $environment);
             abort_unless(($server->coolify['state'] ?? '') === 'ready' && ($server->coolify['host'] ?? '') === $server->host, 409, 'Het routingdoel wijkt af van de bevestigde Coolify-host.');
             abort_unless(filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $app->port >= 20000 && $app->port <= 40000, 422, 'Ongeldig beheerd routingdoel.');
             $intent = $cutover?->plan['routeCutover'] ?? null;
@@ -185,7 +219,7 @@ class StackRouting
                 $intent = null;
             }
             $payload = ['action' => 'apply', 'stack' => $app->id, 'sequence' => $intent['payload']['sequence'] ?? $route->sequence + 1,
-                'exposure' => $route->exposure, 'domain' => $route->domain, 'host' => $server->host, 'port' => $app->port];
+                'exposure' => $exposure, 'domain' => $route->domain, 'host' => $server->host, 'port' => $app->port];
             if ($intent !== null) {
                 abort_unless($intent['payload'] === $payload && $route->sequence === $payload['sequence'] && $intent['edge'] === $this->fingerprint($settings),
                     409, 'De vastgelegde routewissel wijkt af van de huidige route of edge. Controleer de configuratie voordat je verdergaat.');
@@ -193,16 +227,16 @@ class StackRouting
                 DB::transaction(function () use ($route, $cutover, $payload, $settings, $restoreSource): void {
                     $route->update(['sequence' => $payload['sequence'], 'state' => 'applying']);
                     if ($cutover !== null && ! $restoreSource) {
-                        $cutover->update(['state' => 'finalizing_route', 'plan' => [...$cutover->plan, 'routeCutover' => ['payload' => $payload, 'edge' => $this->fingerprint($settings)]]]);
+                        $cutover->update(['state' => 'finalizing_route', 'plan' => [...$cutover->plan, 'routeCutover' => ['sourceExposure' => $route->exposure, 'payload' => $payload, 'edge' => $this->fingerprint($settings)]]]);
                     }
                 });
             }
             try {
                 $result = app(RoutingTransport::class)->send($settings, $payload);
-                abort_unless(($result['exposure'] ?? '') === $route->exposure && ($result['stack'] ?? '') === $app->id && ($result['sequence'] ?? null) === $route->sequence
+                abort_unless(($result['exposure'] ?? '') === $exposure && ($result['stack'] ?? '') === $app->id && ($result['sequence'] ?? null) === $route->sequence
                     && ($result['port'] ?? null) === $app->port && ($result['domain'] ?? '') === $route->domain && ($result['host'] ?? '') === $server->host
                     && preg_match('/^[a-f0-9]{64}$/D', $result['checksum'] ?? ''), 502, 'De routebevestiging wijkt af van de opdracht.');
-                $route->update(['state' => 'configured', 'applied_host' => $server->host, 'applied_exposure' => $route->exposure, 'checksum' => $result['checksum']]);
+                $route->update(['state' => 'configured', 'applied_host' => $server->host, 'exposure' => $exposure, 'applied_exposure' => $exposure, 'checksum' => $result['checksum']]);
             } catch (\Throwable $error) {
                 $route->update(['state' => 'failed']);
                 throw $error;

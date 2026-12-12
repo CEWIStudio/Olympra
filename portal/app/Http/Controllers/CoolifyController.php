@@ -192,6 +192,10 @@ class CoolifyController extends Controller
         foreach (['test', 'acceptatie', 'productie'] as $environment) {
             $settings = $routing->settings($routing->edgeFor($environment));
             $routingByEnvironment[$environment] = array_intersect_key($settings, array_flip(['enabled', 'baseDomain', 'allowExternal', 'externalOnly']));
+            if ($environment === 'test' && ! empty($settings['publishOnProductionMove'])) {
+                $routingByEnvironment[$environment]['allowExternal'] = false;
+                $routingByEnvironment[$environment]['internalTest'] = true;
+            }
             if ($showFirewall && $settings['enabled']) {
                 $routingByEnvironment[$environment]['traefikHost'] = $settings['host'];
             }
@@ -200,7 +204,7 @@ class CoolifyController extends Controller
         $settings = $client->settings();
         $servers = ManagedServer::all();
         $deploymentServers = $servers->filter(fn ($server) => $server->acceptsStacksFrom($request->user()))
-            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment'],
+            ->map(fn ($server) => ['id' => $server->id, 'name' => $server->name, 'environment' => $server->coolify['environment'], 'internalTest' => $routing->internalTest($server),
                 ...($showFirewall ? ['host' => $server->host] : [])])->values();
         $setup = null;
         if ($request->user()->isSuperUser() && $deploymentServers->isEmpty()) {
@@ -256,7 +260,7 @@ class CoolifyController extends Controller
                 'destination' => $server->host, 'port' => $app->port];
         }
 
-        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'environment' => $server->coolify['environment'] ?? 'test',
+        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'internalTest' => $routing->internalTest($server), 'environment' => $server->coolify['environment'] ?? 'test',
             'source' => $config['source'] ?? 'gitlab', 'ports' => $config['ports'] ?? [], 'images' => $config['images'] ?? [],
             'repositoryProvider' => $config['repositoryProvider'] ?? 'gitlab', 'repository' => $config['repository'] ?? null,
             'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
@@ -651,6 +655,7 @@ class CoolifyController extends Controller
         abort_unless(($server->coolify['state'] ?? '') === 'ready', 422, 'Koppel de VM eerst aan Coolify.');
         abort_unless($server->acceptsStacksFrom($request->user()), 403);
         $client->assertOrigin($server->coolify);
+        abort_if(! $preview && ! $discover && empty($data['domain']) && app(StackRouting::class)->internalTest($server), 422, 'Vul de interne HTTPS-naam voor Test in.');
         if (! empty($data['domain'])) {
             $data['domain'] = app(StackRouting::class)->domain($data['domain'], $data['exposure'], $server->coolify['environment'] ?? 'test');
         }
@@ -850,6 +855,7 @@ class CoolifyController extends Controller
         if (isset($data['automaticPort'])) {
             $data['automaticPort']['host'] = $reservations->nextPort($server);
         }
+        abort_if(empty($data['domain']) && app(StackRouting::class)->internalTest($server), 422, 'Vul de interne HTTPS-naam voor Test in.');
         $config = app(DirectStack::class)->prepare($data);
         foreach (array_keys($config['ports']) as $port) {
             $reservations->assertFree($server->id, $port);
