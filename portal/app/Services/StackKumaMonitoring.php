@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Cache;
 
 class StackKumaMonitoring
 {
+    public const PATH_PATTERN = '#^/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?)?$#D';
+
     // A redirect confirms an HTTP response, not the health of its destination.
     // Do not follow arbitrary redirects from the monitored application.
     private const ACCEPTED_HTTP_CODES = ['200-299', '301', '302', '303', '307', '308'];
@@ -84,6 +86,11 @@ class StackKumaMonitoring
         }
         $route = app(StackRouting::class)->shape($app);
         $url = ($route['state'] ?? '') === 'configured' && ($route['exposure'] ?? null) === ($route['appliedExposure'] ?? null) ? ($route['url'] ?? null) : null;
+        $path = $app->monitor_path ?? '/';
+        if ($url && $path !== '/') {
+            abort_unless(strlen($path) <= 200 && preg_match(self::PATH_PATTERN, $path), 422);
+            $url = rtrim($url, '/').$path;
+        }
         $deployed = Deployment::where('application_id', $app->id)->where('action', 'deploy')->where('state', 'succeeded')->exists();
         $latest = Deployment::where('application_id', $app->id)->where('state', 'succeeded')->whereIn('action', ['deploy', 'coolify:start', 'coolify:stop', 'coolify:restart'])->latest()->orderByDesc('id')->first();
         $active = $url && $deployed && $latest?->action !== 'coolify:stop';

@@ -58,6 +58,22 @@ class StackRoutingTest extends TestCase
             'provider_data' => ['origin' => app(CoolifyClient::class)->origin(), 'branch' => 'main', 'buildPack' => 'dockercompose', 'path' => '/docker-compose.yml']]);
     }
 
+    public function test_monitor_path_is_scoped_to_stack_managers_and_stays_on_the_stack_domain(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $endpoint = '/api/stacks/'.$app->id.'/monitor-path';
+        $this->assertSame('/', $app->fresh()->monitor_path);
+        $this->actingAs($this->actor())->putJson($endpoint, ['path' => '/healthz'])->assertNotFound();
+        foreach (['//other', 'https://other', '/health/../other', '/%2f', '/?token=abc', '/'.str_repeat('a', 200)] as $path) {
+            $this->actingAs($owner)->putJson($endpoint, ['path' => $path])->assertUnprocessable();
+        }
+        foreach (['/healthz', '/healthz/readiness', '/'] as $path) {
+            $this->actingAs($owner)->putJson($endpoint, ['path' => $path])->assertOk()->assertJsonPath('monitorPath', $path);
+            $this->assertSame($path, $app->fresh()->monitor_path);
+        }
+    }
+
     private function ack(array $payload): array
     {
         return ['ok' => true, ...$payload, 'checksum' => str_repeat('c', 64)];

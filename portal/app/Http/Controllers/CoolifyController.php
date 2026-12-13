@@ -307,6 +307,7 @@ class CoolifyController extends Controller
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
             'containerPrefix' => $app->provider_data['containerPrefix'] ?? null,
             'monitoring' => app(StackKumaMonitoring::class)->status($app),
+            'monitorPath' => $app->monitor_path ?? '/',
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
@@ -1033,6 +1034,18 @@ class CoolifyController extends Controller
             'state' => $job->state, 'commit' => $job->sha, 'created' => $job->created_at->toIso8601String(),
             'entries' => $entries, 'logs' => implode("\n", array_column($entries, 'message')),
         ])->header('Cache-Control', 'no-store');
+    }
+
+    public function monitorPath(Request $request, string $id): JsonResponse
+    {
+        $app = $this->stack($request, $id, true);
+        $data = $request->validate([
+            'path' => ['required', 'string', 'max:200', 'regex:'.StackKumaMonitoring::PATH_PATTERN],
+        ]);
+        $app->update(['monitor_path' => $data['path']]);
+        AuditEvent::record($request->user()->subject, 'coolify.stack.monitor-path.updated', $id);
+
+        return response()->json(['monitorPath' => $app->monitor_path]);
     }
 
     public function containerPrefix(Request $request, string $id, CoolifyIntegration $integration): JsonResponse

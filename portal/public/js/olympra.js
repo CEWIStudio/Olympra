@@ -3794,7 +3794,34 @@ async function stackPage(id, selectedView = 0) {
   overview.append(routeSummary);
   const state=node('span',stackStatusLabel(data.status)==='Online'?'Draait':stackStatusLabel(data.status),stackStatusLabel(data.status)==='Online'?'tag':'tag neutral');overview.append(state,node('p',(data.repositoryProvider === 'github' ? 'GitHub · '+data.repository : 'GitLab-project '+data.project)+' · '+data.branch,'muted'),node('p',data.buildPack==='dockercompose'?'Docker Compose-stack':'Dockerfile-applicatie','muted'));if(data.error)overview.append(node('p',data.error,'monitoring-warning'));
   const releaseSummary = panel('Laatste deployment'); summary.prepend(releaseSummary); const releaseHeadline = node('div',undefined,'stack-release-headline'); releaseSummary.append(releaseHeadline);
-  const monitoring = panel('HTTP-bereikbaarheid'); side.append(monitoring); monitoring.append(node('p','Uptime Kuma · hoofd-URL, zonder redirects te volgen','muted')); const monitorInfo = node('div'); monitoring.append(monitorInfo);
+  const monitoring = panel('HTTP-bereikbaarheid'); side.append(monitoring);
+  const monitorInfo = node('div');
+  const monitorPath = node('p',undefined,'muted');
+  const showPath = path => { monitorPath.textContent = 'Uptime Kuma · GET '+(path || '/')+' · zonder redirects'; };
+  showPath(data.monitorPath);
+  monitoring.append(monitorPath, monitorInfo);
+  if (data.canManage && !data.maintenance && !data.deleting) {
+    const edit = append(node('details'),node('summary','Controlepad wijzigen'));
+    const path = field(edit,'Pad op het stackdomein',data.monitorPath || '/');
+    path.maxLength = 200;
+    path.placeholder = '/healthz';
+    const feedback = node('p','','muted');
+    feedback.setAttribute('role','status');
+    edit.append(node('small','Gebruik / voor de startpagina. Vul geen domein, parameters of sleutels in.','muted'),
+      button('Pad opslaan',async()=>{
+        const value = path.value.trim();
+        if (!/^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*\/?)?$/.test(value)) {
+          feedback.textContent = 'Gebruik een pad zoals /healthz of /healthz/readiness.';
+          path.focus();
+          return;
+        }
+        const result = await api('/stacks/'+id+'/monitor-path','PUT',{path:value});
+        path.value = result.monitorPath;
+        showPath(result.monitorPath);
+        feedback.textContent = 'Opgeslagen. Kuma verwerkt dit bij de volgende synchronisatie.';
+      }),feedback);
+    monitoring.append(edit);
+  }
   function showMonitoring(m) {
     const labels = {not_configured:'Niet geconfigureerd',pending:'Wacht op registratie of meting',up:'Bereikbaar',down:'Niet bereikbaar',paused:'Gepauzeerd',maintenance:'Onderhoud',unknown:'Onbekend'};
     monitorInfo.replaceChildren(node('span',labels[m?.state] || 'Onbekend',m?.state === 'up' ? 'tag' : m?.state === 'down' ? 'tag task-status task-failed' : m?.state === 'pending' ? 'tag task-status task-progress' : 'tag neutral'));

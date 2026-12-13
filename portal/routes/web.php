@@ -92,6 +92,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/stacks/repository-preview', [CoolifyController::class, 'previewRepository'])->middleware('throttle:20,1,stack-repository-preview:');
     Route::post('/stacks/repository-files', [CoolifyController::class, 'discoverRepository'])->middleware('throttle:20,1,stack-repository-files:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
+    Route::put('/stacks/{id}/monitor-path', [CoolifyController::class, 'monitorPath'])->middleware('throttle:10,1,stack-monitor-path:');
     Route::delete('/stacks/{id}', [CoolifyController::class, 'destroy'])->middleware('throttle:5,1,stack-delete:');
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);
     Route::get('/stacks/{id}/image-updates', [CoolifyController::class, 'imageUpdates']);
