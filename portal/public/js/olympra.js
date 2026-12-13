@@ -296,7 +296,14 @@ async function dashboard() {
     }) : [node('p','Er zijn nog geen servers aan je account gekoppeld.','muted')]));
   }
   async function loadHealth() {
-    const data = await api('/monitoring?summary=1');
+    let data;
+    try {
+      data = await api('/monitoring?summary=1');
+    } catch (error) {
+      if (error.name === 'AbortError' || !hero.isConnected) throw error;
+      // The status page can still be available when the summary request fails.
+      data = await api('/monitoring');
+    }
     if (!hero.isConnected) return;
     const total = Object.values(data.counts).reduce((sum,value) => sum+value,0);
     const offline = data.counts.down || 0;
@@ -306,7 +313,7 @@ async function dashboard() {
     monitoringHeadline = !data.configured ? 'Monitoring niet gekoppeld' : !data.healthy ? 'Monitoring niet actueel'
       : offline ? offline+' '+(offline===1?'monitor offline':'monitors offline') : total ? up+' van '+total+' monitors online' : 'Geen monitors gekoppeld';
     drawHeadline();
-    const rows = data.healthy ? data.monitors.filter(row => row.state === 'down' || !row.state).slice(0,4) : [];
+    const rows = data.healthy ? Object.values(data.monitors ?? {}).filter(row => row.state === 'down' || !row.state).slice(0,4) : [];
     health.body.replaceChildren(...(rows.length ? rows.map(monitor => {
       const href = monitor.applicationId ? 'stack/'+encodeURIComponent(monitor.applicationId)
         : monitor.serverId ? 'server/'+encodeURIComponent(monitor.serverId) : 'status';
@@ -324,7 +331,8 @@ async function dashboard() {
     try { await loadHealth(); }
     catch (error) {
       if (!hero.isConnected || error.name === 'AbortError') return;
-      monitoringHeadline = 'Monitoring niet bereikbaar';
+      values.get('status').textContent = '—';
+      monitoringHeadline = 'Monitorstatus ophalen mislukt';
       monitoringTone = 'attention';
       drawHeadline();
       health.body.replaceChildren(node('p',monitoringHeadline,'monitoring-warning'),button('Opnieuw proberen',refreshHealth));
@@ -2564,26 +2572,32 @@ function openKumaDialog(container,monitor,generatedAt,opener) {
 }
 function renderKumaChart(container,monitor,hours,generatedAt) {
   container.replaceChildren(append(node('div',undefined,'section-heading'),node('h3',monitor.name),node('span',kumaStateLabels[monitor.state],'monitor-state '+monitor.state)));
+  if (container.closest('.status-history')) {
+    const heading = container.firstElementChild;
+    heading.querySelector('h3').textContent = 'Meetgeschiedenis';
+  }
   const details=node('div',undefined,'kuma-chart-details');details.append(node('strong',monitor.ping===null?'Geen actuele responstijd':monitor.ping.toLocaleString('nl-NL')+' ms'),node('span',monitor.uptime24h===null?'24u-uptime niet beschikbaar':(monitor.uptime24h*100).toFixed(2)+'% uptime · 24 uur'),node('span',monitor.checkedAt?'Laatste check '+new Date(monitor.checkedAt).toLocaleString('nl-NL'):'Nog geen heartbeat'));container.append(details);
   const end=Date.parse(generatedAt || new Date().toISOString());const start=end-hours*3600000;const points=monitor.history.filter(point=>Date.parse(point.at)>=start && Date.parse(point.at)<=end);
   if(!points.length){container.append(node('p','Nog geen metingen in deze periode.'));return;}
   const ns='http://www.w3.org/2000/svg';function svgNode(name,attributes={}){const element=document.createElementNS(ns,name);for(const [key,value] of Object.entries(attributes))element.setAttribute(key,String(value));return element;}
-  const svg=svgNode('svg',{viewBox:'0 0 900 230',role:'img','aria-label':'Responstijd en beschikbaarheid van '+monitor.name});svg.classList.add('kuma-chart');const title=svgNode('title');title.textContent=monitor.name+' · '+hours+' uur';svg.append(title);
+  const plotWidth = container.closest('.status-history') ? Math.max(340,Math.round(container.clientWidth)-28) : 900;
+  const span = plotWidth - 75;
+  const svg=svgNode('svg',{viewBox:'0 0 '+plotWidth+' 230',role:'img','aria-label':'Responstijd en beschikbaarheid van '+monitor.name});svg.classList.add('kuma-chart');const title=svgNode('title');title.textContent=monitor.name+' · '+hours+' uur';svg.append(title);
   const valid=points.filter(point=>point.status===1 && Number.isFinite(point.ping));
   const peak=Math.max(0,...valid.map(point=>point.ping));
   const max=Math.max(2,Math.ceil(peak/2)*2);
-  const x=time=>55+(Date.parse(time)-start)/(end-start)*825;
+  const x=time=>55+(Date.parse(time)-start)/(end-start)*span;
   const y=ping=>155-ping/max*125;
   if(valid.length) {
     const average=valid.reduce((sum,point)=>sum+point.ping,0)/valid.length;
     container.append(node('p', 'Gemiddeld '+Math.round(average)+' ms · piek '+Math.round(peak)+' ms · '+valid.length+' meetpunten in deze periode', 'muted'));
   }
-  for(const value of valid.length ? [0,max/2,max] : []){svg.append(svgNode('line',{x1:55,x2:880,y1:y(value),y2:y(value),class:'chart-grid'}));const label=svgNode('text',{x:48,y:y(value)+4,'text-anchor':'end'});label.textContent=value+' ms';svg.append(label);}
+  for(const value of valid.length ? [0,max/2,max] : []){svg.append(svgNode('line',{x1:55,x2:55+span,y1:y(value),y2:y(value),class:'chart-grid'}));const label=svgNode('text',{x:48,y:y(value)+4,'text-anchor':'end'});label.textContent=value+' ms';svg.append(label);}
   let segment=[];let previous=null;function finish(){if(segment.length>1)svg.append(svgNode('polyline',{points:segment.join(' '),fill:'none',class:'chart-line'}));segment=[];}
   for(const point of points){const time=Date.parse(point.at);if(point.status!==1 || point.ping===null || (previous!==null && time-previous>Math.max(600000,monitor.interval*3000)))finish();if(point.status===1 && point.ping!==null){segment.push(x(point.at)+','+y(point.ping));const circle=svgNode('circle',{cx:x(point.at),cy:y(point.ping),r:2.5,class:'chart-point'});const tooltip=svgNode('title');tooltip.textContent=new Date(point.at).toLocaleString('nl-NL')+' · '+point.ping+' ms';circle.append(tooltip);svg.append(circle);}previous=time;
-    const width=Math.max(2,Math.min(300000,end-time)/(end-start)*825);const bar=svgNode('rect',{x:x(point.at),y:177,width,height:13,class:'history-state status-'+point.status});const tooltip=svgNode('title');tooltip.textContent=new Date(point.at).toLocaleString('nl-NL')+' · '+({0:'Offline',1:'Online',2:'Controle loopt',3:'Onderhoud'})[point.status];bar.append(tooltip);svg.append(bar);
+    const width=Math.max(2,Math.min(300000,end-time)/(end-start)*span);const bar=svgNode('rect',{x:x(point.at),y:177,width,height:13,class:'history-state status-'+point.status});const tooltip=svgNode('title');tooltip.textContent=new Date(point.at).toLocaleString('nl-NL')+' · '+({0:'Offline',1:'Online',2:'Controle loopt',3:'Onderhoud'})[point.status];bar.append(tooltip);svg.append(bar);
   }finish();
-  for(const [time,anchor] of [[start,'start'],[(start+end)/2,'middle'],[end,'end']]){const label=svgNode('text',{x:55+(time-start)/(end-start)*825,y:218,'text-anchor':anchor});label.textContent=new Date(time).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'});svg.append(label);}
+  for(const [time,anchor] of [[start,'start'],[(start+end)/2,'middle'],[end,'end']]){const label=svgNode('text',{x:55+(time-start)/(end-start)*span,y:218,'text-anchor':anchor});label.textContent=new Date(time).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'});svg.append(label);}
   const legend=append(node('ul',undefined,'kuma-chart-legend'), ...[
     ['up','Online'],['down','Offline'],['pending','Controle loopt'],['maintenance','Onderhoud'],['unknown','Geen meting'],
   ].map(([tone,label])=>append(node('li'),node('span',label,'monitor-state '+tone))));

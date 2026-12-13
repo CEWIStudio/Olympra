@@ -634,15 +634,6 @@ body{margin:0;background:#080f16}
 #olympra-workspace .panel .scroll td{overflow-wrap:anywhere}
 @media(max-width:550px){#olympra-workspace .list-toolbar .field{max-width:100%;width:100%}#olympra-workspace .list-toolbar{align-items:stretch}#olympra-workspace .panel h2{font-size:15px}}
 
-#olympra-workspace .status-category-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;margin:0 0 10px}
-#olympra-workspace .status-category-card{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"label count" "label hint";align-items:center;gap:2px 8px;padding:8px 12px;text-align:left;margin:0;border-radius:8px}
-#olympra-workspace .status-category-card span{grid-area:label;overflow-wrap:anywhere}
-#olympra-workspace .status-category-card strong{grid-area:count;font-size:18px;line-height:1.15;padding:0;background:none;text-align:right;font-variant-numeric:tabular-nums}
-#olympra-workspace .status-category-card small{grid-area:hint;color:var(--muted);font-size:10px;line-height:1.15;text-align:right}
-#olympra-workspace .status-category-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-#olympra-workspace .status-category-tabs button,#olympra-workspace .status-category-card{margin:0}
-#olympra-workspace .status-category-tabs [aria-pressed=true],#olympra-workspace .status-category-card[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
-#olympra-workspace .status-monitor-groups{max-height:500px;overflow:auto;margin-top:12px}
 #olympra-workspace .status-monitor-group h3{margin:12px 0 6px;color:var(--muted);font-size:12px}
 #olympra-workspace .status-monitor-group ul{max-height:none;overflow:visible;margin:0}
 
@@ -733,4 +724,39 @@ body{margin:0;background:#080f16}
   #olympra-workspace .stack-inventory-toolbar{flex-wrap:wrap}
   #olympra-workspace .stack-inventory-toolbar .field{flex-basis:100%}
   #olympra-workspace .stack-inventory-tools{width:100%;justify-content:space-between}
+}
+/* Compact status dashboard */
+#olympra-workspace .status-controls,
+#olympra-workspace .status-category-tabs,
+#olympra-workspace .status-metrics {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
+#olympra-workspace .status-controls {justify-content:space-between;margin:12px 0;gap:10px}
+#olympra-workspace .status-dashboard button {min-height:34px;padding:6px 10px;margin:0;font-size:12px;gap:6px}
+#olympra-workspace .status-controls button strong {font-size:14px;font-variant-numeric:tabular-nums}
+#olympra-workspace .status-ratio {font-size:11px;color:var(--muted);font-weight:500;margin-left:5px}
+#olympra-workspace .status-dashboard [aria-pressed=true] {border-color:var(--accent);background:#14312f;color:var(--accent)}
+#olympra-workspace .status-layout {grid-template-columns:clamp(300px,29%,510px) minmax(0,1fr);gap:12px}
+#olympra-workspace .status-layout>.panel {padding:16px}
+#olympra-workspace .status-layout h2 {margin:0;overflow-wrap:anywhere}
+#olympra-workspace .status-services input {padding:8px 10px;margin:10px 0 0}
+#olympra-workspace .status-filter-summary {margin:4px 0;font-size:12px}
+#olympra-workspace .status-monitor-groups {max-height:clamp(320px,57vh,690px);overflow:auto;scrollbar-width:thin;padding-right:4px}
+#olympra-workspace .status-monitor-group h3 {margin:6px 0;padding:4px 0}
+#olympra-workspace .status-services li+li {margin:2px 0 0}
+#olympra-workspace .status-services li button {padding:6px 9px;border-radius:6px;flex-wrap:nowrap}
+#olympra-workspace .status-services li button:not([aria-pressed=true]) {background:transparent;border-color:transparent}
+#olympra-workspace .status-services li button:hover {background:#203543}
+#olympra-workspace .status-services li strong {min-width:0;overflow-wrap:anywhere;font-weight:550}
+#olympra-workspace .status-dashboard .monitor-state {font-size:11px;padding:3px 8px}
+#olympra-workspace .status-history .section-heading {margin:0 0 10px;gap:8px;flex-wrap:wrap}
+#olympra-workspace .status-history .kuma-chart-details {gap:8px 18px;font-variant-numeric:tabular-nums}
+#olympra-workspace .status-history .kuma-chart-details strong {font-size:18px}
+#olympra-workspace .status-history .kuma-chart-panel svg {display:block;margin:4px 0 8px}
+#olympra-workspace .status-history .muted {margin:8px 0;font-size:12px}
+#olympra-workspace .status-history .kuma-chart-legend {margin-bottom:0}
+@media(max-width:850px){
+  #olympra-workspace .status-layout {grid-template-columns:minmax(0,1fr)}
+  #olympra-workspace .status-monitor-groups {max-height:235px}
+  #olympra-workspace .status-layout>.panel {padding:12px}
+  #olympra-workspace .status-controls>div {flex:1 1 100%}
+  #olympra-workspace .status-controls button {flex:auto}
 }

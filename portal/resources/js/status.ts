@@ -80,13 +80,14 @@ export function mountStatus(container: HTMLElement, options: Options) {
         }
       }
 
-      onMounted(refresh);
-      onUnmounted(() => { active = false; clearTimeout(timer); });
-      watchPostEffect(() => {
+      function redraw() {
         if (chart.value && selected.value && snapshot.value) {
           options.renderChart(chart.value, selected.value, hours.value, snapshot.value.generatedAt);
         }
-      });
+      }
+      onMounted(() => { window.addEventListener('resize', redraw); void refresh(); });
+      onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListener('resize', redraw); });
+      watchPostEffect(redraw);
 
       return () => [
         h('div', { class: 'status-toolbar' }, [
@@ -103,27 +104,29 @@ export function mountStatus(container: HTMLElement, options: Options) {
         snapshot.value?.configured ? [
           !snapshot.value.healthy ? h('p', { class: 'monitoring-warning' },
             snapshot.value.error || 'Kuma heeft geen actuele metingen.') : null,
-          h('div', {class:'status-category-cards'}, categories.filter(group => group.id !== 'other' || monitors.value.some(m=>categoryOf(m)===group.id)).map(group => {
-            const rows=monitors.value.filter(m=>categoryOf(m)===group.id);
-            const online=rows.filter(m=>m.state==='up').length;
-            return h('button',{type:'button',class:'status-category-card','aria-pressed':category.value===group.id,onClick:()=>{category.value=category.value===group.id?'':group.id;}},[
-              h('span',group.label),h('strong',{class:rows.length&&online===rows.length?'monitor-state up':'monitor-state neutral'},online+' / '+rows.length),h('small','Online')
-            ]);
-          })),
+          h('div', {class:'status-controls'}, [
           h('div',{class:'status-category-tabs',role:'group','aria-label':'Filter op categorie'},[
             h('button',{type:'button','aria-pressed':category.value==='',onClick:()=>{category.value='';}},'Alles ('+monitors.value.length+')'),
-            ...categories.filter(group=>group.id!=='other'||monitors.value.some(m=>categoryOf(m)===group.id)).map(group=>h('button',{type:'button','aria-pressed':category.value===group.id,onClick:()=>{category.value=group.id;}},group.label+' ('+monitors.value.filter(m=>categoryOf(m)===group.id).length+')'))
+            ...categories.flatMap(group => {
+              const rows = monitors.value.filter(m => categoryOf(m) === group.id);
+              if (!rows.length) return [];
+              const online = rows.filter(m => m.state === 'up').length;
+              return [h('button', {type:'button', 'aria-pressed':category.value===group.id,
+                onClick:()=>{category.value=category.value===group.id?'':group.id;}}, [
+                group.label, h('span',{class:'status-ratio'},online+'/'+rows.length+' online')
+              ])];
+            }),
           ]),
           h('div', { class: 'status-metrics', role: 'group', 'aria-label': 'Filter op status' }, stateOrder.map(state =>
             h('button', {
               type: 'button', class: ['monitoring-count', state], 'aria-pressed': filter.value === state,
               onClick: () => { filter.value = filter.value === state ? '' : state; },
             }, [h('strong', counts.value[state]), h('span', labels[state])]))),
+          ]),
           h('div', { class: 'status-layout' }, [
             h('section', { class: 'panel status-services' }, [
               h('h2', 'Monitors'),
-              h('label', { for: 'status-search' }, 'Zoek een monitor'),
-              h('input', { id: 'status-search', type: 'search', value: query.value,
+              h('input', { id: 'status-search', 'aria-label':'Zoek een monitor', placeholder:'Zoek een monitor…', type: 'search', value: query.value,
                 onInput: (event: Event) => { query.value = (event.target as HTMLInputElement).value; } }),
               h('div', { class: 'status-filter-summary' }, [
                 h('p', { class: 'muted', role: 'status' }, visible.value.length + ' van ' + categoryMonitors.value.length
@@ -135,20 +138,20 @@ export function mountStatus(container: HTMLElement, options: Options) {
                   container.querySelector<HTMLInputElement>('#status-search')?.focus();
                 } }, 'Filters wissen'),
               ]),
-              visible.value.length ? h('div',{class:'status-monitor-groups'},categories.map(group=>{
+              visible.value.length ? h('div',{class:'status-monitor-groups'},[...categories].sort((a,b)=>Number(b.id===categoryOf(visible.value[0]))-Number(a.id===categoryOf(visible.value[0]))).map(group=>{
                 const rows=visible.value.filter(monitor=>categoryOf(monitor)===group.id);
                 return rows.length?h('section',{key:group.id,class:'status-monitor-group'},[h('h3',group.label+' ('+rows.length+')'),h('ul', rows.map(monitor => h('li', { key: monitor.id },
                 h('button', {
                   type: 'button', 'aria-pressed': selected.value?.id === monitor.id,
                   onClick: () => { selectedId.value = monitor.id; },
-                }, [h('strong', monitor.name), h('span', { class: ['monitor-state', monitor.state] }, labels[monitor.state])]))))]):null;
+                }, [h('strong', monitor.name.replace(/^Olympra · /,'')), h('span', { class: ['monitor-state', monitor.state] }, labels[monitor.state])]))))]):null;
               }))
                 : h('p', { class: 'muted' }, monitors.value.length
                   ? 'Geen monitors gevonden met deze filters.' : 'Er zijn nog geen monitors aan jou toegewezen.'),
             ]),
             h('section', { class: 'panel status-history' }, selected.value ? [
               h('div', { class: 'section-heading' }, [
-                h('h2', 'Meetgeschiedenis'),
+                h('h2', selected.value.name.replace(/^Olympra · /,'')),
                 h('div', { class: 'status-period', role: 'group', 'aria-label': 'Grafiekperiode' }, [1, 6, 24].map(period =>
                   h('button', { type: 'button', 'aria-pressed': hours.value === period,
                     onClick: () => { hours.value = period; } }, period + ' uur'))),
