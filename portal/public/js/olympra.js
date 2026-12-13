@@ -3667,11 +3667,14 @@ async function stackPage(id, selectedView = 0) {
     root.append(imageUpdates, append(node('div', undefined, 'stack-detail-columns stack-dashboard-grid'), services, jobs), settings);
     addStackImageUpdates(imageUpdates, data);
     if (data.canBuildImage && data.images.length && !data.maintenance) {
-      const build = panel('Bijwerken vanuit Git');
+      const linked = data.images.some(image => data.imageRepositories?.[image.service]?.url);
+      const build = append(node('details', undefined, 'panel'),
+        node('summary', linked ? 'Eigen image bouwen uit gekoppelde Git-bron' : 'Optioneel · Eigen image bouwen vanuit Git'),
+        node('p','Deze stack gebruikt Docker-images. Voor een gewone image-update is geen Git-koppeling nodig. Gebruik deze optie alleen om zelf een image te bouwen op Test.','muted'));
       const inputs = node('div', undefined, 'grid');
       const service = selectInput(inputs, 'Service', data.images.map(image => [image.service, image.service]), data.images[0].service);
       const repositoryUrl = field(inputs, 'Repository-URL', '', 'url');
-      const repositoryToken = field(inputs, 'GitHub-token (leeg om de opgeslagen koppeling te gebruiken)', '', 'password');
+      const repositoryToken = field(inputs, 'GitHub-token (optioneel voor een privébron)', '', 'password');
       repositoryToken.autocomplete = 'new-password';
       const branch = field(inputs, 'Branch', 'main');
       const context = field(inputs, 'Buildmap', '.');
@@ -3684,6 +3687,7 @@ async function stackPage(id, selectedView = 0) {
       const loadRepository = () => {
         const saved = data.imageRepositories?.[service.value];
         repositoryUrl.value = saved?.url ?? '';
+        repositoryToken.placeholder = saved?.url ? 'Leeg laten voor de bestaande koppeling' : 'Niet nodig voor een openbare bron';
         repositoryToken.value = '';
         branch.value = saved?.branch ?? 'main';
         context.value = saved?.context ?? '.';

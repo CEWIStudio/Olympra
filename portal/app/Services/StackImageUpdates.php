@@ -200,26 +200,42 @@ class StackImageUpdates
         $base = 'https://hub.docker.com/v2/repositories/'.$repository.'/tags';
         $tags = [];
         $complete = false;
+        $platforms = [];
+        $key = $this->digestKey($base, $digest);
+        $previous = Cache::get($key);
         for ($page = 1; $page <= 4; $page++) {
-            [$list] = $this->json($this->get($base, ['page_size' => 100, 'page' => $page], null, $deadline), $deadline);
+            [$list] = $this->json($this->get($base, ['page_size' => 100, 'page' => $page], null, $deadline), $deadline, 1048576);
             foreach ($list['results'] ?? [] as $row) {
                 if (is_string($row['name'] ?? null) && preg_match('/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/D', $row['name'])) {
                     $tags[$row['name']] = array_filter([$row['digest'] ?? null, ...array_column($row['images'] ?? [], 'digest')]);
+                    if (preg_match(self::VERSION, $row['name'])) {
+                        $platforms[$row['name']] = $this->platformSet($row['images'] ?? []);
+                    }
                 }
             }
             $complete = empty($list['next']) && isset($list['results']);
+            // Preserve the distro and release line for pinned rolling tags.
+            foreach ($tags as $tag => $digests) {
+                if (preg_match('/^(?:alpine|ubuntu)-\d+\.\d+-latest$|^\d+-alpine$/D', $tag)
+                    && ($previous === $tag || in_array($digest, $digests, true))) {
+                    if (in_array($digest, $digests, true)) {
+                        return $this->resolved($key, $tag, array_keys($tags), true);
+                    }
+                    if ($digests) {
+                        return ['state' => 'digest', 'currentTag' => $tag];
+                    }
+                }
+            }
             if ($complete || array_filter($tags, fn (array $digests, string $tag): bool => preg_match(self::VERSION, $tag) && in_array($digest, $digests, true), ARRAY_FILTER_USE_BOTH)) {
                 break;
             }
         }
         $versions = $this->versionTags(array_keys($tags));
-        $key = $this->digestKey($base, $digest);
         foreach ([...$versions, ...self::CHANNELS] as $tag) {
             if (in_array($digest, $tags[$tag] ?? [], true)) {
                 return $this->resolved($key, $tag, array_keys($tags), $complete);
             }
         }
-        $previous = Cache::get($key);
         if (in_array($previous, self::CHANNELS, true) && isset($tags[$previous]) && $tags[$previous] !== []) {
             return ['state' => 'digest', 'currentTag' => $previous];
         }
@@ -227,7 +243,39 @@ class StackImageUpdates
             return $this->resolved($key, $previous, array_keys($tags), $complete);
         }
 
+        // A republished OCI index can change only its attestations. Require a unique
+        // version with exactly the same runnable manifests on every platform.
+        if ($complete && array_filter($platforms)) {
+            [$registry, $token] = $this->registryAccess(['registry' => 'docker.io', 'repository' => $repository], $deadline);
+            [$index, $headers] = $this->json($this->get($registry.'/manifests/'.$digest, [], $token, $deadline), $deadline);
+            $pinned = $this->platformSet($index['manifests'] ?? []);
+            $matches = array_keys($platforms, $pinned, true);
+            if ($headers['Docker-Content-Digest'] === $digest && $pinned && count($matches) === 1) {
+                return $this->resolved($key, $matches[0], array_keys($tags), true);
+            }
+        }
+
         return ['state' => 'unknown'];
+    }
+
+    private function platformSet(array $images): array
+    {
+        $set = [];
+        foreach ($images as $image) {
+            $platform = $image['platform'] ?? $image;
+            $os = $platform['os'] ?? '';
+            $arch = $platform['architecture'] ?? '';
+            if ($os === 'unknown' && $arch === 'unknown') {
+                continue;
+            }
+            if (! $os || ! $arch || ! preg_match('/^sha256:[a-f0-9]{64}$/D', $image['digest'] ?? '')) {
+                return [];
+            }
+            $set[] = $os.'/'.$arch.'/'.($platform['variant'] ?? '').'@'.$image['digest'];
+        }
+        sort($set);
+
+        return $set;
     }
 
     /** @return array{state: string, currentTag?: string, candidate?: string} */
@@ -386,7 +434,7 @@ class StackImageUpdates
     }
 
     /** @return array{0: array, 1: array{Docker-Content-Digest: ?string, Link: ?string}} */
-    private function json(Response $response, float $deadline): array
+    private function json(Response $response, float $deadline, int $limit = 262144): array
     {
         $stream = $response->toPsrResponse()->getBody();
         try {
@@ -394,7 +442,7 @@ class StackImageUpdates
                 throw new \RuntimeException('Registry gaf geen bruikbaar antwoord.');
             }
             $json = '';
-            while (! $stream->eof() && strlen($json) <= 262144) {
+            while (! $stream->eof() && strlen($json) <= $limit) {
                 if (microtime(true) >= $deadline) {
                     throw new \RuntimeException('Registry-controle heeft de tijdslimiet bereikt.');
                 }
@@ -404,7 +452,7 @@ class StackImageUpdates
                 }
                 $json .= $chunk;
             }
-            $data = strlen($json) <= 262144 ? json_decode($json, true) : null;
+            $data = strlen($json) <= $limit ? json_decode($json, true) : null;
             if (! is_array($data)) {
                 throw new \RuntimeException('Registry-antwoord was ongeldig.');
             }

@@ -119,6 +119,27 @@ class DirectStackTest extends TestCase
         $this->assertSame('succeeded', $job->fresh()->state);
     }
 
+    public function test_republished_index_requires_the_same_runnable_manifests(): void
+    {
+        $digest = 'sha256:'.str_repeat('a', 64);
+        $platform = 'sha256:'.str_repeat('b', 64);
+        $pin = ['service' => 'dns', 'reference' => 'example/dns@'.$digest];
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://hub.docker.com/v2/repositories/example/dns/tags*' => Http::response(['results' => [
+                ['name' => '15.2.0', 'images' => [['os' => 'linux', 'architecture' => 'amd64', 'digest' => $platform]]],
+                ['name' => '15.6.2', 'digest' => 'sha256:'.str_repeat('c', 64)],
+            ]]),
+            'https://auth.docker.io/token*' => Http::response(['token' => 'fixture']),
+            'https://registry-1.docker.io/v2/example/dns/manifests/*' => Http::response(['manifests' => [
+                ['platform' => ['os' => 'linux', 'architecture' => 'amd64'], 'digest' => $platform],
+            ]], 200, ['Docker-Content-Digest' => $digest]),
+        ]);
+        $result = app(StackImageUpdates::class)->check([$pin], [])[0];
+        $this->assertSame('15.2.0', $result['currentTag']);
+        $this->assertSame('15.6.2', $result['candidate']);
+    }
+
     public function test_pinned_digests_find_stable_tags_and_remember_a_verified_channel(): void
     {
         $pinned = 'sha256:'.str_repeat('a', 64);
