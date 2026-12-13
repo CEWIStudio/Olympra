@@ -13,6 +13,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->trustProxies(at: '*');
+        $middleware->web(append: [\App\Http\Middleware\RequireFactor::class]);
         $middleware->redirectGuestsTo('/login');
         $middleware->web(prepend: [\App\Http\Middleware\ApplyPublicUrl::class]);
         $middleware->validateCsrfTokens(except: ['hooks/gitlab/*']);

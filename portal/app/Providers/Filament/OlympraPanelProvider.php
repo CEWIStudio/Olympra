@@ -41,7 +41,7 @@ class OlympraPanelProvider extends PanelProvider
             ->renderHook(PanelsRenderHook::HEAD_END, fn () => view('filament.branding'))
             ->renderHook(PanelsRenderHook::AUTH_LOGIN_FORM_BEFORE, fn () => view('auth.authentik-button'))
             ->middleware([ApplyPublicUrl::class, EncryptCookies::class, AddQueuedCookiesToResponse::class, StartSession::class,
-                AuthenticateSession::class, ShareErrorsFromSession::class, ValidateCsrfToken::class, SubstituteBindings::class,
+                \App\Http\Middleware\RequireFactor::class, AuthenticateSession::class, ShareErrorsFromSession::class, ValidateCsrfToken::class, SubstituteBindings::class,
                 DisableBladeIconComponents::class, DispatchServingFilamentEvent::class])
             ->authMiddleware([Authenticate::class, RefreshIdentity::class], isPersistent: true);
     }

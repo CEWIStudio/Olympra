@@ -13,7 +13,7 @@ class LocalPasswordReset
             'is_active' => true,
             'local_login_enabled' => true,
             static function (Builder $query) use ($lock): void {
-                $query->whereNull('authentik_subject')->where('subject', 'not like', 'authentik:%');
+                $query->where('subject', '!=', 'local:breakglass')->whereNull('authentik_subject')->where('subject', 'not like', 'authentik:%');
                 if ($lock) {
                     $query->lockForUpdate();
                 }

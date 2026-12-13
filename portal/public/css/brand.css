@@ -71,3 +71,34 @@
         background-position: center, 35% center, center;
     }
 }
+
+/* Slow camera move and two cloud banks in front of the observatory. */
+.fi-simple-layout { isolation:isolate;position:relative; }
+@media(prefers-reduced-motion:no-preference) {
+ .fi-simple-layout::before,.fi-simple-layout::after {
+    content:"";position:fixed;inset:-6%;pointer-events:none;z-index:-1;
+ }
+ .fi-simple-layout::before {
+    background:inherit;animation:observatory-view 105s ease-in-out infinite alternate;
+ }
+ .fi-simple-layout::after {
+    inset:30% -25% -10%;filter:blur(16px);
+    background:radial-gradient(ellipse 32% 8% at 31% 50%,#b1ceee2e,transparent),
+      radial-gradient(ellipse 26% 12% at 43% 58%,#8ca9cd33,transparent),
+      radial-gradient(ellipse 32% 17% at 12% 63%,#b6d2e338,transparent);
+    animation:observatory-fog 82s ease-in-out infinite alternate;
+ }
+ @keyframes observatory-view {
+    from { transform:translate3d(-2%,1%,0) scale(1.015) }
+    to { transform:translate3d(2%,-1%,0) scale(1.085) }
+ }
+ @keyframes observatory-fog {
+    from { transform:translate3d(-9%,3%,0);opacity:.52 }
+    to { transform:translate3d(10%,-3%,0);opacity:1 }
+ }
+ .fi-simple-layout:has(.ambient-pause:checked)::before,
+ .fi-simple-layout:has(.ambient-pause:checked)::after { animation-play-state:paused }
+}
+.ambient-switch { position:fixed;bottom:1rem;left:1rem;background:#081427dc;color:#f2faff;font-size:12px;padding:7px 12px;border-radius:20px;cursor:pointer;display:flex;align-items:center;gap:8px }
+@media(prefers-reduced-motion:reduce){.ambient-switch{display:none}}
+@media(max-width:640px){.ambient-switch{position:static;width:fit-content;margin:0 auto 8px}}

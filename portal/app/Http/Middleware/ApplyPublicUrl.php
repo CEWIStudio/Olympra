@@ -13,6 +13,9 @@ class ApplyPublicUrl
     public function handle(Request $request, Closure $next): Response
     {
         $publicUrl = Setting::current()['publicUrl'] ?? '';
+        if (\App\Services\AccessPolicy::local($request)) {
+            $publicUrl = 'https://'.$request->headers->get('host');
+        }
         if ($publicUrl === '') {
             return $next($request);
         }

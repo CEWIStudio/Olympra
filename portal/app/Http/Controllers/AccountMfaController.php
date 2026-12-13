@@ -20,6 +20,7 @@ class AccountMfaController extends Controller
     public function setup(Request $request): JsonResponse
     {
         $user = $request->user();
+        abort_if(\App\Services\AccessPolicy::active() && $user->subject === 'local:breakglass', 403);
         $this->ensureLocalLogin($user);
         abort_if($user->getAppAuthenticationSecret(), 409, 'Tweestapsverificatie is al ingeschakeld.');
         $provider = AppAuthentication::forLocalLogin();
@@ -34,6 +35,7 @@ class AccountMfaController extends Controller
 
     public function enable(Request $request): JsonResponse
     {
+        abort_if(\App\Services\AccessPolicy::active() && $request->user()->subject === 'local:breakglass', 403);
         $data = $request->validate(['password' => 'required|string|max:256', 'code' => 'required|digits:6']);
         $pending = $request->session()->get(self::SESSION_KEY);
         abort_unless(is_string($pending), 409, 'Start de MFA-configuratie opnieuw.');
@@ -58,6 +60,7 @@ class AccountMfaController extends Controller
 
             return $codes;
         });
+        $request->session()->regenerate();
         $request->session()->forget(self::SESSION_KEY);
 
         return response()->json(['recoveryCodes' => $recoveryCodes])->header('Cache-Control', 'no-store');
@@ -65,6 +68,7 @@ class AccountMfaController extends Controller
 
     public function disable(Request $request): JsonResponse
     {
+        abort_if(\App\Services\AccessPolicy::active(), 403, 'MFA is verplicht.');
         $data = $request->validate(['password' => 'required|string|max:256', 'code' => 'required|string|max:64']);
         DB::transaction(function () use ($request, $data): void {
             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);

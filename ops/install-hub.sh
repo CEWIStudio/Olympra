@@ -388,6 +388,10 @@ cat >> /etc/apache2/sites-available/olympra.conf <<EOF
   RequestHeader unset X-Forwarded-For
   RequestHeader unset X-Forwarded-Port
   RequestHeader unset X-Forwarded-Prefix
+  RequestHeader unset X-Olympra-Local
+  RequestHeader unset X-Olympra-Proof
+  IncludeOptional /etc/olympra/emergency-proxy.conf
+  RequestHeader unset X-Olympra-Route
   RequestHeader unset X-Real-IP
   RequestHeader unset Forwarded
   Header always set X-Content-Type-Options nosniff

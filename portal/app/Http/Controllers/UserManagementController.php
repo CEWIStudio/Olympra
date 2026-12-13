@@ -33,8 +33,32 @@ class UserManagementController extends Controller
 
     private function shape(User $user): array
     {
-        return ['serverIds' => ManagedServer::all()->filter(fn ($server) => in_array($user->subject, $server->subjects ?? [], true))->pluck('id')->values(),
+        return ['mfaEnabled' => (bool) $user->getAppAuthenticationSecret(), 'serverIds' => ManagedServer::all()->filter(fn ($server) => in_array($user->subject, $server->subjects ?? [], true))->pluck('id')->values(),
             'ssh' => app(PersonalSshKeys::class)->status($user), 'id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role, 'groups' => $user->groups ?? [], 'active' => $user->is_active, 'localLogin' => $user->local_login_enabled || $user->subject === 'local:breakglass', 'managedLocally' => $user->managed_locally, 'authentikLinked' => (bool) $user->authentik_subject, 'protected' => $user->subject === 'local:breakglass'];
+    }
+
+    public function emergency(Request $request): JsonResponse
+    {
+        $this->admin($request);
+        $policy = \App\Services\AccessPolicy::settings();
+        abort_unless(($policy['enforce'] ?? false) === true, 403);
+        if ($request->isMethod('PUT')) {
+            $actor = $request->user();
+            abort_if($actor->subject === 'local:breakglass', 403);
+            $data = $request->validate(['address' => 'required|ipv4', 'code' => 'required|digits:6']);
+            abort_unless(\App\Services\AccessPolicy::valid($data['address']), 422, 'Kies één privé IPv4-adres.');
+            $secret = $actor->getAppAuthenticationSecret();
+            abort_unless($secret && \App\Services\AppAuthentication::forLocalLogin()
+                ->verifyCode((string) $data['code'], $secret, shouldPreventCodeReuse: true), 403, 'Gebruik een nieuwe verificatiecode.');
+            DB::transaction(function () use ($data, $actor): void {
+                $record = Setting::lockForUpdate()->findOrFail(2);
+                $record->update(['value' => [...$record->value, 'address' => $data['address']]]);
+                AuditEvent::record($actor->subject, 'emergency.address.changed', $data['address']);
+            });
+            $policy = \App\Services\AccessPolicy::settings();
+        }
+
+        return response()->json(['address' => $policy['address'], 'host' => $policy['host']])->header('Cache-Control', 'no-store');
     }
 
     public function index(Request $request): JsonResponse

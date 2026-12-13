@@ -140,6 +140,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::get('/servers/{id}/ssh-access', [SshAccessController::class, 'access']);
     Route::get('/servers/{id}/ssh-candidates', [SshAccessController::class, 'candidates']);
     Route::put('/servers/{id}/ssh-access', [SshAccessController::class, 'saveAccess'])->middleware('throttle:10,1,ssh-access:');
+    Route::match(['get', 'put'], '/emergency', [UserManagementController::class, 'emergency'])->middleware('throttle:5,1,emergency:');
     Route::get('/me', [PortalController::class, 'me']);
     Route::post('/me/mfa/setup', [AccountMfaController::class, 'setup'])->middleware('throttle:10,1,mfa-setup:');
     Route::post('/me/mfa', [AccountMfaController::class, 'enable'])->middleware('throttle:5,1,mfa-change:');

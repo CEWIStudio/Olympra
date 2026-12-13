@@ -145,7 +145,7 @@ function setMenu(open) {
 }
 async function navigate(page) { setMenu(false); if (location.hash.slice(1) === page) await renderRoute(); else location.hash = page; }
 async function renderRoute() {
-  if (!me) return;
+  if (!me || me.enrolling) return;
   setMenu(false);
   const route = location.hash.slice(1) || 'dashboard';
   if (route === 'stacks/gitlab') { location.replace('#stacks/repository'); return; }
@@ -173,6 +173,16 @@ async function session(render = true) {
   document.querySelector('.brand').textContent = me.name;
   nav.replaceChildren();
   if (!me.actor) { location.href = '/login'; return; }
+  if (me.mandatoryMfa && me.actor.sub !== 'local:breakglass' && !me.actor.mfaEnabled) {
+    me.enrolling=true;
+    clear('Beveilig je account','Stel je authenticator in om Olympra te openen.','account');
+    const card=panel('Tweestapsverificatie'), content=node('div',undefined,'account-mfa');
+    card.classList.add('settings-form');
+    renderAccountMfa(content,me.actor);
+    card.append(content,button('Uitloggen',async()=>{await api('/logout','POST',{});location.href='/login';}));
+    root.append(card);
+    return;
+  }
   const groups = [['Werkruimte', ['dashboard', 'status', 'deployments']], ['Infrastructuur', ['servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
   for (const [label, pages] of groups) {
     const allowed = pages.filter(page => !pageInfo[page][3] || me.actor.role === 'admin'); if (!allowed.length) continue;
@@ -1444,12 +1454,14 @@ async function accountPage(section = 'profile') {
   root.append(security);
 }
 function mfaStatus(user) {
+  if(me?.mandatoryMfa && (user.protected || user.sub==='local:breakglass'))return node('span','Alleen beheer-pc','tag neutral');
   if (!user.localLogin) return node('span','Lokaal aanmelden uit','tag neutral');
   return node('span',user.mfaEnabled?'Ingeschakeld':'Uitgeschakeld',user.mfaEnabled?'tag':'tag neutral');
 }
 function renderAccountMfa(section, actor, recoveryCodes = []) {
   section.replaceChildren(mfaStatus(actor));
-  if (actor.authentikLinked) section.append(node('p','Voor aanmelden via Authentik beheer je MFA in Authentik.','muted'));
+  if(me.mandatoryMfa && actor.sub==='local:breakglass')return;
+  if (!me.mandatoryMfa && actor.authentikLinked) section.append(node('p','Voor aanmelden via Authentik beheer je MFA in Authentik.','muted'));
   if (!actor.localLogin) return;
 
   section.append(node('p','Beveilig je lokale Olympra-aanmelding met een verificatiecode uit een authenticator-app.','muted'));
@@ -1457,10 +1469,11 @@ function renderAccountMfa(section, actor, recoveryCodes = []) {
     const codes=node('ul',undefined,'mfa-recovery-codes');
     for (const code of recoveryCodes) codes.append(append(node('li'),node('code',code)));
     section.append(node('h3','Herstelcodes'),node('p','Bewaar deze codes op een veilige plek. Je ziet ze één keer en kunt elke code één keer gebruiken om aan te melden.'),codes,
-      button('Herstelcodes verbergen',()=>renderAccountMfa(section,actor)));
+      me.enrolling?button('Codes bewaard · Werkruimte openen',()=>location.reload(),'primary'):button('Herstelcodes verbergen',()=>renderAccountMfa(section,actor)));
     return;
   }
 
+  if(me.mandatoryMfa && actor.mfaEnabled)return;
   const controls=node('div',undefined,'mfa-controls');
   section.append(controls);
   const start=button(actor.mfaEnabled?'MFA uitschakelen':'Authenticator instellen',async()=>{
@@ -1566,10 +1579,28 @@ async function usersPage() {
   clear('Gebruikers','Lokale accounts, groepen en persoonlijke SSH-toegang.','users');
   const users=await api('/users');
   root.append(button('Gebruiker toevoegen',()=>navigate('users/new'),'primary'));
-  const list=panel('Alle gebruikers');root.append(list);listFilter(list,'Zoek gebruiker, e-mailadres of rol',users,user=>[user.name,user.email,user.ssh?.username,roleLabels[user.role],...user.groups].join(' '),rows=>table(['Naam','E-mailadres','SSH-account','Rol','Servertoegang','Groepen','Aanmelden','Status','Beheer'],rows.map(user=>[
+  if(me.mandatoryMfa){
+    const policy=await api('/emergency');
+    const box=node('details',undefined,'panel settings-form');
+    box.append(node('summary','Noodbeheer · '+policy.address),node('p','Alleen via https://'+policy.host+' vanaf het ingestelde LAN-adres. Een wijziging beëindigt toegang vanaf het vorige adres.'));
+    if(me.actor.sub!=='local:breakglass'){
+      const ip=field(box,'Vast IPv4-adres beheer-pc',policy.address);
+      const otp=field(box,'Nieuwe authenticatorcode','','password');
+      otp.inputMode='numeric';otp.autocomplete='one-time-code';otp.maxLength=6;
+      box.append(button('Beheeradres wijzigen',async()=>{
+        if(!confirm('Noodbeheer alleen toestaan vanaf '+ip.value.trim()+'?'))return;
+        try{
+          await api('/emergency','PUT',{address:ip.value.trim(),code:otp.value});
+          await usersPage();notice('Beheeradres gewijzigd.');
+        }finally{otp.value='';}
+      }));
+    }
+    root.append(box);
+  }
+  const list=panel('Alle gebruikers');root.append(list);listFilter(list,'Zoek gebruiker, e-mailadres of rol',users,user=>[user.name,user.email,user.ssh?.username,roleLabels[user.role],...user.groups].join(' '),rows=>table(['Naam','E-mailadres','SSH-account','Rol','Servertoegang','Groepen','Aanmelden','MFA','Status','Beheer'],rows.map(user=>[
     button(user.name,()=>navigate('users/'+user.id)),user.email,user.ssh?.username || 'Nog niet ingesteld',roleLabels[user.role] || 'Onbekend',user.role==='admin'?'Alle servers':(user.serverIds?.length || 0)+' direct'+(user.groups.length?' + groepen':''),user.groups.map(groupLabel).join(', ') || '—',
     [user.localLogin?'Lokaal':'',user.authentikLinked?'Authentik':''].filter(Boolean).join(' + ') || 'Geen',
-    node('span',user.active?'Actief':'Uitgeschakeld',user.active?'tag':'tag neutral'),append(node('div',undefined,'form-actions'),button('Bewerken',()=>navigate('users/'+user.id)),...(canDeleteUser(user)?[button('Verwijderen',()=>deleteUser(user),'danger')]:[]))
+    mfaStatus(user),node('span',user.active?'Actief':'Uitgeschakeld',user.active?'tag':'tag neutral'),append(node('div',undefined,'form-actions'),button('Bewerken',()=>navigate('users/'+user.id)),...(canDeleteUser(user)?[button('Verwijderen',()=>deleteUser(user),'danger')]:[]))
   ])));
 }
 async function userPage(id) {

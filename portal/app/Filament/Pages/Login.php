@@ -12,8 +12,14 @@ class Login extends \Filament\Auth\Pages\Login
 {
     public function authenticate(): ?LoginResponse
     {
+        if (\App\Services\AccessPolicy::active()) {
+            $this->data['remember'] = false;
+        }
         if (parent::authenticate() !== null) {
             session()->forget('url.intended');
+            if (\App\Services\AccessPolicy::active()) {
+                session()->put('factor.user', auth()->id());
+            }
             $this->redirect('/workspace');
         }
 
@@ -38,6 +44,7 @@ class Login extends \Filament\Auth\Pages\Login
     protected function getCredentialsFromFormData(array $data): array
     {
         return ['email' => strtolower(trim($data['email'])), 'password' => $data['password'], 'is_active' => true,
-            fn ($query) => $query->where(fn ($allowed) => $allowed->where('local_login_enabled', true)->orWhere('subject', 'local:breakglass'))];
+            fn ($query) => $query->when(\App\Services\AccessPolicy::active() && ! \App\Services\AccessPolicy::local(request()),
+                fn ($q) => $q->where('subject', '!=', 'local:breakglass'))->where(fn ($allowed) => $allowed->where('local_login_enabled', true)->orWhere('subject', 'local:breakglass'))];
     }
 }
