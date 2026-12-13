@@ -16,7 +16,6 @@ use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
 use Filament\Panel;
 use Filament\PanelProvider;
-use Filament\Support\Assets\Css;
 use Filament\Support\Colors\Color;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -35,7 +34,6 @@ class OlympraPanelProvider extends PanelProvider
             ->defaultThemeMode(ThemeMode::Dark)
             ->brandLogo(fn () => view('filament.brand'))
             ->favicon(fn () => Branding::publicSettings()['faviconUrl'])
-            ->assets([Css::make('olympra-brand', asset('css/brand.css').'?v='.filemtime(public_path('css/brand.css')))])
             ->brandName(fn () => Setting::current()['name'])->colors(['primary' => Color::Teal])
             ->font('Inter')->pages([Workspace::class])->sidebarCollapsibleOnDesktop()
             ->renderHook(PanelsRenderHook::HEAD_END, fn () => view('filament.branding'))
