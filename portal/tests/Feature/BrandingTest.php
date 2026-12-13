@@ -53,6 +53,13 @@ class BrandingTest extends TestCase
         $this->assertDirectoryDoesNotExist($this->directory);
     }
 
+    public function test_default_login_offers_a_pausable_orbit_scene(): void
+    {
+        $this->get('/login')->assertOk()
+            ->assertSee('/js/orbits.js?', false)
+            ->assertSee('Achtergrond pauzeren');
+    }
+
     public function test_uploaded_branding_is_persistent_public_and_used_on_login_and_tab(): void
     {
         $this->actingAs($this->admin());
@@ -74,7 +81,9 @@ class BrandingTest extends TestCase
             ->assertSee('media/'.basename($backgroundUrl), false);
         $this->get($logoUrl)->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff');
         $this->get($backgroundUrl)->assertOk();
-        $this->get('/login')->assertOk()->assertSee($logoUrl, false)->assertSee($backgroundUrl, false)->assertSee('#234abc');
+        $this->get('/login')->assertOk()->assertSee($logoUrl, false)->assertSee($backgroundUrl, false)->assertSee('#234abc')
+            ->assertDontSee('/js/orbits.js', false)
+            ->assertDontSee('Achtergrond pauzeren');
         $this->get('/branding/media/not-an-image.php')->assertNotFound();
         $this->get('/branding/media/'.str_repeat('f', 64).'.png')->assertNotFound();
     }

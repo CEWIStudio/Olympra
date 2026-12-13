@@ -72,33 +72,148 @@
     }
 }
 
-/* Slow camera move and two cloud banks in front of the observatory. */
-.fi-simple-layout { isolation:isolate;position:relative; }
-@media(prefers-reduced-motion:no-preference) {
- .fi-simple-layout::before,.fi-simple-layout::after {
-    content:"";position:fixed;inset:-6%;pointer-events:none;z-index:-1;
- }
- .fi-simple-layout::before {
-    background:inherit;animation:observatory-view 105s ease-in-out infinite alternate;
- }
- .fi-simple-layout::after {
-    inset:30% -25% -10%;filter:blur(16px);
-    background:radial-gradient(ellipse 32% 8% at 31% 50%,#b1ceee2e,transparent),
-      radial-gradient(ellipse 26% 12% at 43% 58%,#8ca9cd33,transparent),
-      radial-gradient(ellipse 32% 17% at 12% 63%,#b6d2e338,transparent);
-    animation:observatory-fog 82s ease-in-out infinite alternate;
- }
- @keyframes observatory-view {
-    from { transform:translate3d(-2%,1%,0) scale(1.015) }
-    to { transform:translate3d(2%,-1%,0) scale(1.085) }
- }
- @keyframes observatory-fog {
-    from { transform:translate3d(-9%,3%,0);opacity:.52 }
-    to { transform:translate3d(10%,-3%,0);opacity:1 }
- }
- .fi-simple-layout:has(.ambient-pause:checked)::before,
- .fi-simple-layout:has(.ambient-pause:checked)::after { animation-play-state:paused }
+.fi-simple-layout:has(> .orbit-scene) {
+    isolation: isolate;
+    position: relative;
+    overflow: clip;
+    background: radial-gradient(ellipse at 70% 66%,#103650,#060e19 68%);
 }
-.ambient-switch { position:fixed;bottom:1rem;left:1rem;background:#081427dc;color:#f2faff;font-size:12px;padding:7px 12px;border-radius:20px;cursor:pointer;display:flex;align-items:center;gap:8px }
-@media(prefers-reduced-motion:reduce){.ambient-switch{display:none}}
-@media(max-width:640px){.ambient-switch{position:static;width:fit-content;margin:0 auto 8px}}
+
+.orbit-scene {
+    position: absolute;
+    width: clamp(108vw,177.778svh,133vw);
+    left: 27%;
+    top: 50%;
+    transform: translate(-31.25%,-50%);
+    aspect-ratio: 16/9;
+    container-type: inline-size;
+    z-index: -1;
+    background: url(../images/orbits.webp) center/100% no-repeat;
+    pointer-events: none;
+}
+
+.orbit-scene video {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.orbit-scene:after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg,transparent 39%,#04152966 60%,#05102099),radial-gradient(ellipse at 32% 50%,transparent 23%,#010b1a55 82%);
+}
+
+.orbit-scene time {
+    position: absolute;
+    left: 31.25%;
+    top: 49.6%;
+    transform: translate(-50%,-50%);
+    font: 550 3.5cqw/1 "Segoe UI",sans-serif;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.04em;
+    color: #d4fcff;
+    text-shadow: 0 0 .12cqw #021321,0 0 .14cqw #021321,0 0 .45cqw #64f3ffb0,0 0 1.6cqw #28dbe099;
+    filter: drop-shadow(0 1px 1.5px #00121e);
+    white-space: nowrap;
+}
+
+.orbit-scene time:before {
+    content: "";
+    position: absolute;
+    inset: -24% -12%;
+    z-index: -1;
+    background: radial-gradient(ellipse,#04132166 12%,#04132135 45%,transparent 72%);
+}
+
+.orbit-scene time span {
+    font-size: .46em;
+    letter-spacing: 0;
+    margin-left: .35em;
+    color: #90f3de;
+}
+
+@media(min-aspect-ratio:16/9) and (min-width:1024px) {
+    .orbit-scene {
+        width: 181svh;
+        left: 0;
+        transform: translateY(-50%);
+        mask-image: linear-gradient(to right,#000 58%,transparent 100%);
+    }
+}
+
+@media(max-aspect-ratio:4/3) {
+    .orbit-scene {
+        mask-image: linear-gradient(transparent,black 15%,black 85%,transparent);
+    }
+}
+
+.orbit-scene time b {
+    font-weight: inherit;
+}
+
+.orbit-scene i {
+    position: absolute;
+    width: .56cqw;
+    height: .25cqw;
+    transform: translate(-50%,-50%);
+    border-radius: 50%;
+    background: #c9ffff;
+    box-shadow: 0 0 .45cqw .13cqw #42e5ff;
+    opacity: 0;
+}
+
+.orbit-scene i.amber {
+    background: #ffe5a0;
+    box-shadow: 0 0 .45cqw .13cqw #ffad52;
+}
+
+.fi-simple-layout:has(.orbit-scene) .fi-simple-main {
+    background: linear-gradient(135deg,#102334f7,#08141fee)!important;
+    box-shadow: 0 25px 90px #020e1baa,inset 0 1px #ffffff20;
+}
+
+@media(max-width:1023px),(max-aspect-ratio:1/1) {
+    .fi-simple-layout:has(.orbit-scene) .fi-simple-main-ctn {
+        padding: clamp(225px,82vw,425px) 5vw 6vw;
+        align-items: flex-start;
+        justify-content: center;
+    }
+    .orbit-scene {
+        width: clamp(530px,175vw,965px);
+        left: 50%;
+        top: 0;
+        transform: translateX(-31.25%);
+        mask-image: linear-gradient(black 68%,transparent 100%);
+    }
+}
+
+.ambient-switch {
+    position: fixed;
+    bottom: 1rem;
+    left: 1rem;
+    background: #081427dc;
+    color: #f2faff;
+    font-size: 12px;
+    padding: 7px 12px;
+    border-radius: 20px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+@media(prefers-reduced-motion:reduce) {
+    .ambient-switch {
+        display: none;
+    }
+}
+
+@media(max-width:640px) {
+    .ambient-switch {
+        position: static;
+        width: fit-content;
+        margin: 0 auto 8px;
+    }
+}

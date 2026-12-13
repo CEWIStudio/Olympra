@@ -13,4 +13,6 @@
         <p class="text-center text-sm"><a href="{{ route('local-password.request', absolute: false) }}" style="color: var(--brand-accent)">Lokaal wachtwoord vergeten?</a></p>
     @endif
 </div>
-<label class="ambient-switch"><input class="ambient-pause" type="checkbox"> Achtergrond pauzeren</label>
+@if (! \App\Services\Branding::current()['backgroundFile'])
+    <label class="ambient-switch"><input class="ambient-pause" type="checkbox"> Achtergrond pauzeren</label>
+@endif
