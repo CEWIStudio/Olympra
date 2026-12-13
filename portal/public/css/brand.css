@@ -88,7 +88,7 @@
     aspect-ratio: 16/9;
     container-type: inline-size;
     z-index: -1;
-    background: url(../images/orbits.webp) center/100% no-repeat;
+    background: url(../images/orbits.webp?v=datahall1) center/100% no-repeat;
     pointer-events: none;
 }
 
@@ -102,7 +102,7 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg,transparent 39%,#04152966 60%,#05102099),radial-gradient(ellipse at 32% 50%,transparent 23%,#010b1a55 82%);
+    background: linear-gradient(180deg,#03122270,transparent 22%),linear-gradient(90deg,transparent 39%,#04152966 60%,#05102099),radial-gradient(ellipse at 32% 50%,transparent 23%,#010b1a55 82%);
 }
 
 .orbit-scene time {
@@ -151,22 +151,6 @@
 
 .orbit-scene time b {
     font-weight: inherit;
-}
-
-.orbit-scene i {
-    position: absolute;
-    width: .56cqw;
-    height: .25cqw;
-    transform: translate(-50%,-50%);
-    border-radius: 50%;
-    background: #c9ffff;
-    box-shadow: 0 0 .45cqw .13cqw #42e5ff;
-    opacity: 0;
-}
-
-.orbit-scene i.amber {
-    background: #ffe5a0;
-    box-shadow: 0 0 .45cqw .13cqw #ffad52;
 }
 
 .fi-simple-layout:has(.orbit-scene) .fi-simple-main {
