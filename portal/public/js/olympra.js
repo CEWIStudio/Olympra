@@ -3028,6 +3028,23 @@ function addStackImageUpdates(target, stack) {
   void check();
 }
 
+function stackUpdateDetails(git, images) {
+  const details = [];
+  if (git?.available && git.candidate) {
+    details.push('Git · ' + (git.deployed?.slice(0,12) || 'onbekend') + ' → ' + git.candidate.slice(0,12));
+  }
+  for (const image of images) {
+    if (!['version','digest'].includes(image.state)) continue;
+    // For unpinned images the registry check returns the current tag in the reference.
+    const tag = image.currentTag || image.reference.split('@')[0].match(/:([^/:]+)$/)?.[1];
+    const change = image.state === 'digest'
+      ? [tag, 'Nieuwe digest'].filter(Boolean).join(' · ')
+      : (tag || 'onbekend') + ' → ' + image.candidate;
+    details.push(image.service + ' · ' + change);
+  }
+  return details;
+}
+
 async function stacksPage(page = 'stacks') {
   clear(pageInfo[page][0], '', page);
   if (page === 'stacks' || page === 'stacks/updates') {
@@ -3052,10 +3069,12 @@ async function stacksPage(page = 'stacks') {
     const updateLabel = id => {
       const state = updateStates.get(id);
       if (!state) return node('span', '—', 'muted');
-      return node('span', state.label, 'monitor-state ' + state.tone);
+      const badge = node('span', state.label, 'monitor-state ' + state.tone);
+      if (!state.details.length) return badge;
+      return append(node('div'), badge, ...state.details.map(detail => node('div', detail, 'muted')));
     };
-    const setUpdate = (id, label, tone) => {
-      updateStates.set(id, {label, tone});
+    const setUpdate = (id, label, tone, details = []) => {
+      updateStates.set(id, {label, tone, details});
       updateCells.get(id)?.replaceChildren(updateLabel(id));
     };
     const checkUpdates = async (force = false) => {
@@ -3080,14 +3099,17 @@ async function stacksPage(page = 'stacks') {
               const registry = canCheckStackImages(stack)
                 ? await readUpdate(() => getStackUpdate(stack.id, {images: stackImages(stack), force})) : {};
               if (!list.isConnected) return;
-              const imageStates = registry.value?.images.map(image => image.state) ?? [];
+              const images = registry.value?.images ?? [];
+              const imageStates = images.map(image => image.state);
               const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
               const gitUpdate = git.value?.available && !git.value.validationError;
-              if (gitUpdate && imageUpdate) setUpdate(stack.id, 'Git- en image-update', 'up');
-              else if (gitUpdate) setUpdate(stack.id, 'Git-update beschikbaar', 'up');
-              else if (imageUpdate) setUpdate(stack.id, 'Image-update beschikbaar', 'up');
-              else if (git.value?.validationError) setUpdate(stack.id, 'Git-update geblokkeerd', 'pending');
-              else if (git.error || registry.error || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
+              if (gitUpdate || imageUpdate) {
+                const label = gitUpdate && imageUpdate ? 'Git- en image-update'
+                  : gitUpdate ? 'Git-update beschikbaar' : 'Image-update beschikbaar';
+                setUpdate(stack.id, label, 'up', stackUpdateDetails(gitUpdate ? git.value : null, images));
+              } else if (git.value?.validationError) {
+                setUpdate(stack.id, 'Git-update geblokkeerd', 'pending', stackUpdateDetails(git.value, []));
+              } else if (git.error || registry.error || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
                 setUpdate(stack.id, 'Controle onvolledig', 'unknown');
               } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
               else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
