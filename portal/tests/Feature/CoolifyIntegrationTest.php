@@ -579,6 +579,28 @@ YAML;
         $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'De applicatie is buiten Olympra verplaatst.');
     }
 
+    public function test_open_stack_windows_lose_management_on_downgrade(): void
+    {
+        $owner = $this->actor();
+        $user = $this->actor();
+        $app = $this->stack($owner);
+        $url = '/api/stacks/'.$app->id;
+        $check = $url.'/management-check';
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => [$user->id => 'manage']]]);
+        $this->actingAs($user)->getJson($check)->assertOk()->assertExactJson(['allowed' => true])
+            ->assertHeader('X-RateLimit-Limit', '900')->assertHeader('Cache-Control', 'no-store, private');
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => [$user->id => 'view']]]);
+        $this->getJson($check)->assertNotFound();
+        $this->getJson($url)->assertOk()->assertJsonPath('canManage', false);
+        $this->postJson($url.'/terminal/'.str_repeat('a', 48))->assertNotFound();
+        $this->postJson($url.'/code', ['service' => 'web'])->assertNotFound();
+        $this->getJson($url.'/logs')->assertNotFound();
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => []]]);
+        $this->getJson($check)->assertNotFound();
+        $this->actingAs($owner)->getJson($check)->assertOk();
+        Http::assertNothingSent();
+    }
+
     public function test_terminal_rechecks_management_and_never_accepts_a_client_supplied_target(): void
     {
         $owner = $this->actor();

@@ -44,6 +44,8 @@ Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMid
 Route::post('/hooks/github/{id}', [AutoDeployController::class, 'github'])->whereUuid('id')->middleware('throttle:120,1')->name('github.webhook');
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
+Route::get('/api/stacks/{id}/management-check', [CoolifyController::class, 'managementCheck'])
+    ->middleware(['auth', RefreshIdentity::class, \App\Http\Middleware\ApiRateLimit::class.':management']);
 Route::post('/api/stacks/{id}/terminal/{session}', [CoolifyController::class, 'terminalIo'])
     ->where('session', '[a-f0-9]{48}')->middleware('auth');
 Route::prefix('api')->middleware(['auth', RefreshIdentity::class, \App\Http\Middleware\ApiRateLimit::class])->group(function (): void {

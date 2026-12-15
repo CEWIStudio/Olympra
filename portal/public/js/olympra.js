@@ -81,11 +81,11 @@ function button(text, action, className = '') {
   return element;
 }
 function notice(text) { clearTimeout(noticeTimer); const element = document.querySelector('#notice'); element.setAttribute('role','status'); element.setAttribute('aria-live','polite'); element.textContent = text; element.style.display = 'block'; noticeTimer=setTimeout(() => { element.style.display = 'none'; }, 7000); }
-async function api(path, method = 'GET', data, {keepOnNavigation = false} = {}) {
+async function api(path, method = 'GET', data, {keepOnNavigation = false, signal} = {}) {
   if(redirectingToLogin) throw new DOMException('Opnieuw aanmelden','AbortError');
   const token = renderToken;
   const multipart = data instanceof FormData;
-  const response = await fetch(`${base}/api${path}`, { method, credentials: 'same-origin', headers: { 'Accept': 'application/json', ...(!multipart ? {'Content-Type':'application/json'} : {}), 'X-CSRF-Token': me?.csrf || '' }, body: multipart ? data : data === undefined ? undefined : JSON.stringify(data) });
+  const response = await fetch(`${base}/api${path}`, { method, signal, credentials: 'same-origin', headers: { 'Accept': 'application/json', ...(!multipart ? {'Content-Type':'application/json'} : {}), 'X-CSRF-Token': me?.csrf || '' }, body: multipart ? data : data === undefined ? undefined : JSON.stringify(data) });
   if(response.status===401 || response.status===419) {
     if(!redirectingToLogin) {
       redirectingToLogin=true; me=null; renderToken++; clearTimeout(refreshTimer);
@@ -3708,6 +3708,54 @@ function stackServiceNames(stack) {
   return names;
 }
 
+// Check only while sensitive content is open. Never send content across tabs.
+function watchStackAccess(dialog, id) {
+  const events = new AbortController();
+  const channel = typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel('olympra-access-'+me.actor.id+'-'+id) : null;
+  let timer, pending = false;
+  function stop() {
+    clearTimeout(timer);
+    events.abort();
+    channel?.close();
+  }
+  function dismiss(reason, broadcast = false) {
+    if (!dialog.open || !dialog.isConnected) return;
+    if (broadcast) channel?.postMessage('revoked');
+    dialog.close();
+    stop();
+    // Clear the previous controls before requesting the new, possibly read-only page.
+    clear('Stack opnieuw laden…', '', 'stacks');
+    notice(reason);
+    if (!redirectingToLogin) void renderRoute();
+  }
+  const revoked = 'Beheerrecht vervallen. Het venster is gesloten.';
+  if (channel) channel.onmessage = event => {
+    if (event.data === 'revoked') dismiss(revoked);
+  };
+  async function check() {
+    if (pending || !dialog.open || !dialog.isConnected) return;
+    pending = true;
+    clearTimeout(timer);
+    try {
+      const result = await api('/stacks/'+id+'/management-check','GET',undefined,
+        {signal:AbortSignal.any([events.signal, AbortSignal.timeout(3000)])});
+      if (result?.allowed !== true) return dismiss(revoked, true);
+    } catch (error) {
+      if (events.signal.aborted) return;
+      const denied = [401,403,404,409].includes(error.status);
+      return dismiss(denied ? revoked : 'Beheerrecht niet te controleren. Het venster is gesloten.', denied);
+    } finally {
+      pending = false;
+    }
+    if (!events.signal.aborted) timer = setTimeout(check, 400);
+  }
+  dialog.addEventListener('close', stop, {once:true});
+  window.addEventListener('pagehide', () => dialog.close(), {signal:events.signal});
+  document.addEventListener('visibilitychange', check, {signal:events.signal});
+  void check();
+}
+
 function openStackCode(stack) {
   const dialog = node('dialog',undefined,'kuma-dialog stack-log-dialog stack-code');
   dialog.setAttribute('aria-label','Code van '+stack.name);
@@ -3820,6 +3868,7 @@ function openStackCode(stack) {
     dialog.remove();
   },{once:true});
   dialog.showModal();
+  watchStackAccess(dialog, stack.id);
   load('');
 }
 
@@ -3936,6 +3985,7 @@ function openStackTerminal(stack) {
   observer.observe(root,{childList:true});
   dialog.addEventListener('close',()=>{observer.disconnect();disconnect();dialog.remove();},{once:true});
   dialog.showModal();
+  watchStackAccess(dialog, stack.id);
   write(help);
   input.focus();
 }
@@ -4071,7 +4121,7 @@ async function stackPage(id, selectedView = 0) {
         if (stack.canManage && stack.stage === 'ready' && !stack.maintenance && !stack.deleting) {
           const logs = button('Logs', async () => {
             const load = async () => (await api('/stacks/'+id+'/logs?service='+encodeURIComponent(service))).logs;
-            openStackLogs(data.name+' · '+service, await load(), load);
+            openStackLogs(id, data.name+' · '+service, await load(), load);
           }, 'stack-log-button');
           logs.setAttribute('aria-label','Logs van '+service);
           heading.append(append(logs, icon('file')));
@@ -4307,7 +4357,7 @@ async function stackPage(id, selectedView = 0) {
   const deploymentHistory=panel('Deploymenthistorie');deployments.prepend(deploymentHistory);
   const deploymentRows=node('div');deploymentHistory.append(deploymentRows);
   function jobTable(rows) {
-    return rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const load=()=>api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(data.name,await load(),load);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted');
+    return rows.length?table(data.canManage?['Tijd','Actie','Status','']:['Tijd','Actie','Status'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),({deploy:'Deployment','coolify:start':'Starten','coolify:stop':'Stoppen','coolify:restart':'Herstarten'})[job.action] || 'Beheeractie',append(node('div'),statusTag(job.state),...([job.error,job.routingError].filter(Boolean).map(error=>node('p',error,'monitoring-warning')))),...(data.canManage?[append(button('Logs',async()=>{const load=()=>api('/stacks/'+id+'/jobs/'+job.id+'/logs');openStackLogs(id, data.name,await load(),load);},'stack-log-button'),icon('file'))]:[])])):node('p','Nog geen deployment gestart.','muted');
   }
   const showJobs=rows=>{
     stackBusy = rows.some(job=>['queued','running','submitted'].includes(job.state));
@@ -4322,7 +4372,7 @@ async function stackPage(id, selectedView = 0) {
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
     actions.append(button('Logs bekijken',async()=>{
       const load = async () => (await api('/stacks/'+id+'/logs')).logs;
-      openStackLogs(data.name,await load(),load);
+      openStackLogs(id, data.name,await load(),load);
     }));
     if (data.buildPack === 'dockerfile') {
       const naming = append(node('details'), node('summary', 'Containernaam'));
@@ -4456,7 +4506,7 @@ async function stackPage(id, selectedView = 0) {
   showView(viewButtons[requestedView]&&!viewButtons[requestedView].hidden?requestedView:0);
   const poll=async()=>{if(!overview.isConnected)return;try{const latest=await pollStack();if(!latest)return;dashboardStatus(latest.status);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')dashboardStatus('unknown');}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
-function openStackLogs(name, initial, load = null) {
+function openStackLogs(id, name, initial, load = null) {
   const structured = typeof initial === 'object' && initial !== null;
   const dialog = node('dialog',undefined,'kuma-dialog stack-log-dialog');
   dialog.setAttribute('aria-label','Logs · '+name);
@@ -4501,7 +4551,7 @@ function openStackLogs(name, initial, load = null) {
   actions.append(button('Kopiëren',async()=>{await navigator.clipboard.writeText(copyText);feedback.textContent='Log gekopieerd.';}),button('Sluiten',()=>dialog.close()));
   heading.append(title,actions); dialog.append(heading,summary,feedback,output); root.append(dialog);
   dialog.addEventListener('close',()=>{clearTimeout(timer);dialog.remove();},{once:true});
-  render(); dialog.showModal(); if (active() && load) timer = setTimeout(refresh,5000);
+  render(); dialog.showModal(); watchStackAccess(dialog, id); if (active() && load) timer = setTimeout(refresh,5000);
 }
 async function stackMovePanel(stack, parent = root) {
   const section=append(node('details'),node('summary','Verhuizen of uitrollen naar Productie'));parent.append(section);
@@ -4566,7 +4616,7 @@ async function stackMovePanel(stack, parent = root) {
     if(move.state==='failed' && move.result?.error)result.append(node('p',move.result.error,'monitoring-warning'));
     if(move.state==='planned')result.append(button('Verhuizing uitvoeren',async()=>{if(!confirm('Bronstack stoppen en met downtime verhuizen naar '+move.target+'? Alleen data in de getoonde named volumes worden gekopieerd.'))return;await api('/stack-moves/'+id+'/execute','POST',{confirm:true,downtimeAccepted:true});await showMove(id);},'primary'));
     if(move.state==='awaiting_verification'){
-      result.append(node('p','Doeldeployment: '+(({finished:'Geslaagd',failed:'Mislukt',queued:'In wachtrij',in_progress:'Bezig',unknown:'Onbekend'})[move.deploymentStatus] || 'Bezig'),'muted'),button('Doelstatus vernieuwen',()=>showMove(id)),button('Doeldeploymentlog',async()=>{const details=await api('/stack-moves/'+id+'/logs');openStackLogs(stack.name+' · doel',details.logs);}));
+      result.append(node('p','Doeldeployment: '+(({finished:'Geslaagd',failed:'Mislukt',queued:'In wachtrij',in_progress:'Bezig',unknown:'Onbekend'})[move.deploymentStatus] || 'Bezig'),'muted'),button('Doelstatus vernieuwen',()=>showMove(id)),button('Doeldeploymentlog',async()=>{const details=await api('/stack-moves/'+id+'/logs');openStackLogs(stack.id, stack.name+' · doel',details.logs);}));
       const link=node('a','Doelapplicatie controleren ↗','button');link.href=move.targetUrl;link.target='_blank';link.rel='noopener noreferrer';result.append(link);
       result.append(button('Doel gecontroleerd · verhuizing afronden',async()=>{if(!confirm('Heb je de applicatie en data op de doelserver gecontroleerd? Olympra schakelt de stackkoppeling nu om. Eventuele DNS pas je apart aan.'))return;await finishMove(id, move);},'primary'));
     }

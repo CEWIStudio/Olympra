@@ -1016,6 +1016,14 @@ class CoolifyController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    public function managementCheck(Request $request, string $id): JsonResponse
+    {
+        $app = Application::where('engine', 'coolify')->findOrFail($id);
+        abort_unless($app->manageableBy($request->user()), 404);
+
+        return response()->json(['allowed' => true])->header('Cache-Control', 'private, no-store');
+    }
+
     private function terminalPath(Request $request, Application $app, string $session): string
     {
         $key = implode('|', [$request->session()->getId(), $request->user()->id, $app->id,
@@ -1102,8 +1110,19 @@ class CoolifyController extends Controller
 
         // Check the current ACL on every exchange, including output-only polling.
         $identity->refresh($request->user());
-        $app = $this->stack($request, $id, true);
-        abort_if(! empty($app->provider_data['migration']), 409);
+        try {
+            $app = $this->stack($request, $id, true);
+            abort_if(! empty($app->provider_data['migration']), 409);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $denied) {
+            $app = Application::where('engine', 'coolify')->findOrFail($id);
+            // Only signal EOF to the socket bound to this user, session and stack.
+            $socket = @stream_socket_client('unix://'.$this->terminalPath($request, $app, $session), $errno, $error, 1);
+            if ($socket) {
+                @fwrite($socket, '-');
+                fclose($socket);
+            }
+            throw $denied;
+        }
         $input = $request->input('input', '');
         abort_unless(is_string($input) && strlen($input) <= 11000, 422);
         $bytes = base64_decode($input, true);
