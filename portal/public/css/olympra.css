@@ -796,3 +796,42 @@ body{margin:0;background:#080f16}
   #olympra-workspace .status-controls>div {flex:1 1 100%}
   #olympra-workspace .status-controls button {flex:auto}
 }
+
+/* Overzichten delen dezelfde compacte bediening en leesvolgorde. */
+#olympra-workspace .home-hero{min-height:0;padding:20px 24px}
+#olympra-workspace .managed-server-list{gap:6px}
+#olympra-workspace .managed-server-row{padding:10px 14px;gap:12px;flex-wrap:wrap}
+#olympra-workspace .managed-server-identity{min-width:min(190px,100%)}
+#olympra-workspace .managed-server-identity small{overflow-wrap:anywhere}
+#olympra-workspace .stack-dashboard-header{padding:16px}
+#olympra-workspace .stack-dashboard-grid[hidden],#olympra-workspace .stack-page-tabs[hidden]{display:none}
+#olympra-workspace .stack-dashboard-grid{margin-top:0}
+#olympra-workspace .stack-inventory-toolbar button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+#olympra-workspace .task-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+#olympra-workspace .task-toolbar>*{margin:0}
+#olympra-workspace .task-toolbar h2{margin-right:auto}
+#olympra-workspace .compact-records td{padding:7px 10px;vertical-align:middle}
+#olympra-workspace .compact-records td button{margin:2px 0}
+#olympra-workspace .compact-records th{padding:8px 10px}
+#olympra-workspace .compact-records{container-type:inline-size}
+@container (max-width: 930px){
+  #olympra-workspace .compact-records table,#olympra-workspace .compact-records tbody{display:block;width:100%;min-width:0}
+  #olympra-workspace .compact-records thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #olympra-workspace .compact-records tbody tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:center;gap:6px 12px;padding:12px;border-bottom:1px solid var(--line)}
+  #olympra-workspace .compact-records tbody tr:last-child{border:0}
+  #olympra-workspace .compact-records tbody td{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;min-width:0;white-space:normal;overflow-wrap:anywhere;padding:0;border:0;text-align:left}
+  #olympra-workspace .compact-records td>*{max-width:100%;min-width:0;white-space:normal}
+  #olympra-workspace .compact-records td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px;min-width:78px}
+  #olympra-workspace .stack-inventory .compact-records tr{grid-template-columns:minmax(0,1fr) auto}
+  #olympra-workspace .stack-inventory .compact-records td{grid-column:1/-1}
+  #olympra-workspace .stack-inventory .compact-records td:first-child{grid-area:1/1}
+  #olympra-workspace .stack-inventory .compact-records td:last-child{grid-area:1/2}
+  #olympra-workspace .stack-inventory .compact-records td:is(:first-child,:last-child,:nth-child(2))::before{display:none}
+}
+@media(max-width:550px){
+  #olympra-workspace .home-hero{padding:16px}
+  #olympra-workspace .managed-server-row{gap:8px}
+  #olympra-workspace .stack-inventory-toolbar{gap:8px}
+  #olympra-workspace .stack-inventory-toolbar button{width:auto;flex:1 1 auto;padding-inline:8px}
+  #olympra-workspace .stack-page-tabs .stack-tab{white-space:normal;overflow-wrap:anywhere}
+}

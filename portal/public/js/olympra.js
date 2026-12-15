@@ -103,7 +103,7 @@ async function api(path, method = 'GET', data, {keepOnNavigation = false} = {}) 
 }
 function field(form, label, value = '', type = 'text') { const element = node(type === 'textarea' ? 'textarea' : 'input'); element.id = 'olympra-field-' + (++fieldCounter); if(type !== 'textarea') element.type = type; element.value = value; element.autocomplete = type === 'password' ? 'off' : 'on'; const caption = node('label', label); caption.htmlFor = element.id; form.append(type === 'checkbox' ? append(node('div', undefined, 'field check'), element, caption) : append(node('div', undefined, 'field'), caption, element)); return element; }
 function panel(title) { return append(node('section', undefined, 'panel'), node('h2', title)); }
-function table(headers, rows) { const element = node('table'); const head = node('tr'); headers.forEach(x => {const th=node('th',x);th.scope='col';head.append(th)}); element.append(append(node('thead'), head)); const body = node('tbody'); rows.forEach(row => { const tr = node('tr'); row.forEach(x => { const cell = node('td'); if (x instanceof Node) cell.append(x); else cell.textContent = String(x ?? ''); tr.append(cell); }); body.append(tr); }); if (!rows.length) {const cell=node('td','Geen gegevens beschikbaar.','muted');cell.colSpan=headers.length;body.append(append(node('tr'),cell));} element.append(body); return append(node('div', undefined, 'scroll'), element); }
+function table(headers, rows) { const element = node('table'); const head = node('tr'); headers.forEach(x => {const th=node('th',x);th.scope='col';head.append(th)}); element.append(append(node('thead'), head)); const body = node('tbody'); rows.forEach(row => { const tr = node('tr'); row.forEach((x,index) => { const cell = node('td'); cell.dataset.label = headers[index]; if (x instanceof Node) cell.append(x); else cell.textContent = String(x ?? ''); tr.append(cell); }); body.append(tr); }); if (!rows.length) {const cell=node('td','Geen gegevens beschikbaar.','muted');cell.colSpan=headers.length;body.append(append(node('tr'),cell));} element.append(body); return append(node('div', undefined, 'scroll'), element); }
 function clear(title, subtitle, page = activePage) {
   unmountStatus?.();
   unmountStatus = undefined;
@@ -223,12 +223,16 @@ async function session(render = true) {
   if (render) await renderRoute();
 }
 function emptyState(title, text, symbol = 'server') { return append(node('div', undefined, 'empty-state'), icon(symbol), node('h3', title), node('p', text)); }
-function statusTag(state) {
+function taskStatusLabel(state) {
   const labels = { queued: 'Wachtend', running: 'Bezig', submitted: 'Wordt gedeployd', unconfirmed: 'Onbevestigd', succeeded: 'Gereed', failed: 'Mislukt', interrupted: 'Onderbroken', superseded: 'Overgeslagen', cancelled: 'Geannuleerd' };
-  return node('span', labels[state] || state || 'Onbekend', 'tag task-status '+(['failed','interrupted'].includes(state)?'task-failed':state==='succeeded'?'task-success':['queued','running','submitted','unconfirmed'].includes(state)?'task-progress':'neutral'));
+  return labels[state] || state || 'Onbekend';
+}
+function statusTag(state) {
+  return node('span', taskStatusLabel(state), 'tag task-status '+(['failed','interrupted'].includes(state)?'task-failed':state==='succeeded'?'task-success':['queued','running','submitted','unconfirmed'].includes(state)?'task-progress':'neutral'));
 }
 function listFilter(parent,title,rows,matches,draw) {
   const toolbar=node('div',undefined,'list-toolbar'),search=field(toolbar,title,'','search'),count=node('span','','muted'),content=node('div');
+  content.className='compact-records';
   search.placeholder='Zoeken…';count.setAttribute('aria-live','polite');toolbar.append(count);parent.append(toolbar,content);
   let current=rows;
   const refresh=()=>{const query=search.value.trim().toLocaleLowerCase('nl-NL');const filtered=current.filter(row=>!query||matches(row).toLocaleLowerCase('nl-NL').includes(query));count.textContent=filtered.length+' van '+current.length+' resultaten';content.replaceChildren(draw(filtered));};
@@ -1385,10 +1389,10 @@ async function deploymentsPage() {
   const section=panel('Taakgeschiedenis');root.append(section);const updated=node('p','Taken ophalen…','muted');section.append(updated);let names=new Map();
   const load=async()=>{const data=await api('/overview');names=new Map(data.servers.map(s=>[s.id,s.name]));return [...data.jobs,...(data.managementRuns||[])].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,50);};
   const jobs=await load();
-  const filter=listFilter(section,'Zoek server, actie of status',jobs,job=>[names.get(job.serverId),taskLabel(job.action),job.state,job.commit,job.sha,job.error].join(' '),rows=>table(['Tijd','Server','Actie','Status','Commit / resultaat'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL'),button(names.get(job.serverId)||'Server',()=>serverPage(job.serverId,job.action.startsWith('ansible:')?'management':'jobs')),taskLabel(job.action),statusTag(job.state),job.error||job.commit||job.sha||'—'])));
+  const filter=listFilter(section,'Zoek server, actie of status',jobs,job=>[names.get(job.serverId),taskLabel(job.action),job.state,taskStatusLabel(job.state),job.commit,job.sha,job.error].join(' '),rows=>table(['Tijd','Server','Actie','Status','Commit / resultaat'],rows.map(job=>[new Date(job.created).toLocaleString('nl-NL'),button(names.get(job.serverId)||'Server',()=>serverPage(job.serverId,job.action.startsWith('ansible:')?'management':'jobs')),taskLabel(job.action),statusTag(job.state),job.error||job.commit||job.sha||'—'])));
   const stamp=()=>{updated.textContent='Bijgewerkt '+new Date().toLocaleTimeString('nl-NL');delete section.dataset.refreshError;};stamp();
   const refresh=async()=>{const rows=await load();if(section.isConnected){filter.update(rows);stamp();}};
-  section.prepend(button('Vernieuwen',refresh));refreshWhileVisible(section,refresh);
+  section.prepend(append(node('div', undefined, 'task-toolbar'),section.querySelector('h2'),updated,button('Vernieuwen',refresh)));refreshWhileVisible(section,refresh);
 }
 async function activeTasksPage() {
   clear('Actieve taken','Taken in de wachtrij of in uitvoering.','active-tasks');const section=panel('Actuele verwerking');root.append(section);
@@ -3083,7 +3087,8 @@ async function stacksPage(page = 'stacks') {
     };
     const setUpdate = (id, label, tone, details = []) => {
       updateStates.set(id, {label, tone, details});
-      updateCells.get(id)?.replaceChildren(updateLabel(id));
+      if (updatesOnly) draw();
+      else updateCells.get(id)?.replaceChildren(updateLabel(id));
     };
     const checkUpdates = async (force = false) => {
       if (checking) return;
@@ -3133,11 +3138,19 @@ async function stacksPage(page = 'stacks') {
         checking = false;
         refresh.disabled = false;
         refresh.removeAttribute('aria-busy');
+        if (updatesOnly && list.isConnected) draw();
       }
     };
     const refresh = button('Updates controleren', () => checkUpdates(true));
     toolbar.prepend(append(node('div', undefined, 'stack-inventory-title'), list.querySelector('h2'), countLabel));
-    if (candidates.length) toolbar.append(refresh);
+    let updatesOnly = false;
+    const available = button('Alleen updates', () => {
+      updatesOnly = !updatesOnly;
+      available.setAttribute('aria-pressed', String(updatesOnly));
+      draw();
+    });
+    available.setAttribute('aria-pressed','false');
+    if (candidates.length) toolbar.append(available, refresh);
     const results = node('div');
     list.append(toolbar, results);
 
@@ -3162,12 +3175,13 @@ async function stacksPage(page = 'stacks') {
       for (const [value, filter] of filters) filter.setAttribute('aria-pressed', String(environment === value));
       const query = search.value.trim().toLowerCase();
       const rows = data.filter(stack => (environment === 'all' || stack.environment === environment)
+        && (!updatesOnly || updateStates.get(stack.id)?.tone === 'maintenance')
         && [stack.name, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)]
           .join(' ').toLowerCase().includes(query));
       countLabel.textContent = rows.length === 1 ? '1 stack' : rows.length + ' stacks';
       if (!rows.length) {
         results.replaceChildren(emptyState(data.length ? 'Geen stacks gevonden' : 'Nog geen stacks',
-          data.length ? 'Pas de zoekterm of omgeving aan.' : 'Hier verschijnen de stacks waartoe je toegang hebt.', 'layers'));
+          updatesOnly && checking ? 'Updates controleren…' : data.length ? 'Pas de zoekterm, omgeving of het updatefilter aan.' : 'Hier verschijnen de stacks waartoe je toegang hebt.', 'layers'));
         return;
       }
 
@@ -3191,6 +3205,7 @@ async function stacksPage(page = 'stacks') {
           open,
         ];
       }));
+      inventory.classList.add('compact-records');
       inventory.tabIndex = 0;
       inventory.setAttribute('role', 'region');
       inventory.setAttribute('aria-label', 'Stacklijst');
@@ -3944,7 +3959,24 @@ async function stackAccessPanel(stack, parent, standalone = false) {
   parent.append(access);
 }
 
+function stackNavigation(views, icons, onSelect) {
+  const navigation = node('div', undefined, 'stack-view-navigation stack-page-tabs');
+  navigation.setAttribute('role', 'group');
+  navigation.setAttribute('aria-label', 'Stackweergave');
+  const viewButtons = views.map(({label}, index) => {const control=button(label,()=>showView(index),'stack-tab');control.prepend(icon(icons[index]));return control;});
+  function showView(selected) {
+    onSelect(selected);
+    views.forEach(({content}, index) => {
+      content.hidden = index !== selected;
+      viewButtons[index].setAttribute('aria-pressed', String(index === selected));
+    });
+  }
+  navigation.append(...viewButtons);
+  return {navigation, viewButtons, showView};
+}
+
 async function stackPage(id, selectedView = 0) {
+  const requestedView = selectedView;
   const previous = root.querySelector('.stack-dashboard-header')?.dataset.stackId;
   const data=await api('/stacks/'+id);clear(data.name,'','stacks');
   const pollStack = async () => {
@@ -4016,7 +4048,13 @@ async function stackPage(id, selectedView = 0) {
     }
     jobs.append(taskBody,jobToggle);
     showJobs();
-    root.append(imageUpdates, append(node('div', undefined, 'stack-detail-columns stack-dashboard-grid'), services, jobs), settings);
+    const overview = append(node('div', undefined, 'stack-detail-columns stack-dashboard-grid'), services, jobs);
+    const views = [{label:'Overzicht', content:overview}, {label:'Updates', content:imageUpdates}, {label:'Instellingen', content:settings}];
+    const {navigation, viewButtons, showView} = stackNavigation(views, ['grid','layers','settings'], index => selectedView = index);
+    viewButtons[1].hidden = !canCheckStackImages(data);
+    viewButtons[2].hidden = true;
+    showView(requestedView === 1 && !viewButtons[1].hidden ? 1 : 0);
+    root.append(navigation, overview, imageUpdates, settings);
     addStackImageUpdates(imageUpdates, data);
     if (data.canBuildImage && data.images.length && !data.maintenance) {
       const linked = data.images.some(image => data.imageRepositories?.[image.service]?.url);
@@ -4094,6 +4132,9 @@ async function stackPage(id, selectedView = 0) {
       await stackRoutingPanel({...data, canManage:data.canManage && data.canAssign}, true, settings);
     }
     await stackAccessPanel(data, settings, true);
+    viewButtons[2].hidden = !settings.childElementCount;
+    if (requestedView === 2 && !viewButtons[2].hidden) showView(2);
+    navigation.hidden = viewButtons.slice(1).every(control => control.hidden);
     let last = data;
     const poll = async () => {
       if (!jobs.isConnected) return;
@@ -4130,17 +4171,8 @@ async function stackPage(id, selectedView = 0) {
   const layout = node('div', undefined, 'stack-detail-columns stack-polished-actions');
   const main = node('div');
   const side = node('aside', undefined, 'stack-view');
-  const navigation = node('div', undefined, 'stack-view-navigation stack-page-tabs');
-  navigation.setAttribute('role', 'group');
-  navigation.setAttribute('aria-label', 'Stackweergave');
-  const viewButtons = views.map(({label}, index) => {const control=button(label,()=>showView(index),'stack-tab');control.prepend(icon(['grid','layers','settings','shield'][index]));return control;});
-  function showView(selected) {
-    views.forEach(({content}, index) => {
-      content.hidden = index !== selected;
-      viewButtons[index].setAttribute('aria-pressed', String(index === selected));
-    });
-  }
-  navigation.append(...viewButtons);
+  const {navigation, viewButtons, showView} = stackNavigation(views, ['grid','layers','settings','shield'], index => selectedView = index);
+  showView(0);
   main.append(navigation, ...views.map(view => view.content));
   root.append(append(layout, main, side));
   const overview = panel('Containerstatus');
@@ -4348,7 +4380,7 @@ async function stackPage(id, selectedView = 0) {
   views.forEach(({content}, index) => {
     if (!content.childElementCount) viewButtons[index].hidden = true;
   });
-  showView(viewButtons[selectedView]&&!viewButtons[selectedView].hidden?selectedView:0);
+  showView(viewButtons[requestedView]&&!viewButtons[requestedView].hidden?requestedView:0);
   const poll=async()=>{if(!overview.isConnected)return;try{const latest=await pollStack();if(!latest)return;dashboardStatus(latest.status);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')dashboardStatus('unknown');}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name, initial, load = null) {
