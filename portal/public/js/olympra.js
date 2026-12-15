@@ -3713,7 +3713,11 @@ function watchStackAccess(dialog, id) {
   const events = new AbortController();
   const channel = typeof BroadcastChannel === 'function'
     ? new BroadcastChannel('olympra-access-'+me.actor.id+'-'+id) : null;
-  let timer, pending = false;
+  let timer, request;
+  function mask() {
+    dialog.inert = true;
+    dialog.style.visibility = 'hidden';
+  }
   function stop() {
     clearTimeout(timer);
     events.abort();
@@ -3724,35 +3728,47 @@ function watchStackAccess(dialog, id) {
     if (broadcast) channel?.postMessage('revoked');
     dialog.close();
     stop();
-    // Clear the previous controls before requesting the new, possibly read-only page.
     clear('Stack opnieuw laden…', '', 'stacks');
     notice(reason);
     if (!redirectingToLogin) void renderRoute();
   }
   const revoked = 'Beheerrecht vervallen. Het venster is gesloten.';
+  const unavailable = 'Beheerrecht niet te controleren. Het venster is gesloten.';
   if (channel) channel.onmessage = event => {
     if (event.data === 'revoked') dismiss(revoked);
   };
   async function check() {
-    if (pending || !dialog.open || !dialog.isConnected) return;
-    pending = true;
+    if (!dialog.open || !dialog.isConnected || events.signal.aborted) return;
     clearTimeout(timer);
+    request?.abort();
+    const current = request = new AbortController();
     try {
       const result = await api('/stacks/'+id+'/management-check','GET',undefined,
-        {signal:AbortSignal.any([events.signal, AbortSignal.timeout(3000)])});
+        {signal:AbortSignal.any([current.signal, events.signal, AbortSignal.timeout(3000)])});
+      if (current.signal.aborted || events.signal.aborted || !dialog.open) return;
       if (result?.allowed !== true) return dismiss(revoked, true);
+      if (!document.hidden && dialog.inert) {
+        dialog.style.removeProperty('visibility');
+        dialog.inert = false;
+        (dialog.querySelector('.xterm-helper-textarea') || dialog).focus({preventScroll:true});
+      }
     } catch (error) {
-      if (events.signal.aborted) return;
+      if (current.signal.aborted || events.signal.aborted) return;
       const denied = [401,403,404,409].includes(error.status);
-      return dismiss(denied ? revoked : 'Beheerrecht niet te controleren. Het venster is gesloten.', denied);
-    } finally {
-      pending = false;
+      return dismiss(denied ? revoked : unavailable, denied);
     }
-    if (!events.signal.aborted) timer = setTimeout(check, 400);
+    timer = setTimeout(check, 400);
   }
+  const options = {signal:events.signal};
   dialog.addEventListener('close', stop, {once:true});
-  window.addEventListener('pagehide', () => dialog.close(), {signal:events.signal});
-  document.addEventListener('visibilitychange', check, {signal:events.signal});
+  window.addEventListener('pagehide', () => dialog.close(), options);
+  window.addEventListener('offline', () => dismiss(unavailable), options);
+  document.addEventListener('visibilitychange', () => {
+    // Mask synchronously. An answer from before the tab switch cannot unlock it.
+    mask();
+    void check();
+  }, options);
+  if (document.hidden) mask();
   void check();
 }
 
@@ -4079,10 +4095,35 @@ function stackNavigation(views, icons, onSelect) {
   return {navigation, viewButtons, showView};
 }
 
+// Retry only a failed read, never a deployment, shell or other user action.
+function retryStackRead(id) {
+  const token = renderToken;
+  const events = new AbortController();
+  const retry = () => {
+    events.abort();
+    clearTimeout(timer);
+    if (token === renderToken && location.hash === '#stack/'+id && !redirectingToLogin) void renderRoute();
+  };
+  const timer = setTimeout(retry, 4000);
+  window.addEventListener('online', retry, {once:true, signal:events.signal});
+  root.append(button('Opnieuw proberen', retry));
+}
+
 async function stackPage(id, selectedView = 0) {
   const requestedView = selectedView;
   const previous = root.querySelector('.stack-dashboard-header')?.dataset.stackId;
-  const data=await api('/stacks/'+id);clear(data.name,'','stacks');
+  const token = renderToken;
+  let data;
+  try {
+    data = await api('/stacks/'+id, 'GET', undefined, {signal:AbortSignal.timeout(6000)});
+  } catch (error) {
+    if (token !== renderToken || location.hash !== '#stack/'+id) return;
+    if (error.name !== 'TimeoutError' && !(error instanceof TypeError) && ![502,503,504].includes(error.status)) throw error;
+    clear('Verbinding onderbroken', 'Olympra probeert de stack automatisch opnieuw te laden.', 'stacks');
+    retryStackRead(id);
+    return;
+  }
+  clear(data.name,'','stacks');
   const pollStack = async () => {
     try {
       const latest = await api('/stacks/'+id);
