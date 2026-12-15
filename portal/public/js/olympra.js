@@ -4333,6 +4333,25 @@ async function stackPage(id, selectedView = 0) {
         }));
       controls.append(naming);
     }
+    if (data.repositoryProvider === 'github' && !data.promotedProduction && data.canManage && !data.maintenance) {
+      const auto = append(node('details'), node('summary', 'Automatisch deployen via GitHub' + (data.autoDeploy ? ' · actief' : '')));
+      auto.append(node('p', 'Een ondertekende push naar '+data.branch+' start een deployment van de nieuwste commit op '+data.environment+'.', 'muted'));
+      auto.append(button(data.autoDeploy ? 'Webhook vernieuwen' : 'Webhook instellen', async () => {
+        if (!confirm('Automatisch deployen vanaf '+data.branch+' op '+data.environment+'? Een eerdere webhooksleutel vervalt.')) return;
+        const result = await api('/apps/'+id+'/autodeploy','POST',{enabled:true,branch:data.branch});
+        auto.replaceChildren(node('summary','GitHub-webhook instellen'), node('p','Gebruik in GitHub onder Settings → Webhooks het type application/json, SSL-verificatie en alleen push-events. Kopieer de sleutel nu.'));
+        field(auto,'Payload URL',result.url).readOnly = true;
+        const secret = field(auto,'Secret',result.secret,'password');
+        secret.readOnly = true;
+        auto.append(button('Sleutel kopiëren',async()=>{await navigator.clipboard.writeText(secret.value);notice('Sleutel gekopieerd.');}),button('Sluiten',()=>stackPage(id)));
+      }));
+      if (data.autoDeploy) auto.append(button('Automatisch deployen uitschakelen',async()=>{
+        await api('/apps/'+id+'/autodeploy','POST',{enabled:false});
+        await stackPage(id);
+        notice('Automatisch deployen uitgeschakeld. Verwijder ook de webhook in GitHub.');
+      }));
+      settings.append(auto);
+    }
     if (data.autoDeploy && data.repositoryProvider !== 'github' && !data.promotedProduction) {
       controls.append(button('Oude GitLab-webhook ontkoppelen',async()=>{await api('/apps/'+id+'/autodeploy','POST',{enabled:false});await stackPage(id);}));
     }

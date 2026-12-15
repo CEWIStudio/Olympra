@@ -488,7 +488,15 @@ volumes:
 
 ### Automatisch na een push
 
-Voor oudere lokaal beheerde applicaties kan de GitLab-webhook een deployment starten. GitLab moet de HTTPS-hook op de hub kunnen bereiken en het certificaat vertrouwen. Voor Coolify-stacks gaat een nieuwe repositorycommit via de handmatige updatebevestiging. Bestaande Coolify-webhooks plannen geen deployment meer in.
+Voor oudere lokaal beheerde applicaties kan de GitLab-webhook een deployment starten. GitLab moet de HTTPS-hook op de hub kunnen bereiken en het certificaat vertrouwen. Voor GitLab op Coolify blijft handmatige bevestiging vereist.
+
+### GitHub-pushes automatisch uitrollen
+
+Open de GitHub-stack in Olympra en kies onder **Instellingen** voor **Automatisch deployen via GitHub** en **Webhook instellen**. Controleer de doelomgeving en de branch. Iedereen die naar die branch kan pushen, kan hiermee een deployment starten. Bescherm de productiebranch in GitHub.
+
+Maak in GitHub onder **Settings > Webhooks** een actieve webhook met de getoonde HTTPS-URL, de eenmalig getoonde sleutel, `application/json`, SSL-verificatie en alleen push-events. Controleer de ping en daarna een push onder **Recent Deliveries**. Bij een nieuwe geldige push naar de ingestelde branch antwoordt Olympra met HTTP 202. Controleer de commit en de eindstatus ook in Olympra. De worker slaat achterhaalde commits over.
+
+Bij **Webhook vernieuwen** vervalt de oude sleutel direct. Werk de bestaande webhook in GitHub bij. Schakel voor het stoppen eerst automatisch deployen uit in Olympra en verwijder daarna de webhook in GitHub.
 
 Olympra controleert hooksecret, branch, commit en dubbele leveringen. De worker controleert bevoegdheden opnieuw en slaat achterhaalde automatische commits over. Native automatische Coolify-deployments en previews staan uit, zodat deze workflow via Olympra blijft lopen.
 

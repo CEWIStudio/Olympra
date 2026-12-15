@@ -33,7 +33,21 @@ class RunDeployment implements ShouldQueue
     {
         $job = Deployment::findOrFail($this->deploymentId);
         $lock = Cache::lock('server:'.$job->server_id, 900);
-        if (! $lock->get()) {
+        $locked = $lock->get();
+        if ($job->automatic && $job->state === 'queued' && (! $locked ||
+            Deployment::where('application_id', $job->application_id)->where('state', 'submitted')->exists())) {
+            if ($locked) {
+                $lock->release();
+            }
+            if ($job->created_at->lt(now()->subMinutes(30))) {
+                $job->update(['state' => 'failed', 'result' => ['error' => 'Deploymenthost bleef bezet.']]);
+            } else {
+                self::dispatch($job->id)->delay(now()->addSeconds(20));
+            }
+
+            return;
+        }
+        if (! $locked) {
             $job->update(['state' => 'failed', 'result' => ['error' => 'Server heeft al een actieve taak.']]);
 
             return;
@@ -105,6 +119,11 @@ class RunDeployment implements ShouldQueue
                     return;
                 }
                 if ($job->automatic) {
+                    if ($app->engine === 'coolify') {
+                        $config = $app->provider_data;
+                        abort_unless(($config['repositoryProvider'] ?? null) === 'github' && $app->auto_branch === $config['branch']
+                            && ! isset($config['promotionSource']) && empty($config['migration']) && $app->webhook_secret_hash, 403);
+                    }
                     $delivery = $job->webhook_delivery ?? $job->sha;
                     abort_unless($app->auto_deploy && $job->webhook_key === hash('sha256', $app->id.'|'.$app->webhook_secret_hash.'|'.$delivery), 403);
                 }

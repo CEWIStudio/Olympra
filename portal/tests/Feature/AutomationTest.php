@@ -63,6 +63,38 @@ class AutomationTest extends TestCase
         return [$owner, $server, $app];
     }
 
+    public function test_github_deployment_requires_signed_push_to_configured_branch_and_deduplicates(): void
+    {
+        [$owner, , $app] = $this->environment();
+        $app->update(['engine' => 'coolify', 'auto_deploy' => false, 'provider_data' => [
+            'repositoryProvider' => 'github', 'repository' => 'Org/Demo', 'repositoryToken' => 'test', 'branch' => 'main',
+        ]]);
+        Queue::fake();
+        Http::preventStrayRequests();
+        Http::fake(['https://api.github.com/repos/Org/Demo/commits/main' => Http::response(['sha' => self::SHA]),
+            'https://api.github.com/repos/Org/Demo' => Http::response(['id' => 123, 'full_name' => 'Org/Demo'])]);
+        $path = '/api/apps/'.$app->id.'/autodeploy';
+        $this->actingAs($owner)->postJson($path, ['enabled' => true, 'branch' => 'dev'])->assertUnprocessable();
+        $secret = $this->postJson($path, ['enabled' => true, 'branch' => 'main'])->assertOk()->json('secret');
+        $send = function (array $changes = [], bool $valid = true) use ($app, $secret) {
+            $payload = array_replace(['repository' => ['id' => 123], 'ref' => 'refs/heads/main', 'after' => self::SHA], $changes);
+
+            return $this->postJson('/hooks/github/'.$app->id, $payload, ['X-GitHub-Event' => 'push',
+                'X-Hub-Signature-256' => 'sha256='.hash_hmac('sha256', json_encode($payload), $valid ? $secret : 'wrong')]);
+        };
+        $send([], false)->assertForbidden();
+        $send(['repository' => ['id' => 124]])->assertForbidden();
+        $send(['ref' => 'refs/heads/other'])->assertJsonPath('ignored', true);
+        $send(['deleted' => true])->assertJsonPath('ignored', true);
+        $send(['after' => 'invalid'])->assertUnprocessable();
+        $send()->assertStatus(202);
+        $send()->assertJsonPath('duplicate', true);
+        $this->postJson($path, ['enabled' => false])->assertOk();
+        $send()->assertForbidden();
+        $this->assertDatabaseCount('deployments', 1);
+        $this->assertDatabaseHas('deployments', ['application_id' => $app->id, 'automatic' => true, 'sha' => self::SHA]);
+    }
+
     private function push(Application $app, array $changes = []): TestResponse
     {
         return $this->withHeaders(['X-Gitlab-Token' => 'hook-test-secret', 'X-Gitlab-Event' => 'Push Hook'])->postJson('/hooks/gitlab/'.$app->id,

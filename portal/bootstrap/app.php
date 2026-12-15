@@ -16,7 +16,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [\App\Http\Middleware\RequireFactor::class]);
         $middleware->redirectGuestsTo('/login');
         $middleware->web(prepend: [\App\Http\Middleware\ApplyPublicUrl::class]);
-        $middleware->validateCsrfTokens(except: ['hooks/gitlab/*']);
+        $middleware->validateCsrfTokens(except: ['hooks/gitlab/*', 'hooks/github/*']);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->dontFlash(['writeToken', 'variables', 'composeSecrets', 'repositoryToken', 'code']);

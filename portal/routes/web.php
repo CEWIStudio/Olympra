@@ -41,6 +41,7 @@ Route::get('/branding/media/{file}', [BrandingController::class, 'media'])->wher
 Route::get('/branding/pgadmin.css', [BrandingController::class, 'pgAdminCss']);
 Route::get('/branding/adminer.css', [BrandingController::class, 'adminerCss']);
 Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMiddleware(ApplyPublicUrl::class);
+Route::post('/hooks/github/{id}', [AutoDeployController::class, 'github'])->whereUuid('id')->middleware('throttle:120,1')->name('github.webhook');
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
 Route::post('/api/stacks/{id}/terminal/{session}', [CoolifyController::class, 'terminalIo'])
