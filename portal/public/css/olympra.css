@@ -835,3 +835,60 @@ body{margin:0;background:#080f16}
   #olympra-workspace .stack-inventory-toolbar button{width:auto;flex:1 1 auto;padding-inline:8px}
   #olympra-workspace .stack-page-tabs .stack-tab{white-space:normal;overflow-wrap:anywhere}
 }
+
+/* Servernavigatie en samenvatting */
+#olympra-workspace .server-navigation{gap:8px}
+#olympra-workspace .server-shortcuts{display:flex;flex-wrap:wrap;gap:4px}
+#olympra-workspace .server-shortcuts button{margin:0;padding:8px 12px;background:transparent;border-color:transparent}
+#olympra-workspace .server-shortcuts button:hover{border-color:var(--line)}
+#olympra-workspace .server-shortcuts button[aria-pressed=true],
+#olympra-workspace .stack-source-links a[aria-current=page]{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--line));background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+#olympra-workspace .server-overview,#olympra-workspace .server-dashboard-column{gap:12px}
+#olympra-workspace .server-dashboard-column>.panel{padding:14px 16px}
+#olympra-workspace .server-dashboard-tile{min-width:0;align-items:center;white-space:normal;overflow-wrap:anywhere}
+#olympra-workspace .server-dashboard-tile .stat-label{min-width:0}
+#olympra-workspace .server-heading>div{min-width:0;overflow-wrap:anywhere}
+#olympra-workspace .server-section-picker select{padding-block:8px}
+@media(max-width:1150px){
+  #olympra-workspace .server-shortcuts{display:none}
+}
+@media(max-width:550px){
+  #olympra-workspace .server-overview>.stats-grid{gap:6px}
+  #olympra-workspace .server-dashboard-tile{padding:8px;gap:5px}
+  #olympra-workspace .server-section-picker{flex:1 1 200px}
+  #olympra-workspace .server-section-picker select{flex:1}
+  #olympra-workspace .server-dashboard-column>.panel{padding:12px}
+}
+
+/* Instellingen */
+#olympra-workspace .page-heading:has(.settings-toolbar,.settings-parent){align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+#olympra-workspace .settings-toolbar{display:flex;align-items:end;gap:12px;flex:1 1 320px;max-width:480px;min-width:0}
+#olympra-workspace .settings-toolbar .field{flex:1;min-width:0;margin:0}
+#olympra-workspace .settings-toolbar input{margin:0;height:40px}
+#olympra-workspace .settings-toolbar span{line-height:40px;font-size:12px;white-space:nowrap}
+#olympra-workspace .settings-directory-section{padding:10px 16px;gap:12px}
+#olympra-workspace .settings-directory-section>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:4px}
+#olympra-workspace .settings-directory-link{padding:8px;overflow-wrap:anywhere;gap:8px}
+#olympra-workspace .settings-parent{margin:0;white-space:normal}
+@media(max-width:600px){
+  #olympra-workspace .settings-directory-section{padding:10px;gap:0}
+}
+
+/* Stack aanmaken */
+#olympra-workspace .stack-source-links{max-width:580px}
+#olympra-workspace .stack-source-links .stack-tab{display:flex;align-items:center;justify-content:center;text-align:center;white-space:normal;text-decoration:none}
+#olympra-workspace .standalone-stack{margin:0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+#olympra-workspace .direct-stack-form h3{margin:0 0 10px}
+#olympra-workspace .direct-stack-form .field{min-width:0;margin-bottom:10px}
+#olympra-workspace .direct-stack-form .muted{margin:4px 0;font-size:12px;overflow-wrap:anywhere}
+#olympra-workspace .stack-network{border-top:1px solid var(--line);margin-top:12px;padding-top:14px}
+#olympra-workspace .stack-review-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+#olympra-workspace .stack-review-actions button{margin:0}
+#olympra-workspace .repository-wizard-progress{gap:4px;margin-bottom:12px;font-size:12px}
+@media(max-width:550px){
+  #olympra-workspace .standalone-stack{padding:14px}
+  #olympra-workspace .repository-wizard-progress{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #olympra-workspace .repository-wizard-progress li{padding:4px;overflow-wrap:anywhere}
+  #olympra-workspace .repository-wizard-progress li::before{flex:none}
+  #olympra-workspace .stack-review-actions{flex-direction:column-reverse;align-items:stretch}
+}

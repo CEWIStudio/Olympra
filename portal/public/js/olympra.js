@@ -119,6 +119,10 @@ function clear(title, subtitle, page = activePage) {
   document.querySelector('#breadcrumb-page').textContent = title;
   updateNavigation(page);
   const heading = append(node('div', undefined, 'page-heading'), append(node('div'), node('div', info[1], 'eyebrow'), node('h1', title), subtitle ? node('p', subtitle) : null));
+  if (settingsCategoryByPage[page]) {
+    const category = settingsCategoryByPage[page];
+    heading.append(routeLink(category, '← '+pageInfo[category][0], 'button settings-parent'));
+  }
   root.replaceChildren(heading);
 }
 function lines(value) { return value.split(',').map(x => x.trim()).filter(Boolean); }
@@ -662,7 +666,18 @@ async function serverPage(id, tab = null) {
     }
     menu.append(group);
   }
+  const shortcuts = node('div', undefined, 'server-shortcuts');
+  shortcuts.setAttribute('role','group');
+  shortcuts.setAttribute('aria-label','Veelgebruikte onderdelen');
+  const controls = new Map();
+  for (const [key, title] of groups.flatMap(([,items]) => items)) {
+    if (!['overview','jobs','coolify','containers'].includes(key)) continue;
+    const control = button(title, () => selectTab(key));
+    controls.set(key, control);
+    shortcuts.append(control);
+  }
   function selectTab(key) {
+    for (const [name, control] of controls) control.setAttribute('aria-pressed', String(name === key));
     currentServerTab = key;
     menu.value = key;
     root.querySelectorAll('.server-tab-panel').forEach(item => {
@@ -692,7 +707,7 @@ async function serverPage(id, tab = null) {
       }
     });
   }
-  const navigation = append(node('div', undefined, 'server-navigation'), sectionLabel, databaseAdminLink,
+  const navigation = append(node('div', undefined, 'server-navigation'), shortcuts, sectionLabel, databaseAdminLink,
     data.retiring ? retirementAction : null, actions.childElementCount ? actions : null);
   root.insertBefore(navigation, overview);
   selectTab(groups.some(([, items]) => items.some(([key]) => key === currentServerTab)) ? currentServerTab : 'overview');
@@ -913,7 +928,7 @@ function serverOverview(id,data,openTab) {
   const services=snapshot?.services || [];const failed=services.filter(service=>service.active==='failed');
   const metrics = [
     [data.server.isHub || data.existingVm ? 'Docker-containers' : 'Applicatiecontainers', serverContainerCount(data), 'containers'],
-    ['Applicaties', data.apps.length, 'apps'],
+    ['Applicaties', data.apps.filter(app => app.engine !== 'coolify').length, 'apps'],
     ['Softwarepakketten', snapshot?.observedAt ? (snapshot.packages?.length || 0) : '—', 'software'],
     ['Services met fouten', snapshot?.observedAt ? failed.length : '—', 'software'],
   ];
@@ -1158,8 +1173,13 @@ async function settings(section = '', category = '') {
   clear(titles[section] || pageInfo[page][0], section ? 'Beheer de hub en de verbindingen met jouw omgeving.' : '', page);
   if (!section) {
     const directory = node('div', undefined, 'panel settings-directory');
-    const search = field(root, 'Instellingen zoeken', '', 'search');
-    search.placeholder = 'Zoek op onderwerp';
+    const toolbar = node('div', undefined, 'settings-toolbar');
+    root.querySelector('.page-heading').append(toolbar);
+    const search = field(toolbar, 'Instellingen zoeken', '', 'search');
+    const count = node('span', '', 'muted');
+    count.setAttribute('role','status');
+    toolbar.append(count);
+    search.placeholder = 'Alle instellingen doorzoeken…';
     search.closest('.field').classList.add('settings-search');
     const empty = node('p', 'Geen instellingen gevonden.', 'muted');
     empty.hidden = true;
@@ -1190,7 +1210,7 @@ async function settings(section = '', category = '') {
       ]],
     ];
     for (const [label, entries] of groups) {
-      if (category && settingsCategoryByPage['settings/'+entries[0][0]] !== page) continue;
+      const categoryPage = settingsCategoryByPage['settings/'+entries[0][0]];
       const group = append(node('section', undefined, 'settings-directory-section'), node('h2', label));
       const rows = node('div');
       for (const [key, description] of entries) {
@@ -1200,21 +1220,35 @@ async function settings(section = '', category = '') {
         rows.append(append(routeLink(page, '', 'settings-directory-link'),
           append(node('span'), node('strong', pageInfo[page][0]), node('small', description)), arrow));
       }
+      group.dataset.category = categoryPage;
       directory.append(append(group, rows));
     }
-    search.addEventListener('input', () => {
+    function filterSettings() {
       const query = search.value.trim().toLowerCase();
-      let found = false;
+      const terms = query.split(/\s+/);
+      let total = 0;
       for (const group of directory.children) {
-        const headingMatches = group.querySelector('h2').textContent.toLowerCase().includes(query);
+        const title = group.querySelector('h2').textContent;
+        const outside = category && !query && group.dataset.category !== page;
         const links = [...group.querySelectorAll('a')];
-        for (const link of links) link.hidden = !headingMatches && !link.textContent.toLowerCase().includes(query);
+        for (const link of links) {
+          const text = [title, link.hash, ...Array.from(link.querySelectorAll('strong,small'), el => el.textContent)].join(' ').toLowerCase();
+          link.hidden = outside || !terms.every(term => text.includes(term));
+          if (!link.hidden) total++;
+        }
         group.hidden = links.every(link => link.hidden);
-        found ||= !group.hidden;
       }
-      empty.hidden = found;
-      directory.hidden = !found;
+      count.textContent = total + (total === 1 ? ' resultaat' : ' resultaten');
+      empty.hidden = total > 0;
+      directory.hidden = !total;
+    }
+    search.addEventListener('input', filterSettings);
+    search.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      const matches = directory.querySelectorAll('a:not([hidden])');
+      if (matches.length === 1) matches[0].click();
     });
+    filterSettings();
     root.append(directory, empty); return;
   }
   const data = await api('/settings');
@@ -2898,8 +2932,10 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   composeFields.append(node('p', 'Gebruik hiervoor een aparte VM. Traefik kan containergegevens op deze VM lezen.'));
   const limits = append(node('details', undefined, 'direct-stack-options'), node('summary', 'Resourcegrenzen'));
   const budget = stackResourceFields(limits, {memoryMiB:1536, cpus:2, pids:384});
-  details.append(basics, composeFields, imageFields, publication,
-    node('p', 'Bij een ingevulde containerpoort kiest Olympra automatisch een vrije hostpoort vanaf 20000. Laat leeg voor een stack zonder automatische koppeling.', 'muted'), domainOptions, limits);
+  const deployment = node('p', '', 'muted stack-destination');
+  const network = append(node('section', undefined, 'stack-network'), node('h3','Netwerk en webadres'), publication,
+    node('p', 'Bij een ingevulde containerpoort kiest Olympra automatisch een vrije hostpoort vanaf 20000. Laat leeg voor een stack zonder automatische koppeling.', 'muted'), domainOptions);
+  details.append(node('h3',fixedHost ? 'Bron' : 'Bron en deploymenthost'), basics, composeFields, imageFields, network, limits);
   const review = node('div', undefined, 'direct-stack-review');
   let editRevision = 0;
   const reviewButton = button('Stack controleren', async () => {
@@ -2933,6 +2969,9 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   }, 'primary');
   const update = () => {
     editRevision++;
+    const host = server ? servers.find(item => item.id === server.value) : servers[0];
+    deployment.textContent = [name.value.trim() || 'Nieuwe stack', source.selectedOptions[0].textContent,
+      host?.name, webDomain.value.trim() ? webExposure.selectedOptions[0].textContent : 'Geen webadres'].join(' · ');
     imageFields.hidden = source.value !== 'image';
     image.closest('.field').hidden = source.value !== 'image';
     composeFields.hidden = source.value !== 'compose';
@@ -2945,7 +2984,7 @@ function directStackForm(servers, {fixedHost = false} = {}) {
   };
   details.addEventListener('input', update);
   details.addEventListener('change', update);
-  details.append(reviewButton, review);
+  details.append(append(node('div', undefined, 'form-actions stack-review-actions'), reviewButton, deployment), review);
   update();
   return details;
 }
@@ -3218,6 +3257,14 @@ async function stacksPage(page = 'stacks') {
     },0));
     return;
   }
+  const routes = node('nav', undefined, 'stack-page-tabs stack-source-links');
+  routes.setAttribute('aria-label', 'Nieuwe stack aanmaken');
+  for (const [route, label] of [['stacks/new','Docker-image of Compose'],['stacks/repository','Git-repository']]) {
+    const link = routeLink(route, label, 'button stack-tab');
+    if (page === route) link.setAttribute('aria-current','page');
+    routes.append(link);
+  }
+  root.append(routes);
   const options = await api('/stack-options');
   if (!options.servers.length) {
     const setup = options.deploymentSetup;
@@ -3246,6 +3293,8 @@ async function stacksPage(page = 'stacks') {
   if (page === 'stacks/new') {
     const form = directStackForm(options.servers);
     form.open = true;
+    form.classList.add('standalone-stack');
+    form.querySelector('summary').hidden = true;
     root.append(form);
     return;
   }
