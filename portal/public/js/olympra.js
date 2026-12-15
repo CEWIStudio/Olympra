@@ -148,6 +148,10 @@ function setMenu(open) {
   document.querySelector('.hub-main').inert = mobile && open;
 }
 async function navigate(page) { setMenu(false); if (location.hash.slice(1) === page) await renderRoute(); else location.hash = page; }
+function canOpenPage(page) {
+  const info = pageInfo[page];
+  return Boolean(info && (!info[3] || me.actor.role === 'admin'));
+}
 async function renderRoute() {
   if (!me || me.enrolling) return;
   setMenu(false);
@@ -164,7 +168,7 @@ async function renderRoute() {
     }
     if (route.startsWith('account/')) { await accountPage(route.slice(8)); return; }
     const info = pageInfo[route];
-    if (!info || (info[3] && me.actor.role !== 'admin')) { await dashboard(); return; }
+    if (!canOpenPage(route)) { await dashboard(); return; }
     if (route.startsWith('settings/category/')) { await settings('', route.split('/')[2]); return; }
     if (route.startsWith('stacks/')) { await stacksPage(route); return; }
     if (route === 'servers/add') { await servers(true); return; }
@@ -189,7 +193,7 @@ async function session(render = true) {
   }
   const groups = [['Werkruimte', ['dashboard', 'status', 'deployments']], ['Infrastructuur', ['servers', 'templates']], ['Applicaties', ['stacks','applications']], ['Beheer', ['users', 'groups', 'settings', 'audit']]];
   for (const [label, pages] of groups) {
-    const allowed = pages.filter(page => !pageInfo[page][3] || me.actor.role === 'admin'); if (!allowed.length) continue;
+    const allowed = pages.filter(canOpenPage); if (!allowed.length) continue;
     const section = append(node('div', undefined, 'nav-group'), node('p', label, 'nav-group-label'));
     const linkFor = (page, label, nested = false) => {
       const link = routeLink(page, '', nested ? 'nav-link nav-child' : 'nav-link');
@@ -203,7 +207,7 @@ async function session(render = true) {
       if (!menu) { section.append(linkFor(page)); continue; }
       const [title, entries] = menu;
       const summary = append(node('summary', undefined, 'nav-link'), icon(pageInfo[page][2]), node('span', title));
-      const children = entries.filter(([key]) => !pageInfo[key][3] || me.actor.role === 'admin');
+      const children = entries.filter(([key]) => canOpenPage(key));
       if (children.length === 1) { section.append(linkFor(children[0][0], title)); continue; }
       section.append(append(node('details', undefined, 'nav-submenu'), summary,
         append(node('div', undefined, 'nav-children'), ...children.map(([key, label]) => linkFor(key, label, true)))));
@@ -3260,11 +3264,12 @@ async function stacksPage(page = 'stacks') {
   const routes = node('nav', undefined, 'stack-page-tabs stack-source-links');
   routes.setAttribute('aria-label', 'Nieuwe stack aanmaken');
   for (const [route, label] of [['stacks/new','Docker-image of Compose'],['stacks/repository','Git-repository']]) {
+    if (!canOpenPage(route)) continue;
     const link = routeLink(route, label, 'button stack-tab');
     if (page === route) link.setAttribute('aria-current','page');
     routes.append(link);
   }
-  root.append(routes);
+  if (routes.childElementCount > 1) root.append(routes);
   const options = await api('/stack-options');
   if (!options.servers.length) {
     const setup = options.deploymentSetup;
