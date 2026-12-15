@@ -522,8 +522,7 @@ class CoolifyIntegration
             if (! is_array($row) || ! empty($row['hidden']) || ! is_string($row['output'] ?? null)) {
                 continue;
             }
-            $message = preg_replace('/\x1b\[[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F]/', '', $row['output']) ?? '';
-            $message = str_replace($secrets, '[afgeschermd]', $message);
+            $message = $this->cleanLog($row['output'], $secrets);
             if (trim($message) === '') {
                 continue;
             }
@@ -547,14 +546,7 @@ class CoolifyIntegration
      */
     public function deploymentLogEntries(Application $app, Deployment $job): array
     {
-        $config = $app->provider_data;
-        $secrets = array_values(array_filter([
-            $config['repositoryToken'] ?? null,
-            ...array_values(array_filter($config['environment'] ?? [], fn ($key) => preg_match('/PASSWORD|PASSWD|TOKEN|SECRET|KEY|DATABASE_URL/i', (string) $key), ARRAY_FILTER_USE_KEY)),
-            ...array_values($config['composeSecrets'] ?? []),
-            $this->client->settings()['token'],
-        ], fn ($value) => is_string($value) && $value !== ''));
-        usort($secrets, fn (string $left, string $right) => strlen($right) <=> strlen($left));
+        $secrets = $this->logSecrets($app);
 
         if (! empty($job->result['deployment'])) {
             $this->client->assertOrigin($job->result);
@@ -570,6 +562,32 @@ class CoolifyIntegration
         return $this->readableDeploymentLogs([
             ['output' => $error ?? 'Nog geen providerlog beschikbaar.', 'type' => $error === null ? 'stdout' : 'stderr'],
         ], $secrets);
+    }
+
+    public function containerLog(Application $app, string $text): string
+    {
+        return mb_substr($this->cleanLog($text, $this->logSecrets($app)), -65536);
+    }
+
+    private function cleanLog(string $text, array $secrets): string
+    {
+        $text = preg_replace('/\x1b\[[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F]/', '', $text) ?? '';
+
+        return str_replace($secrets, '[afgeschermd]', $text);
+    }
+
+    private function logSecrets(Application $app): array
+    {
+        $config = $app->provider_data;
+        $secrets = array_values(array_filter([
+            $config['repositoryToken'] ?? null,
+            ...array_values(array_filter($config['environment'] ?? [], fn ($key) => preg_match('/PASSWORD|PASSWD|TOKEN|SECRET|KEY|DATABASE_URL/i', (string) $key), ARRAY_FILTER_USE_KEY)),
+            ...array_values($config['composeSecrets'] ?? []),
+            $this->client->settings()['token'],
+        ], fn ($value) => is_string($value) && $value !== ''));
+        usort($secrets, fn (string $left, string $right) => strlen($right) <=> strlen($left));
+
+        return $secrets;
     }
 
     public function refreshStatuses(): int

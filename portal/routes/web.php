@@ -43,7 +43,9 @@ Route::get('/branding/adminer.css', [BrandingController::class, 'adminerCss']);
 Route::get('/health', fn () => response()->json(['status' => 'ok']))->withoutMiddleware(ApplyPublicUrl::class);
 Route::post('/hooks/gitlab/{id}', [AutoDeployController::class, 'receive'])->middleware('throttle:120,1')->name('gitlab.webhook');
 Route::redirect('/', '/workspace');
-Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,1'])->group(function (): void {
+Route::post('/api/stacks/{id}/terminal/{session}', [CoolifyController::class, 'terminalIo'])
+    ->where('session', '[a-f0-9]{48}')->middleware('auth');
+Route::prefix('api')->middleware(['auth', RefreshIdentity::class, \App\Http\Middleware\ApiRateLimit::class])->group(function (): void {
     Route::get('/monitoring', [MonitoringController::class, 'dashboard']);
     Route::get('/monitoring/settings', [MonitoringController::class, 'settings']);
     Route::post('/monitoring/settings', [MonitoringController::class, 'save']);
@@ -92,6 +94,8 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, 'throttle:120,
     Route::post('/stacks/repository-preview', [CoolifyController::class, 'previewRepository'])->middleware('throttle:20,1,stack-repository-preview:');
     Route::post('/stacks/repository-files', [CoolifyController::class, 'discoverRepository'])->middleware('throttle:20,1,stack-repository-files:');
     Route::get('/stacks/{id}', [CoolifyController::class, 'show']);
+    Route::post('/stacks/{id}/code', [CoolifyController::class, 'code']);
+    Route::post('/stacks/{id}/terminal', [CoolifyController::class, 'terminal'])->middleware('throttle:6,1,stack-terminal-open:');
     Route::put('/stacks/{id}/monitor-path', [CoolifyController::class, 'monitorPath'])->middleware('throttle:10,1,stack-monitor-path:');
     Route::delete('/stacks/{id}', [CoolifyController::class, 'destroy'])->middleware('throttle:5,1,stack-delete:');
     Route::get('/stacks/{id}/update-candidate', [CoolifyController::class, 'updateCandidate']);

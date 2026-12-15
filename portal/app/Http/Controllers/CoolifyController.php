@@ -21,6 +21,7 @@ use App\Services\CoolifyIntegration;
 use App\Services\DirectStack;
 use App\Services\GitHubRepository;
 use App\Services\GitLab;
+use App\Services\Identity;
 use App\Services\StackCatalog;
 use App\Services\StackImageUpdates;
 use App\Services\StackKumaMonitoring;
@@ -34,6 +35,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\Process\Process;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\Yaml\Yaml;
 
@@ -219,7 +221,7 @@ class CoolifyController extends Controller
         }
 
         return response()->json(['routing' => $routingByEnvironment['test'], 'routingByEnvironment' => $routingByEnvironment, 'groups' => $request->user()->isSuperUser() ? LocalGroup::orderBy('name')->pluck('name') : [], 'profiles' => $settings['profiles'] ?? [], 'servers' => $deploymentServers, 'deploymentSetup' => $setup,
-            'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
+            'owners' => $request->user()->isSuperUser() ? User::where('is_active', true)->get()->map(fn ($user) => ['id' => $user->id, 'name' => $user->name, 'superUser' => $user->isSuperUser()])->values() : [['id' => $request->user()->id, 'name' => $request->user()->name]]]);
     }
 
     private function supportsCoolifyConnection(ManagedServer $server): bool
@@ -310,6 +312,7 @@ class CoolifyController extends Controller
             'monitorPath' => $app->monitor_path ?? '/',
             'release' => $release ? ['commit' => $release->sha, 'declaredImages' => $release->result['declaredImages'] ?? [],
                 'observedImages' => $release->result['observedImages'] ?? null, 'observedAt' => $release->result['observedAt'] ?? null] : null,
+            'ownerId' => $request->user()->isSuperUser() ? $app->user_id : null,
             'access' => $request->user()->isSuperUser() ? ($app->provider_data['access'] ?? []) : null,
             'groupAccess' => $request->user()->isSuperUser() ? ($app->provider_data['groupAccess'] ?? []) : null]);
     }
@@ -962,7 +965,7 @@ class CoolifyController extends Controller
             'expectedCommit' => ['sometimes', 'required', 'regex:/^[a-f0-9]{40}$/D'], 'environment' => 'required_with:expectedCommit|in:test,acceptatie,productie']);
         abort_if($data['action'] === 'deploy' && isset($app->provider_data['promotionSource']), 422, 'Rol een bevestigde commit uit via de gekoppelde Test-stack.');
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
-        abort_if($app->isDirectStack() && (! $request->user()->isSuperUser() || isset($data['expectedCommit'])), 403);
+        abort_if($app->isDirectStack() && isset($data['expectedCommit']), 403);
         $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forApplication($app)->commit($app->project, $app->provider_data['branch']) : null;
         if ($sha && ! isset($data['expectedCommit'])) {
             $deployed = $this->latestRelease($app)?->sha;
@@ -1013,14 +1016,136 @@ class CoolifyController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    private function terminalPath(Request $request, Application $app, string $session): string
+    {
+        $key = implode('|', [$request->session()->getId(), $request->user()->id, $app->id,
+            $app->server_id, $app->provider_uuid, $session]);
+
+        return '/run/olympra-keys/tty-'.hash('sha256', $key);
+    }
+
+    private function containerTarget(Request $request, string $id, CoolifyIntegration $integration): array
+    {
+        $app = $this->stack($request, $id, true);
+        $server = ManagedServer::findOrFail($app->server_id);
+        abort_unless(! $server->isHub() && $server->ansible_ready && $server->port === 22
+            && filter_var($server->host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            && empty($app->provider_data['migration']), 409, 'Geen geschikte deploymenthost.');
+        $service = $request->validate(['service' => ['required', 'string', 'regex:/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/D']])['service'];
+        $remote = $integration->remote($app);
+        if ($app->isDirectStack()) {
+            $names = collect([...($remote['applications'] ?? []), ...($remote['databases'] ?? [])])->pluck('name');
+            abort_unless($names->containsStrict($service), 422, 'Kies een service van deze stack.');
+        }
+        return [$app, $server, $service];
+    }
+
+    public function code(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        $path = $request->input('path') ?? '';
+        abort_unless(is_string($path) && strlen($path) <= 1024, 422);
+        foreach ($path === '' ? [] : explode('/', $path) as $part) {
+            abort_unless(preg_match('/^[A-Za-z0-9_@+\[\]()-][A-Za-z0-9_@+.\[\]()-]{0,149}$/D', $part), 422);
+        }
+        [$app, $server, $service] = $this->containerTarget($request, $id, $integration);
+        abort_unless(preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/D', $app->provider_uuid), 409);
+        $dir = config('olympra.ssh_directory');
+        $process = new Process(['ssh', '-T', '-F', '/dev/null', '-e', 'none', '-o', 'BatchMode=yes',
+            '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o', 'IdentitiesOnly=yes',
+            '-o', 'ClearAllForwardings=yes', '-o', 'UserKnownHostsFile='.$dir.'/known_hosts',
+            '-i', $dir.'/ansible_ed25519', 'olympra-automation@'.$server->host,
+            'sudo', '-n', 'python3', '-I', '-S', '-', $app->provider_uuid, $service, 'x'.bin2hex($path)]);
+        $process->setInput(file_get_contents(resource_path('provisioning/stack-shell-target.py'))."\n".
+            file_get_contents(resource_path('provisioning/stack-code.py')));
+        $process->setTimeout(20)->run();
+        $result = json_decode($process->getOutput(), true);
+        abort_unless($process->isSuccessful() && is_array($result), 409, 'Geen toegang tot deze container, map of dit bestand.');
+        abort_if(isset($result['overflow']), 422, 'Deze map bevat te veel bestanden om weer te geven.');
+        abort_if(isset($result['unavailable']), 409, 'Geen leesbare applicatiemap in deze container.');
+        $current = $this->stack($request, $id, true);
+        abort_unless($current->provider_uuid === $app->provider_uuid && $current->server_id === $app->server_id
+            && empty($current->provider_data['migration']), 409);
+
+        return response()->json($result)->header('Cache-Control', 'private, no-store');
+    }
+
+    public function terminal(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        [$app, $server, $service] = $this->containerTarget($request, $id, $integration);
+        $session = bin2hex(random_bytes(24));
+        $process = new Process(['python3', resource_path('provisioning/stack-shell.py'), $server->host,
+            $app->provider_uuid, $service, config('olympra.ssh_directory'), $this->terminalPath($request, $app, $session),
+            (string) $request->user()->id]);
+        $process->setTimeout(20)->run();
+        abort_if($process->getExitCode() === 2, 409, 'Sluit eerst je andere shell of wacht 15 seconden.');
+        abort_unless($process->isSuccessful(), 409, 'Geen unieke, veilige draaiende container voor deze service.');
+        AuditEvent::record($request->user()->subject, 'coolify.shell.open', $id.'/'.$service);
+
+        return response()->json(['session' => $session])->header('Cache-Control', 'no-store');
+    }
+
+    public function terminalIo(Request $request, string $id, string $session, Identity $identity): JsonResponse
+    {
+        // The socket lives on this node. Keep frequent counter writes off SQLite.
+        $cache = \Illuminate\Support\Facades\Cache::store('file');
+        $limiter = new \Illuminate\Cache\RateLimiter($cache);
+        $key = 'stack-terminal:'.$request->user()->getAuthIdentifier();
+        $allowed = $cache->lock($key.':lock', 3)->get(function () use ($limiter, $key) {
+            if ($limiter->tooManyAttempts($key, 600)) {
+                return false;
+            }
+            $limiter->hit($key, 60);
+
+            return true;
+        });
+        abort_unless($allowed, 429);
+
+        // Check the current ACL on every exchange, including output-only polling.
+        $identity->refresh($request->user());
+        $app = $this->stack($request, $id, true);
+        abort_if(! empty($app->provider_data['migration']), 409);
+        $input = $request->input('input', '');
+        abort_unless(is_string($input) && strlen($input) <= 11000, 422);
+        $bytes = base64_decode($input, true);
+        abort_if($bytes === false || strlen($bytes) > 8192, 422);
+        $socket = @stream_socket_client('unix://'.$this->terminalPath($request, $app, $session), $errno, $error, 1);
+        abort_unless($socket, 410, 'De shell is gesloten of verlopen.');
+        try {
+            stream_set_timeout($socket, 3);
+            $packet = $request->boolean('close') ? '-' : '+'.$bytes;
+            abort_unless(fwrite($socket, $packet) === strlen($packet), 410);
+            stream_socket_shutdown($socket, STREAM_SHUT_WR);
+            $output = stream_get_contents($socket, 32769);
+        } finally {
+            fclose($socket);
+        }
+        $closed = ! $output || $output[0] !== '+';
+
+        return response()->json(['closed' => $closed, 'output' => $closed ? '' : base64_encode(substr($output, 1))])
+            ->header('Cache-Control', 'no-store');
+    }
+
     public function logs(Request $request, string $id, CoolifyIntegration $integration, CoolifyClient $client): JsonResponse
     {
         $app = $this->stack($request, $id, true);
-        abort_if($app->isDirectStack(), 422);
-        $integration->remote($app);
-        $logs = $client->request('GET', '/applications/'.$client->id($app->provider_uuid).'/logs', ['lines' => 100]);
+        $remote = $integration->remote($app);
+        $uuid = $client->id($app->provider_uuid);
+        $query = ['lines' => 100];
+        $service = $request->query('service');
+        if ($app->isDirectStack()) {
+            $names = collect([...($remote['applications'] ?? []), ...($remote['databases'] ?? [])])->pluck('name');
+            abort_unless(is_string($service) && $service !== '' && $names->containsStrict($service), 422, 'Kies een container van deze stack.');
+            $query['sub_service_name'] = $service;
+            $path = '/services/'.$uuid.'/logs';
+        } else {
+            abort_if($service !== null, 422);
+            $path = '/applications/'.$uuid.'/logs';
+        }
+        $logs = $client->request('GET', $path, $query);
+        $text = is_array($logs) ? ($logs['logs'] ?? $logs) : $logs;
+        $text = is_string($text) ? $text : json_encode($text, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 
-        return response()->json(['logs' => mb_substr(is_string($logs) ? $logs : json_encode($logs, JSON_UNESCAPED_UNICODE), 0, 65536)])->header('Cache-Control', 'no-store');
+        return response()->json(['logs' => $integration->containerLog($app, $text)])->header('Cache-Control', 'private, no-store');
     }
 
     public function deploymentLogs(Request $request, string $id, string $jobId, CoolifyIntegration $integration): JsonResponse

@@ -148,7 +148,7 @@ Bij een conflict volgt een suffix, bijvoorbeeld `jja2`. Bestaande namen verander
 
 Een stack heeft een eigenaar en kan expliciete gebruikers- en groepsrechten krijgen: **bekijken** of **beheren**. Alleen een Super user wijzigt deze ACL. Stackbeheer kan worden toegekend zonder beheer over de host of andere stacks.
 
-Een stacktoewijzing geeft geen host-SSH of sudo. Super users en beheerders van de betreffende host kunnen de stacks op die host wel beheren; hun Linux-bevoegdheden geven ook toegang tot hostdata. Voor onderling niet vertrouwde workloads is een afzonderlijke VM de sterkere scheiding.
+Een stacktoewijzing geeft geen host-SSH of sudo. Alleen de eigenaar, Super users en gebruikers met een persoonlijke of groepsgebonden stacktoewijzing hebben toegang in Olympra. Linux-beheerders kunnen via de host wel bij hostdata. Voor onderling niet vertrouwde workloads is een afzonderlijke VM de sterkere scheiding.
 
 De hub-ACL beveiligt de bediening in Olympra. De gepubliceerde applicatie zelf heeft waar nodig eigen authenticatie en netwerkbeveiliging nodig.
 
@@ -569,7 +569,21 @@ Bij een onzekere of gedeeltelijke aanmaak blokkeert Olympra automatische herhali
 
 Bij **Nieuwe VM** kun je een weergavenaam invullen, bijvoorbeeld `CEM - Test Omgeving`. Die naam verschijnt in het portaal en bij **Notities** in Proxmox. Het formulier stelt `cem-test-omgeving` voor als hostnaam en naam in de Proxmox-boom. Je kunt die suggestie vóór uitrol aanpassen. Test, acceptatie en productie zijn labels voor deploymenthosts. Meerdere hosts per label zijn mogelijk.
 
-VM-toewijzingen en stacktoewijzingen zijn afzonderlijk. Een gebruiker kan alleen stack A op een gedeelde VM beheren zonder daarmee VM-, SSH-, sudo- of stack-B-rechten te krijgen. De eigenaar, Super users en beheerders van de betreffende host behouden wel toegang. SSH/sudo op een gedeelde host biedt geen isolatie tussen stacks; geef dat alleen aan vertrouwde hostbeheerders. Containers delen bovendien een kernel; gebruik aparte VM’s voor een harde vertrouwensgrens.
+VM-toewijzingen en stacktoewijzingen zijn afzonderlijk. Een gebruiker kan alleen stack A op een gedeelde VM beheren zonder daarmee VM-, SSH-, sudo- of stack-B-rechten te krijgen. De eigenaar en Super users behouden beheer. Het hoogste persoonlijke of groepsrecht geldt. De worker controleert de rechten opnieuw voordat Coolify de opdracht krijgt. Geef SSH en sudo alleen aan vertrouwde hostbeheerders. Containers delen een kernel. Gebruik aparte VM’s voor een harde vertrouwensgrens.
+
+#### Toegang via Mijn stacks
+
+Super users wijzen via **Stackrechten instellen** per gebruiker of groep Bekijken of Beheren toe. Bekijken geeft toegang tot het overzicht en de status. Controleer bij intrekken van rechten ook de groepen. Zonder eigendom of toewijzing blijft een stack voor gewone gebruikers verborgen.
+
+Met Beheren zijn ook deze functies beschikbaar op geschikte containers.
+
+- **Logs** haalt de laatste 100 regels per service op via Coolify.
+- **Terminal** opent de beheer-CLI. Gebruik `services`, `logs <service>` of `shell <service>`. De containershell draait als UID en GID 65534. Sluit af met `exit`. De sessie stopt na vijf minuten zonder invoer of na maximaal vijftien minuten.
+- **Code** toont de gedeployde code met Monaco in alleen-lezenmodus. Het geopende bestand wordt elke vijftien seconden opnieuw opgehaald. Alleen ondersteunde tekstbestanden tot 256 KiB in de applicatiemap zijn beschikbaar. Een gebouwde image kan alleen gecompileerde code bevatten.
+
+De shell en codeviewer weigeren onder meer geprivilegieerde containers en bind mounts. De codeviewer sluit ook volumes en symbolische links uit. Geef Beheren alleen aan vertrouwde gebruikers. Bestanden, logs en omgevingsvariabelen kunnen geheimen bevatten en de shell kan netwerkdiensten binnen bereik van de container gebruiken.
+
+Bouw de meegeleverde browserbundels vanuit de hoofdmap met `npm --prefix portal/resources/js ci`, gevolgd door `npm --prefix portal/resources/js run build:terminal` en `npm --prefix portal/resources/js run build:code`. De API-limiet van 120 verzoeken per gebruiker per minuut gebruikt de lokale bestandscache van de webapp. Deze configuratie gaat uit van één webinstantie.
 
 Vanaf 0.22.0 beheert Olympra domeinen via jullie afzonderlijke centrale Traefik/cloudflared-VM. De native Coolify-proxy op deployment-VM’s blijft uit. Zie [Domeinroutering voor stacks](#domeinroutering-voor-stacks) voor interne en externe beschikbaarheid.
 

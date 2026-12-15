@@ -17,6 +17,11 @@ state=/var/lib/olympra-coolify
 compose_file=/opt/olympra/coolify/compose.yaml
 compose=(docker compose --project-name olympra-coolify --file "$compose_file")
 candidate=(docker compose --project-name olympra-coolify --file "$SOURCE/ops/coolify-compose.yaml")
+# Keep the native UI private unless this hub has an internal HTTPS proxy.
+if [[ -f /etc/olympra/coolify-loopback.yaml ]]; then
+  compose+=(--file /etc/olympra/coolify-loopback.yaml)
+  candidate+=(--file /etc/olympra/coolify-loopback.yaml)
+fi
 for version in 15 16; do
   data_dir="$state/postgres"
   [[ $version == 15 ]] || data_dir="$state/postgres16"

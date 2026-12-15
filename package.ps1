@@ -31,7 +31,13 @@ foreach ($relative in @('portal/artisan','portal/composer.json','portal/composer
 }
 [void]$included.Add((Join-Path $taskRoot 'portal/resources/css/pgadmin-login.css'))
 [void]$included.Add((Join-Path $taskRoot 'portal/public/js/status.js'))
+foreach ($file in @('portal/resources/js/terminal.js','portal/public/js/terminal.js','portal/public/js/terminal.css','portal/public/js/terminal.LICENSE.txt')) {
+    [void]$included.Add((Join-Path $taskRoot $file))
+}
 [void]$included.Add((Join-Path $taskRoot 'portal/resources/js/status.ts'))
+foreach ($file in @('resources/js/code.js','resources/js/build-code.mjs','public/js/code.js','public/js/code.css','public/js/code-worker.js','public/js/code.LICENSE.txt','public/js/code.ThirdPartyNotices.txt')) {
+    [void]$included.Add((Join-Path $taskRoot "portal/$file"))
+}
 [void]$included.Add((Join-Path $taskRoot 'portal/resources/js/package.json'))
 [void]$included.Add((Join-Path $taskRoot 'portal/resources/js/package-lock.json'))
 

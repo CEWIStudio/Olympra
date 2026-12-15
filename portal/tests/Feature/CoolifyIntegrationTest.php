@@ -212,6 +212,71 @@ YAML;
         Http::assertNothingSent();
     }
 
+    public function test_host_operator_needs_a_stack_grant_even_on_a_managed_server(): void
+    {
+        $operator = $this->actor('operator', ['ops']);
+        $server = $this->server();
+        $server->update(['subjects' => [$operator->subject]]);
+        $this->assertTrue($server->manageableBy($operator));
+        $own = $this->stack($operator, $server);
+        $other = $this->stack($this->actor(), $server, 20081);
+        $url = '/api/stacks/'.$other->id;
+        $this->actingAs($operator)->getJson('/api/stacks')->assertJsonCount(1)->assertJsonPath('0.id', $own->id);
+        $this->getJson('/api/servers/'.$server->id)->assertJsonCount(1, 'apps')->assertJsonPath('apps.0.id', $own->id);
+        $this->getJson($url)->assertNotFound();
+        $this->getJson($url.'/logs')->assertNotFound();
+        $this->postJson($url.'/actions', ['action' => 'start'])->assertNotFound();
+        $other->update(['provider_data' => [...$other->provider_data, 'access' => [$operator->id => 'view']]]);
+        $this->getJson($url)->assertOk()->assertJsonPath('canManage', false);
+        $this->postJson($url.'/actions', ['action' => 'stop'])->assertNotFound();
+        $other->update(['provider_data' => [...$other->provider_data, 'groupAccess' => ['ops' => 'manage']]]);
+        $this->getJson($url)->assertJsonPath('canManage', true);
+        $this->actingAs($this->actor('admin'))->getJson('/api/stacks')->assertJsonCount(2);
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
+    #[TestWith(['compose'])]
+    #[TestWith(['image'])]
+    public function test_direct_stack_manager_can_queue_actions_but_revocation_stops_execution(string $source): void
+    {
+        $admin = $this->actor('admin');
+        $manager = $this->actor();
+        $app = $this->stack($admin);
+        $app->update(['provider_data' => [...$app->provider_data, 'source' => $source]]);
+        $url = '/api/stacks/'.$app->id;
+        $this->actingAs($admin)->putJson($url.'/access', ['access' => [['userId' => $manager->id, 'role' => 'manage']]])->assertOk();
+        $this->actingAs($manager)->postJson($url.'/actions', ['action' => 'restart'])->assertAccepted();
+        $this->putJson($url.'/access', ['access' => []])->assertForbidden();
+        $this->actingAs($admin)->putJson($url.'/access', ['access' => []])->assertOk();
+        $this->actingAs($manager)->getJson($url)->assertNotFound();
+        $job = Deployment::where('application_id', $app->id)->sole();
+        (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
+        $this->assertSame('failed', $job->fresh()->state);
+        Http::assertNothingSent();
+    }
+
+    public function test_direct_manager_operates_only_the_verified_coolify_service(): void
+    {
+        $manager = $this->actor();
+        $app = $this->stack($this->actor());
+        $app->update(['provider_uuid' => 'assigned-service', 'provider_data' => [...$app->provider_data,
+            'source' => 'compose', 'stage' => 'ready', 'access' => [$manager->id => 'manage']]]);
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['ip' => '192.0.2.20', 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true]]),
+            '*/services/assigned-service' => Http::response(['description' => 'Olympra managed '.$app->id,
+                'destination' => ['server' => ['uuid' => 'server-fixture']]]),
+            '*/services/assigned-service/stop?docker_cleanup=false' => Http::response([]),
+        ]);
+        $this->actingAs($manager)->postJson('/api/stacks/'.$app->id.'/actions', ['action' => 'stop'])->assertAccepted();
+        $job = Deployment::where('application_id', $app->id)->sole();
+        (new RunDeployment($job->id))->handle(app(Target::class), app(Identity::class));
+        $this->assertSame('succeeded', $job->fresh()->state);
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/services/assigned-service/stop?docker_cleanup=false'));
+    }
+
     public function test_super_user_can_assign_view_and_manage_without_server_or_linux_rights(): void
     {
         $admin = $this->actor('admin');
@@ -512,6 +577,68 @@ YAML;
             '*/applications/application-fixture' => Http::response(['description' => 'Andere applicatie', 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running:healthy']),
         ]);
         $this->actingAs($owner)->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertConflict()->assertJsonPath('message', 'De applicatie is buiten Olympra verplaatst.');
+    }
+
+    public function test_terminal_rechecks_management_and_never_accepts_a_client_supplied_target(): void
+    {
+        $owner = $this->actor();
+        $viewer = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => 'svc', 'provider_data' => [...$app->provider_data, 'source' => 'compose',
+            'access' => [$viewer->id => 'view']]]);
+        $url = '/api/stacks/'.$app->id.'/terminal';
+        $code = '/api/stacks/'.$app->id.'/code';
+        $this->actingAs($viewer)->postJson($code, ['service' => 'web'])->assertNotFound();
+        foreach (['/etc/passwd', '../app.js', '.env', 'src/../main.ts', "src\0file", 'a//b', 'app;id'] as $path) {
+            $this->actingAs($owner)->postJson($code, ['service' => 'web', 'path' => $path])->assertUnprocessable();
+        }
+        $channel = $url.'/'.str_repeat('a', 48);
+        $this->actingAs($viewer)->postJson($url, ['service' => 'web'])->assertNotFound();
+        $this->postJson($channel)->assertNotFound();
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => [$viewer->id => 'manage']]]);
+        $this->postJson($channel)->assertStatus(410);
+        $this->postJson($channel, ['input' => ['bad']])->assertUnprocessable();
+        $this->postJson($url, ['service' => 'web other'])->assertUnprocessable();
+        Http::assertNothingSent();
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['ip' => '192.0.2.20', 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true]]),
+            '*/services/svc' => Http::response(['description' => 'Olympra managed '.$app->id,
+                'destination' => ['server' => ['uuid' => 'server-fixture']], 'applications' => [['name' => 'web']]]),
+        ]);
+        $this->postJson($url, ['service' => 'foreign'])->assertUnprocessable();
+        $this->postJson($code, ['service' => 'foreign'])->assertUnprocessable();
+        $app->update(['provider_data' => [...$app->provider_data, 'access' => []]]);
+        $this->postJson($channel, ['input' => base64_encode('id')])->assertNotFound();
+        $this->postJson($code, ['service' => 'web', 'path' => 'src/main.ts'])->assertNotFound();
+    }
+
+    public function test_container_logs_require_management_and_a_service_of_the_verified_stack(): void
+    {
+        $owner = $this->actor();
+        $viewer = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['provider_uuid' => 'svc', 'provider_data' => [...$app->provider_data,
+            'source' => 'compose', 'access' => [(string) $viewer->id => 'view'],
+            'composeSecrets' => ['DB_PASSWORD' => 'fixture-password']]]);
+        $url = '/api/stacks/'.$app->id.'/logs';
+        $this->actingAs($viewer)->getJson($url.'?service=db')->assertNotFound();
+        Http::assertNothingSent();
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['ip' => '192.0.2.20', 'user' => 'olympra-coolify',
+                'settings' => ['is_reachable' => true, 'is_usable' => true]]),
+            '*/services/svc' => Http::response(['description' => 'Olympra managed '.$app->id,
+                'destination' => ['server' => ['uuid' => 'server-fixture']],
+                'applications' => [['name' => 'web']], 'databases' => [['name' => 'db']]]),
+            '*/services/svc/logs*' => Http::response(['logs' => "ok fixture-password coolify-private-fixture"]),
+        ]);
+        $this->actingAs($owner)->getJson($url.'?service=foreign')->assertUnprocessable();
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/logs'));
+        foreach (['web', 'db'] as $name) {
+            $this->getJson($url.'?service='.$name)->assertOk()->assertJsonPath('logs', 'ok [afgeschermd] [afgeschermd]');
+            Http::assertSent(fn (Request $request) => str_contains($request->url(), '/services/svc/logs?')
+                && $request['sub_service_name'] === $name && (int) $request['lines'] === 100);
+        }
     }
 
     public function test_deployment_logs_return_readable_redacted_entries_without_hidden_commands(): void

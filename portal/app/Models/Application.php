@@ -25,24 +25,31 @@ class Application extends Model
         return in_array($this->provider_data['source'] ?? null, ['image', 'compose'], true);
     }
 
-    public function visibleTo(User $user): bool
+    private function stackAccess(User $user): ?string
     {
-        if (! $user->is_active || ! in_array($user->role, ['admin', 'operator', 'viewer'], true)) {
-            return false;
+        if ($this->engine !== 'coolify' || ! $user->is_active || ! in_array($user->role, ['admin', 'operator', 'viewer'], true)) {
+            return null;
         }
-        $server = ManagedServer::find($this->server_id);
-        if ($user->isSuperUser() || $server?->manageableBy($user)) {
-            return true;
+        if ($user->isSuperUser() || $this->user_id === $user->id) {
+            return 'manage';
         }
 
-        return $this->engine === 'coolify' && ($this->user_id === $user->id || isset(($this->provider_data['access'] ?? [])[(string) $user->id])
-            || count(array_intersect($user->groups ?? [], array_keys($this->provider_data['groupAccess'] ?? []))) > 0);
+        $config = $this->provider_data;
+        $roles = [$config['access'][$user->id] ?? null];
+        foreach ($user->groups ?? [] as $group) {
+            $roles[] = $config['groupAccess'][$group] ?? null;
+        }
+
+        return in_array('manage', $roles, true) ? 'manage' : (in_array('view', $roles, true) ? 'view' : null);
+    }
+
+    public function visibleTo(User $user): bool
+    {
+        return $this->stackAccess($user) !== null;
     }
 
     public function manageableBy(User $user): bool
     {
-        return $this->visibleTo($user) && ($user->isSuperUser() || ManagedServer::find($this->server_id)?->manageableBy($user)
-            || $this->user_id === $user->id || ($this->provider_data['access'][(string) $user->id] ?? '') === 'manage'
-            || count(array_intersect($user->groups ?? [], array_keys(array_filter($this->provider_data['groupAccess'] ?? [], fn ($role) => $role === 'manage')))) > 0);
+        return $this->stackAccess($user) === 'manage';
     }
 }

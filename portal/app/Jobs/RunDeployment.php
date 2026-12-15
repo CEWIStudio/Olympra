@@ -74,7 +74,7 @@ class RunDeployment implements ShouldQueue
                 abort_unless($app->server_id === $server->id, 403);
                 abort_if($app->engine === 'coolify' && StackMove::where('application_id', $app->id)->whereNotIn('state', ['planned', 'completed', 'cancelled'])->exists(), 409, 'De stack wordt verhuisd.');
                 abort_unless($app->engine === 'coolify' ? $app->manageableBy($user) : ($app->user_id === $user->id || $user->isSuperUser()), 403);
-                abort_if($app->isDirectStack() && (! $user->isSuperUser() || $job->automatic), 403);
+                abort_if($app->isDirectStack() && $job->automatic, 403);
                 if (in_array($job->action, ['promote-image', 'git-test-image', 'registry-image'], true)) {
                     abort_unless($app->isDirectStack() && $user->isSuperUser(), 403);
                     $release = app(ComposeImageRelease::class);

@@ -14,6 +14,7 @@ portal/storage/framework/views/*
 **/__pycache__/
 
 # Local credentials and customer-specific material
+/Coolify-beheer.md
 /Secrets/
 /Proxmox-root-ca.pem
 *.zip.sha256

@@ -98,7 +98,7 @@ async function api(path, method = 'GET', data, {keepOnNavigation = false} = {}) 
     return {};
   });
   if (method === 'GET' && !keepOnNavigation && token !== renderToken) throw new DOMException('Pagina gewijzigd', 'AbortError');
-  if (!response.ok) throw new Error(value?.error || value?.message || `Actie mislukt (HTTP ${response.status}).`);
+  if (!response.ok) throw Object.assign(new Error(value?.error || value?.message || `Actie mislukt (HTTP ${response.status}).`), {status:response.status});
   return value;
 }
 function field(form, label, value = '', type = 'text') { const element = node(type === 'textarea' ? 'textarea' : 'input'); element.id = 'olympra-field-' + (++fieldCounter); if(type !== 'textarea') element.type = type; element.value = value; element.autocomplete = type === 'password' ? 'off' : 'on'; const caption = node('label', label); caption.htmlFor = element.id; form.append(type === 'checkbox' ? append(node('div', undefined, 'field check'), element, caption) : append(node('div', undefined, 'field'), caption, element)); return element; }
@@ -3031,8 +3031,9 @@ function addStackImageUpdates(target, stack) {
 function stackUpdateDetails(git, images) {
   const details = [];
   if (git?.available && git.candidate) {
-    details.push('Git · ' + (git.deployed?.slice(0,12) || 'onbekend') + ' → ' + git.candidate.slice(0,12));
+    details.push({source: 'Git', change: (git.deployed?.slice(0,12) || 'onbekend') + ' → ' + git.candidate.slice(0,12)});
   }
+  const servicesByChange = new Map();
   for (const image of images) {
     if (!['version','digest'].includes(image.state)) continue;
     // For unpinned images the registry check returns the current tag in the reference.
@@ -3040,7 +3041,11 @@ function stackUpdateDetails(git, images) {
     const change = image.state === 'digest'
       ? [tag, 'Nieuwe digest'].filter(Boolean).join(' · ')
       : (tag || 'onbekend') + ' → ' + image.candidate;
-    details.push(image.service + ' · ' + change);
+    if (!servicesByChange.has(change)) servicesByChange.set(change, new Set());
+    servicesByChange.get(change).add(image.service);
+  }
+  for (const [change, services] of servicesByChange) {
+    details.push({source: [...services].join(', '), change});
   }
   return details;
 }
@@ -3059,7 +3064,8 @@ async function stacksPage(page = 'stacks') {
     list.classList.add('stack-inventory');
     const toolbar = node('div', undefined, 'stack-inventory-toolbar');
     const search = field(toolbar, 'Zoeken', '', 'search');
-    search.placeholder = 'Stack, host, eigenaar of image';
+    toolbar.querySelector('label').classList.add('sr-only');
+    search.placeholder = 'Zoek op stack, host, eigenaar of image';
     const countLabel = node('p', '', 'muted stack-inventory-count');
     countLabel.setAttribute('role', 'status');
     const candidates = data.filter(stack => canCheckStackUpdate(stack) || canCheckStackImages(stack));
@@ -3071,7 +3077,9 @@ async function stacksPage(page = 'stacks') {
       if (!state) return node('span', '—', 'muted');
       const badge = node('span', state.label, 'monitor-state ' + state.tone);
       if (!state.details.length) return badge;
-      return append(node('div'), badge, ...state.details.map(detail => node('div', detail, 'muted')));
+      return append(node('div', undefined, 'stack-update'), badge,
+        ...state.details.map(({source, change}) => append(node('div', undefined, 'stack-update-detail'),
+          node('span', source, 'muted'), node('span', change))));
     };
     const setUpdate = (id, label, tone, details = []) => {
       updateStates.set(id, {label, tone, details});
@@ -3106,7 +3114,7 @@ async function stacksPage(page = 'stacks') {
               if (gitUpdate || imageUpdate) {
                 const label = gitUpdate && imageUpdate ? 'Git- en image-update'
                   : gitUpdate ? 'Git-update beschikbaar' : 'Image-update beschikbaar';
-                setUpdate(stack.id, label, 'up', stackUpdateDetails(gitUpdate ? git.value : null, images));
+                setUpdate(stack.id, label, 'maintenance', stackUpdateDetails(gitUpdate ? git.value : null, images));
               } else if (git.value?.validationError) {
                 setUpdate(stack.id, 'Git-update geblokkeerd', 'pending', stackUpdateDetails(git.value, []));
               } else if (git.error || registry.error || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
@@ -3128,7 +3136,8 @@ async function stacksPage(page = 'stacks') {
       }
     };
     const refresh = button('Updates controleren', () => checkUpdates(true));
-    toolbar.append(append(node('div', undefined, 'stack-inventory-tools'), countLabel, candidates.length && refresh));
+    toolbar.prepend(append(node('div', undefined, 'stack-inventory-title'), list.querySelector('h2'), countLabel));
+    if (candidates.length) toolbar.append(refresh);
     const results = node('div');
     list.append(toolbar, results);
 
@@ -3622,7 +3631,250 @@ function appendStackUpdatePanel(list, environment, stacks) {
   list.append(updates);
 }
 
+function stackServiceNames(stack) {
+  const direct = ['compose','image'].includes(stack.source);
+  const images = direct ? stack.images : stack.release?.observedImages || stack.release?.declaredImages;
+  const names = [...new Set((images || []).map(image=>image.service).filter(Boolean))];
+  if (!direct && !names.length) names.push('app');
+  return names;
+}
+
+function openStackCode(stack) {
+  const dialog = node('dialog',undefined,'kuma-dialog stack-log-dialog stack-code');
+  dialog.setAttribute('aria-label','Code van '+stack.name);
+  const heading = node('div',undefined,'section-heading stack-log-heading');
+  heading.append(node('h2',stack.name+' · Code'),button('Sluiten',()=>dialog.close()));
+  const bar = node('div',undefined,'code-bar');
+  const names = stackServiceNames(stack);
+  const preferred = names.find(n=>/^(api|app|web|entry)$/i.test(n)) || names[0];
+  const choice = selectInput(bar,'Container',names.map(n=>[n,n]),preferred);
+  const filter = field(bar,'Filter in deze map','','search');
+  filter.placeholder = 'Bestand of map';
+  const tree = node('nav',undefined,'code-list');
+  tree.setAttribute('aria-label','Bestanden');
+  const preview = node('div',undefined,'code-preview');
+  const layout = append(node('div',undefined,'code-layout'),tree,preview);
+  const location = node('strong','/','code-path');
+  const status = node('span','','muted');
+  status.setAttribute('role','status');
+  const footer = append(node('div',undefined,'code-footer'),location,status);
+  let folder = '', file = '', entries = [], view, timer, generation = 0;
+  const parent = button('↑ Omhoog',()=>load(folder.split('/').slice(0,-1).join('/')));
+  const refresh = button('Vernieuwen',()=>load(file || folder,!!file));
+  bar.append(refresh);
+  function clearPreview(message) {
+    view?.dispose();
+    view = null;
+    preview.replaceChildren(node('p',message,'muted'));
+  }
+  function renderFiles() {
+    tree.replaceChildren();
+    if (folder) tree.append(parent);
+    const matches = entries.filter(row=>row.name.toLowerCase().includes(filter.value.toLowerCase()));
+    for (const row of matches) {
+      const path = [folder,row.name].filter(Boolean).join('/');
+      const dir = row.type === 'dir';
+      const item = button((dir?'▸ ':'')+row.name,()=>load(path,!dir));
+      item.title = row.name;
+      item.setAttribute('aria-label',(dir?'Map ':'Bestand ')+row.name);
+      if (file === path) item.setAttribute('aria-current','true');
+      tree.append(item);
+    }
+    if (!matches.length) tree.append(node('p',entries.length?'Geen resultaten.':'Geen leesbare codebestanden.','muted'));
+  }
+  async function load(path, isFile=false, background=false) {
+    clearTimeout(timer);
+    const version = ++generation;
+    if (!isFile) {
+      folder = path;
+      filter.value = '';
+      entries = [];
+      tree.replaceChildren();
+      if (folder) tree.append(parent);
+    }
+    file = isFile ? path : '';
+    location.textContent = '/'+path;
+    if (!background) {
+      clearPreview('Laden…');
+      status.textContent = 'Container lezen…';
+    }
+    try {
+      if (!choice.value) throw new Error('Geen container beschikbaar.');
+      const data = await api('/stacks/'+stack.id+'/code','POST',{service:choice.value,path});
+      if (generation !== version || !dialog.open) return;
+      if (!isFile && Array.isArray(data.entries)) {
+        entries = data.entries;
+        renderFiles();
+        tree.scrollTop = 0;
+        clearPreview('Kies een bestand om de gedeployde code te lezen.');
+        status.textContent = 'Alleen lezen · '+entries.length+(entries.length === 1?' item':' items');
+        return;
+      }
+      if (!isFile || typeof data.content !== 'string') throw new Error('De inhoud is gewijzigd. Open de map opnieuw.');
+      if (view) view.refresh(data.content);
+      else {
+        const {showCode} = await import('./code.js');
+        if (generation !== version || !dialog.open) return;
+        preview.replaceChildren();
+        view = showCode(preview,path,data.content);
+        for (const item of tree.querySelectorAll('button')) {
+          if (item.title === path.split('/').pop()) item.setAttribute('aria-current','true');
+          else item.removeAttribute('aria-current');
+        }
+      }
+      status.textContent = 'Alleen lezen · elke 15 s · '+new Date().toLocaleTimeString('nl-NL');
+      timer = setTimeout(()=>load(path,true,true),15000);
+    } catch (error) {
+      if (generation !== version || !dialog.open) return;
+      entries = [];
+      tree.replaceChildren();
+      if (folder) tree.append(parent);
+      file = '';
+      clearPreview(error.status === 404 ? 'Deze stack is niet meer beschikbaar.' : error.message);
+      status.textContent = 'Code niet beschikbaar';
+    }
+  }
+  choice.onchange = ()=>load('');
+  filter.oninput = renderFiles;
+  const styles = node('link');
+  styles.rel='stylesheet';
+  styles.href='/js/code.css';
+  dialog.append(styles,heading,bar,footer,layout);
+  root.append(dialog);
+  const observer = new MutationObserver(()=>{if (!dialog.isConnected) dialog.close();});
+  observer.observe(root,{childList:true});
+  dialog.addEventListener('close',()=>{
+    generation++;
+    observer.disconnect();
+    clearTimeout(timer);
+    view?.dispose();
+    dialog.remove();
+  },{once:true});
+  dialog.showModal();
+  load('');
+}
+
+function openStackTerminal(stack) {
+  const url = '/stacks/'+stack.id;
+  const dialog = node('dialog',undefined,'kuma-dialog stack-log-dialog stack-terminal');
+  dialog.setAttribute('aria-label','Terminal van '+stack.name);
+  const environment = vmEnvironmentLabels[stack.environment] || stack.environment;
+  const heading = node('div', undefined, 'section-heading stack-log-heading');
+  heading.append(node('h2',stack.name+' · '+environment),button('Sluiten',()=>dialog.close()));
+  const screen = node('div',undefined,'stack-terminal-screen');
+  const output = node('pre');
+  output.setAttribute('role','log');
+  output.tabIndex = 0;
+  screen.append(output);
+  const info = node('p','Beheer-CLI · Opdrachten gelden alleen voor deze stack.','muted');
+  info.setAttribute('role','status');
+  const form = node('form',undefined,'stack-terminal-form');
+  const input = field(form,stack.name+' ›','');
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.maxLength = 150;
+  const run = button('Uitvoeren',()=>form.requestSubmit(),'primary');
+  form.append(run);
+  const direct = ['compose','image'].includes(stack.source);
+  const names = stackServiceNames(stack);
+  const shellBar = node('div',undefined,'stack-terminal-form');
+  const choice = selectInput(shellBar,'Container',names.map(name=>[name,name]),names[0]);
+  const actions = ['start','stop','restart',...(!stack.promotedProduction ? ['deploy'] : [])];
+  const help = ['status   services   jobs   '+(direct?'logs <service>':'logs'),
+    actions.join('   ')+'   clear   exit', 'Gebruik shell <service> voor een interactieve /bin/sh.'].join('\n');
+  const write = text => {
+    output.textContent = (output.textContent+text+'\n').slice(-100000);
+    output.scrollTop = output.scrollHeight;
+  };
+  let session, dispose, busy = false;
+  function disconnect(message) {
+    const active = session;
+    session = null;
+    dispose?.();
+    dispose = null;
+    if (active) api(active,'POST',{close:true}).catch(()=>{});
+    screen.replaceChildren(output);
+    form.hidden = shellBar.hidden = false;
+    info.textContent = 'Beheer-CLI · Opdrachten gelden alleen voor deze stack.';
+    if (message) write(message);
+    input.focus();
+  }
+  async function connect(service) {
+    if (!names.includes(service)) return write('Kies een service: '+names.join(', '));
+    if (!confirm('Shell openen in '+stack.name+' / '+service+' ('+environment+')? Je kunt applicatiegeheimen lezen en bestanden wijzigen. Na 5 minuten inactiviteit of maximaal 15 minuten sluit de verbinding.')) return;
+    const {attachTerminal} = await import('./terminal.js');
+    if (!dialog.open || !dialog.isConnected) return;
+    const result = await api(url+'/terminal','POST',{service});
+    session = url+'/terminal/'+result.session;
+    if (!dialog.open || !dialog.isConnected) return disconnect();
+    form.hidden = shellBar.hidden = true;
+    info.textContent = 'Containershell · '+service+' · UID 65534 · Typ exit om terug te keren.';
+    const host = node('div',undefined,'stack-terminal-pty');
+    screen.replaceChildren(host);
+    try {
+      dispose = attachTerminal(host, payload=>api(session,'POST',payload), disconnect);
+    } catch (error) {
+      disconnect('Terminal kon niet worden geopend.');
+    }
+  }
+  const open = button('Shell openen',()=>execute('shell '+choice.value));
+  shellBar.append(open);
+  async function execute(line) {
+    if (busy || session || !line) return;
+    const [cmd,arg,extra] = line.split(/\s+/);
+    if (extra || (arg && !['logs','shell'].includes(cmd))) return write(help);
+    busy = run.disabled = input.disabled = open.disabled = true;
+    try {
+      if (cmd === 'exit') return dialog.close();
+      if (cmd === 'clear') { output.textContent=''; return; }
+      if (cmd === 'help') return write(help);
+      if (cmd === 'services') return write(names.join('\n') || 'Geen services.');
+      if (cmd === 'shell') return await connect(arg || choice.value);
+      if (cmd === 'logs') {
+        if (direct && !names.includes(arg)) return write('Gebruik logs <service>. Kies uit '+names.join(', '));
+        if (!direct && arg) return write('Gebruik logs voor het applicatielog.');
+        return write((await api(url+'/logs'+(direct?'?service='+encodeURIComponent(arg):''))).logs || 'Nog geen logs.');
+      }
+      if (cmd === 'status' || cmd === 'jobs') {
+        const latest = await api(url);
+        return write(cmd === 'status' ? stackStatusLabel(latest.status) :
+          latest.jobs.map(job=>[job.created,job.action,job.state].join('  ')).join('\n') || 'Geen taken.');
+      }
+      if (!actions.includes(cmd)) return write('Onbekende opdracht. Typ help.');
+      if (!confirm(cmd+' uitvoeren op '+stack.name+' ('+environment+')?')) return;
+      await api(url+'/actions','POST',{action:cmd});
+      write(cmd+' ingepland. Typ jobs om de voortgang te bekijken.');
+    } catch (error) {
+      if ([401,403,404].includes(error.status)) dialog.close();
+      else write(error.message);
+    } finally {
+      busy = run.disabled = input.disabled = open.disabled = false;
+      if (!session) input.focus();
+    }
+  }
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const line = input.value.trim();
+    input.value = '';
+    void execute(line);
+  });
+  const styles = node('link');
+  styles.rel='stylesheet';
+  styles.href='/js/terminal.css';
+  dialog.append(styles,heading,info,screen,form,shellBar);
+  root.append(dialog);
+  const observer = new MutationObserver(()=>{ if (!dialog.isConnected) dialog.close(); });
+  observer.observe(root,{childList:true});
+  dialog.addEventListener('close',()=>{observer.disconnect();disconnect();dialog.remove();},{once:true});
+  dialog.showModal();
+  write(help);
+  input.focus();
+}
+
 function stackDashboardHeader(stack, actions) {
+  if (stack.canManage && !stack.maintenance && !stack.deleting) {
+    actions.append(button('Code',()=>openStackCode(stack)),button('Terminal',()=>openStackTerminal(stack)));
+  }
   const status = node('span',undefined,'stack-dashboard-status');
   function showStatus(value) {
     const label = stackStatusLabel(value);
@@ -3665,9 +3917,46 @@ function stackTaskList(jobs) {
   }));
 }
 
+async function stackAccessPanel(stack, parent, standalone = false) {
+  if (!stack.canAssign || stack.maintenance || stack.deleting) return;
+  const options = await api('/stack-options');
+  const access = append(node('details', undefined, standalone ? 'panel' : ''),
+    node('summary', 'Stackrechten instellen'),
+    node('p', 'Eigenaar: '+stack.owner+'. De eigenaar en Super users behouden beheer. Serverrechten geven geen toegang tot deze stack.', 'muted'),
+    node('p', 'Bekijken toont de stack en status. Beheren geeft ook toegang tot acties en logs. Het hoogste persoonlijke of groepsrecht geldt.', 'muted'));
+  const choices = [['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']];
+  const grid = node('div', undefined, 'grid');
+  const users = options.owners.filter(user => user.id !== stack.ownerId && !user.superUser)
+    .map(user => ({id:user.id, input:selectInput(grid,user.name,choices,stack.access?.[user.id] || '')}));
+  const groups = options.groups.map(name => ({name, input:selectInput(grid,'Groep · '+groupLabel(name),choices,stack.groupAccess?.[name] || '')}));
+  access.append(grid);
+  if (!users.length && !groups.length) {
+    access.append(node('p','Er zijn geen andere actieve gebruikers of groepen om toegang te geven.','muted'));
+  } else {
+    access.append(button('Stackrechten opslaan', async () => {
+      await api('/stacks/'+stack.id+'/access','PUT',{
+        access:users.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),
+        groups:groups.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value})),
+      });
+      notice('Stackrechten opgeslagen.');
+    }));
+  }
+  parent.append(access);
+}
+
 async function stackPage(id, selectedView = 0) {
   const previous = root.querySelector('.stack-dashboard-header')?.dataset.stackId;
   const data=await api('/stacks/'+id);clear(data.name,'','stacks');
+  const pollStack = async () => {
+    try {
+      const latest = await api('/stacks/'+id);
+      if (latest.canManage === data.canManage && latest.canAssign === data.canAssign) return latest;
+      return void await stackPage(id, selectedView);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return void await navigate('stacks');
+    }
+  };
   if (previous !== String(id)) window.scrollTo(0,0);
   const back=data.canOpenServer?button('Stacks op '+data.serverName,()=>serverPage(data.serverId,'coolify'),'stack-back-link'):routeLink('stacks','Alle stacks','stack-back-link');
   back.prepend(icon('back'));root.append(append(node('div',undefined,'stack-page-back'),back));
@@ -3675,8 +3964,8 @@ async function stackPage(id, selectedView = 0) {
     const isRunning = (data.status || '').startsWith('running') && !data.status.includes('unhealthy');
     const actions = node('div', undefined, 'form-actions');
     const showStatus = stackDashboardHeader(data, actions);
-    if (data.canManage && me.actor.role === 'admin') {
-      for (const [action, label] of [['deploy','Uitrollen'], ['stop','Stoppen'], ['restart','Herstarten']]) {
+    if (data.canManage && !data.maintenance && !data.deleting) {
+      for (const [action, label] of [['deploy','Uitrollen'], ['start','Starten'], ['stop','Stoppen'], ['restart','Herstarten']]) {
         if (action !== 'deploy' && data.stage !== 'ready') continue;
         actions.append(button(label, async () => {
           if (action === 'stop' && !confirm('Deze stack stoppen?')) return;
@@ -3691,7 +3980,17 @@ async function stackPage(id, selectedView = 0) {
       const body = node('div',undefined,'stack-dashboard-services');
       for (const {service, reference} of stack.images) {
         const digest = reference.match(/^(.+@sha256:)([a-f0-9]{64})$/i);
-        body.append(append(node('div'), node('strong',service), digest
+        const heading = node('div', undefined, 'stack-service-heading');
+        heading.append(node('strong',service));
+        if (stack.canManage && stack.stage === 'ready' && !stack.maintenance && !stack.deleting) {
+          const logs = button('Logs', async () => {
+            const load = async () => (await api('/stacks/'+id+'/logs?service='+encodeURIComponent(service))).logs;
+            openStackLogs(data.name+' · '+service, await load(), load);
+          }, 'stack-log-button');
+          logs.setAttribute('aria-label','Logs van '+service);
+          heading.append(append(logs, icon('file')));
+        }
+        body.append(append(node('div'), heading, digest
         ? append(node('details', undefined, 'stack-image-digest'), node('summary', digest[1]+digest[2].slice(0, 12)+'…'), node('code', reference))
         : node('code', reference)));
       }
@@ -3794,12 +4093,13 @@ async function stackPage(id, selectedView = 0) {
     if (data.canRouteDirect) {
       await stackRoutingPanel({...data, canManage:data.canManage && data.canAssign}, true, settings);
     }
+    await stackAccessPanel(data, settings, true);
     let last = data;
     const poll = async () => {
       if (!jobs.isConnected) return;
       try {
-        const latest = await api('/stacks/'+id);
-        if (!jobs.isConnected) return;
+        const latest = await pollStack();
+        if (!latest || !jobs.isConnected) return;
         showStatus(latest.status);
         if (JSON.stringify(latest.jobs) !== JSON.stringify(last.jobs)) {
           visibleJobs = latest.jobs;
@@ -3934,7 +4234,10 @@ async function stackPage(id, selectedView = 0) {
   if(data.maintenance)side.append(node('p','Deze stack wordt verhuisd. Beheeracties en automatische deployments zijn tijdelijk gepauzeerd.','monitoring-warning'));
   if(data.canManage && !data.maintenance && !data.deleting){const controls=panel('Beheren');management.append(controls);const actions=node('div',undefined,'form-actions');controls.append(actions);
     for(const [action,label] of [['deploy','Deployen'],['start','Starten'],['restart','Herstarten'],['stop','Stoppen']].filter(([action]) => action !== 'deploy' || !data.promotedProduction))actions.append(button(label,async()=>{if(action==='stop'&&!confirm('Deze stack stoppen?'))return;await api('/stacks/'+id+'/actions','POST',{action});notice('Stacktaak ingepland.');},action==='deploy'?'primary':''));
-    actions.append(button('Logs bekijken',async()=>{const result=await api('/stacks/'+id+'/logs');openStackLogs(data.name,result.logs);}));
+    actions.append(button('Logs bekijken',async()=>{
+      const load = async () => (await api('/stacks/'+id+'/logs')).logs;
+      openStackLogs(data.name,await load(),load);
+    }));
     if (data.buildPack === 'dockerfile') {
       const naming = append(node('details'), node('summary', 'Containernaam'));
       const prefix = field(naming, 'Containerprefix', data.containerPrefix ?? '');
@@ -4034,7 +4337,7 @@ async function stackPage(id, selectedView = 0) {
     removal.append(removeStack, deletionStatus);
     management.append(removal);
   }
-  if(data.canAssign){const access=append(node('details'),node('summary','Stackrechten instellen'));settings.append(access);const options=await api('/stack-options');const fields=options.owners.map(user=>({id:user.id,input:selectInput(access,user.name,[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.access?.[String(user.id)] || '')}));const groupFields=(options.groups || []).map(name=>({name,input:selectInput(access,'Groep · '+groupLabel(name),[['','Geen extra toegang'],['view','Bekijken'],['manage','Beheren']],data.groupAccess?.[name] || '')}));access.append(node('p','De eigenaar en expliciete hostbeheerders houden toegang. Een extra stacktoewijzing geeft geen SSH of serverrechten.','muted'),button('Stackrechten opslaan',async()=>{await api('/stacks/'+id+'/access','PUT',{access:fields.filter(item=>item.input.value).map(item=>({userId:item.id,role:item.input.value})),groups:groupFields.filter(item=>item.input.value).map(item=>({name:item.name,role:item.input.value}))});notice('Stackrechten opgeslagen.');}));}
+  await stackAccessPanel(data, settings);
   const networkSettings=node('div',undefined,'stack-settings-section');
   await stackRoutingPanel(data,false,networkSettings);
   await stackResourcePanel(data,networkSettings);
@@ -4046,7 +4349,7 @@ async function stackPage(id, selectedView = 0) {
     if (!content.childElementCount) viewButtons[index].hidden = true;
   });
   showView(viewButtons[selectedView]&&!viewButtons[selectedView].hidden?selectedView:0);
-  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await api('/stacks/'+id);dashboardStatus(latest.status);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')dashboardStatus('unknown');}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
+  const poll=async()=>{if(!overview.isConnected)return;try{const latest=await pollStack();if(!latest)return;dashboardStatus(latest.status);state.textContent=stackStatusLabel(latest.status)==='Online'?'Draait':stackStatusLabel(latest.status);state.className=state.textContent==='Draait'?'tag':'tag neutral';const wasBusy=stackBusy;const changedCommit=deployedCommit!==latest.release?.commit;deployedCommit=latest.release?.commit;showJobs(latest.jobs);if(wasBusy!==stackBusy || changedCommit) { void refreshStackUpdate?.(true); }showRelease(latest.release);showMonitoring(latest.monitoring);for(const routeState of layout.querySelectorAll('[data-routing-status]'))routeState.textContent=routingStateLabel(latest.routing);}catch(error){if(error.name!=='AbortError')dashboardStatus('unknown');}if(overview.isConnected)refreshTimer=setTimeout(poll,10000);};refreshTimer=setTimeout(poll,10000);
 }
 function openStackLogs(name, initial, load = null) {
   const structured = typeof initial === 'object' && initial !== null;
@@ -4080,7 +4383,7 @@ function openStackLogs(name, initial, load = null) {
       copyText = structured ? current.logs || '' : String(current || '');
       output.append(node('pre',copyText || 'Nog geen log beschikbaar.'));
     }
-    feedback.textContent = active() ? 'Deployment wordt verwerkt. Log vernieuwt automatisch.' : 'Interne opdrachten worden niet getoond.';
+    feedback.textContent = !structured ? 'Laatste 100 regels · Controleer op gevoelige gegevens voordat je logs deelt.' : active() ? 'Deployment wordt verwerkt. Log vernieuwt automatisch.' : 'Interne opdrachten worden niet getoond.';
   };
   const refresh = async () => {
     if (!load || refreshing || !dialog.open || !dialog.isConnected) return;
