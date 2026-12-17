@@ -1,0 +1,72 @@
+name: Thomas · Afhankelijkheden
+run-name: ${{ inputs.verify == true && 'Controle herstelomgeving' || format('Daniel · {0} · Dependabot {1}', inputs.cve, inputs.number) }}
+on:
+  workflow_dispatch:
+    inputs:
+      number: {type: string}
+      cve: {type: string}
+      package: {type: string}
+      version: {type: string}
+      manifest: {type: string}
+      verify: {type: boolean, default: false}
+  pull_request:
+    branches: [main]
+permissions: {}
+concurrency: mindcrew-${{ github.event_name }}-${{ inputs.number || github.run_id }}
+jobs:
+  check:
+    if: github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && startsWith(github.head_ref, 'mindcrew/dependabot-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Controleer wijzigingen in pakketbestanden
+        run: python3 .github/mindcrew-repair.py check
+  repair:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Controleer de opdracht
+        run: python3 .github/mindcrew-repair.py prepare
+      - name: Bestaande pull request zoeken
+        if: '!inputs.verify'
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh pr list --head "$BRANCH" --base main --state open --json url --jq '.[0].url // empty')
+          if [ -n "$url" ]; then
+            echo "$url" >> "$GITHUB_STEP_SUMMARY"
+            echo "found=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Werk pakket bij en voer controles uit
+        if: steps.existing.outputs.found != 'yes'
+        run: python3 .github/mindcrew-repair.py run
+      - name: Publiceer alleen de geteste wijziging
+        if: "!inputs.verify && steps.existing.outputs.found != 'yes'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          git -c user.name="CEWIStudio - Daniel Vermeer" -c user.email="330731030+CEWIStudio@users.noreply.github.com" commit -qm "$TITLE"
+          gh auth setup-git
+          ref="refs/heads/$BRANCH"
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --quiet --depth=2 origin "$ref"
+            test "$(git rev-parse FETCH_HEAD^)" = "$GITHUB_SHA"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')"
+          else
+            git push -q --force-with-lease="$ref:" origin "HEAD:$ref"
+          fi
+          gh pr create --head "$BRANCH" --base main --title "$TITLE" --body "Daniel heeft de pakketwijziging gecontroleerd. Zie de herstelrun voor de uitgevoerde controles. Graag beoordelen." >> "$GITHUB_STEP_SUMMARY"
