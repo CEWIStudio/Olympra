@@ -1,0 +1,41 @@
+name: MindCrew Build
+on:
+  push:
+  pull_request:
+    branches: [main, mindcrew/build-proof]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Validate changed sources
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          base = 'HEAD^' if int(git('rev-list','--count','--max-count=2','HEAD')) > 1 else git('hash-object','-t','tree','/dev/null').strip().decode()
+          paths = git('diff','--name-only','--diff-filter=AMRT','-z',base,'HEAD')
+          errors = 0
+          for raw in paths.split(b'\0'):
+              if not raw:
+                  continue
+              path = pathlib.Path(raw.decode(errors='surrogateescape'))
+              if path.is_symlink() or not path.is_file() or path.suffix not in ('.json','.py'):
+                  continue
+              try:
+                  if path.suffix == '.py':
+                      compile(path.read_bytes(), '<source>', 'exec')
+                  else:
+                      json.loads(path.read_bytes())
+              except (ValueError, SyntaxError, UnicodeError, RecursionError):
+                  errors += 1
+          if errors:
+              sys.exit(f'{errors} source files failed syntax validation')
+          PY

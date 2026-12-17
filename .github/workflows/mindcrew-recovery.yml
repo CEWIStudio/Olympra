@@ -1,0 +1,77 @@
+name: MindCrew recovery
+on:
+  workflow_run:
+    workflows: [MindCrew Build, Build, Test, Windows build, CodeSkill CI, E2E Tests]
+    types: [completed]
+    branches: [main, mindcrew/build-proof]
+permissions: {}
+jobs:
+  propose:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: recovery-${{ github.event.workflow_run.head_sha }}
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: write
+    steps:
+      # Never checkout or execute the failing revision in this privileged job.
+      - name: Thomas proposes the last passing tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request as http
+          event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          repo, run = event['repository'], event['workflow_run']
+          sha, base = run['head_sha'], run['head_branch']
+          if (repo['owner']['id'] != 330731030 or base not in ('main', 'mindcrew/build-proof')
+                  or not re.fullmatch('[a-f0-9]{40}', sha)):
+              sys.exit('Unexpected repository or branch')
+          def api(path, body=None):
+              url = 'https://api.github.com/repos/' + repo['full_name'] + '/' + path
+              req = http.Request(url, json.dumps(body).encode() if body else None,
+                  {'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'Content-Type':'application/json'})
+              with http.urlopen(req,timeout=20) as res:
+                  return json.load(res)
+          def skip(reason):
+              print(reason)
+              sys.exit(0)
+          if api('git/ref/heads/'+base)['object']['sha'] != sha:
+              skip('Superseded build')
+          commit = api('commits/'+sha)
+          files = commit['files']
+          if (len(commit['parents']) != 1 or not 1 <= len(files) < 30 or
+              any(f.get(k,'').startswith('.github/') for f in files for k in ('filename','previous_filename'))):
+              skip('Manual review required')
+          if base != 'main' and [f['filename'] for f in files] != ['mindcrew-proof.json']:
+              skip('Outside test scope')
+          parent = commit['parents'][0]['sha']
+          route = 'actions/workflows/'+str(int(run['workflow_id']))+'/runs?event=push&branch='+base+'&head_sha='
+          previous = api(route+parent)['workflow_runs']
+          if not previous or previous[0]['conclusion'] != 'success':
+              skip('No passing parent for this workflow')
+          current = api(route+sha)['workflow_runs']
+          if not current or current[0]['id'] != run['id'] or current[0]['conclusion'] != 'failure':
+              skip('Build status changed')
+          branch = 'mindcrew/recover-'+sha
+          if api('pulls?state=all&head=CEWIStudio:'+branch):
+              skip('Already proposed')
+          tree = api('git/commits/'+parent)['tree']['sha']
+          identity = {'name':'CEWIStudio - Daniel Vermeer','email':'330731030+CEWIStudio@users.noreply.github.com'}
+          fix = api('git/commits',dict(message='Restore passing tree before '+sha[:12],tree=tree,
+                    parents=[sha],author=identity,committer=identity))
+          ref = 'refs/heads/'+branch
+          if not api('git/matching-refs/heads/'+branch):
+              api('git/refs',dict(ref=ref,sha=fix['sha']))
+          actual = api('git/commits/'+api('git/ref/heads/'+branch)['object']['sha'])
+          if actual['tree']['sha'] != tree or [p['sha'] for p in actual['parents']] != [sha]:
+              sys.exit('Unexpected recovery branch')
+          if api('git/ref/heads/'+base)['object']['sha'] != sha:
+              skip('Branch advanced')
+          api('pulls',dict(head=branch,base=base,title='Thomas · Herstel build '+sha[:12],
+              body=f"De [build](https://github.com/{repo['full_name']}/actions/runs/{int(run['id'])}) mislukte. "
+                   f"Dit voorstel draait de volledige commit {sha} terug naar {parent}. "
+                   "Dezelfde controle slaagde daar. Controleer ook de wijzigingen die hierdoor vervallen."))
+          PY
