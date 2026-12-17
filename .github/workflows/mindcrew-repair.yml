@@ -1,5 +1,5 @@
-name: Thomas · Afhankelijkheden
-run-name: ${{ inputs.verify == true && 'Controle herstelomgeving' || format('Daniel · {0} · Dependabot {1}', inputs.cve, inputs.number) }}
+name: MindCrew · CVE-herstel
+run-name: ${{ github.event_name == 'pull_request' && format('MindCrew · CVE-controle PR {0}', github.event.number) || inputs.verify == true && 'Controle herstelomgeving' || format('Daniel · {0} · Dependabot {1}', inputs.cve, inputs.number) }}
 on:
   workflow_dispatch:
     inputs:

@@ -1,41 +1,114 @@
-name: MindCrew Build
+name: MindCrew · Build en herstel
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Thomas · Herstel build {0}', inputs.run_id) || format('MindCrew · Controle · {0}', github.head_ref || github.ref_name) }}
 on:
   push:
   pull_request:
-    branches: [main, mindcrew/build-proof]
-permissions:
-  contents: read
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      base_sha:
+        required: true
+        type: string
+      edits:
+        required: true
+        type: string
+permissions: {}
 jobs:
   source:
+    name: Broncontrole
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Validate changed sources
+      - run: python3 -I -B .github/mindcrew-ci.py check
+  verify:
+    name: Herstel testen
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && github.sha == inputs.base_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Controleer mislukte build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILURE: ${{ inputs.run_id }}
         run: |
-          python3 - <<'PY'
-          import json, pathlib, subprocess, sys
-          def git(*args):
-              return subprocess.check_output(['git', *args])
-          base = 'HEAD^' if int(git('rev-list','--count','--max-count=2','HEAD')) > 1 else git('hash-object','-t','tree','/dev/null').strip().decode()
-          paths = git('diff','--name-only','--diff-filter=AMRT','-z',base,'HEAD')
-          errors = 0
-          for raw in paths.split(b'\0'):
-              if not raw:
-                  continue
-              path = pathlib.Path(raw.decode(errors='surrogateescape'))
-              if path.is_symlink() or not path.is_file() or path.suffix not in ('.json','.py'):
-                  continue
-              try:
-                  if path.suffix == '.py':
-                      compile(path.read_bytes(), '<source>', 'exec')
-                  else:
-                      json.loads(path.read_bytes())
-              except (ValueError, SyntaxError, UnicodeError, RecursionError):
-                  errors += 1
-          if errors:
-              sys.exit(f'{errors} source files failed syntax validation')
-          PY
+          [[ "$FAILURE" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FAILURE" | jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '.event=="push" and .head_branch==$branch and .head_sha==$sha and .conclusion=="failure" and .head_repository.id==.repository.id' >/dev/null
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: hashFiles('**/package.json') != ''
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        if: hashFiles('**/phpunit.xml') != ''
+        with:
+          php-version: '8.6'
+          extensions: mbstring, sqlite3, pdo_sqlite, intl, bcmath, zip, gd
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        if: hashFiles('Heimora.csproj') != ''
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pas voorstel toe en draai projecttests
+        env:
+          EDITS: ${{ inputs.edits }}
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: python3 -I -B .github/mindcrew-ci.py test
+  propose:
+    name: Ter beoordeling aanbieden
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && github.sha == inputs.base_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: proposal-${{ github.sha }}
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Reconstrueer de geteste wijziging op een schone runner
+        env:
+          EDITS: ${{ inputs.edits }}
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          python3 -I -B .github/mindcrew-ci.py stage
+          git diff --cached --check
+          git -c user.name="CEWIStudio - Daniel Vermeer" -c user.email="330731030+CEWIStudio@users.noreply.github.com" commit -qm "Repair failed build $GITHUB_SHA"
+      - name: Open een pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILURE: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          branch="mindcrew/fix-$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          existing=$(gh pr list --state all --head "$branch" --json number --jq '.[].number')
+          test -z "$existing" || exit 0
+          gh auth setup-git
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch --no-tags origin "refs/heads/$branch"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')"
+            test "$(git rev-parse FETCH_HEAD^)" = "$GITHUB_SHA"
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "Thomas · Herstel build $FAILURE" \
+            --body "Voorstel voor [de mislukte build]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$FAILURE). [Hersteltests]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) zijn geslaagd. Controleer de wijzigingen en de afzonderlijke PR-controles voor het samenvoegen."
