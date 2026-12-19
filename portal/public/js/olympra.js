@@ -4228,7 +4228,12 @@ async function stackPage(id, selectedView = 0) {
           }, 'stack-log-button');
           logs.setAttribute('aria-label','Logs van '+service);
           if (stack.canAssign && ['waha-zakelijk', 'waha-prive'].includes(service) && reference.startsWith('devlikeapro/waha@sha256:')) {
-            heading.append(button('QR-code openen', () => openWahaQr(id, service), 'primary'));
+            const dashboard = node('a', 'WAHA-dashboard openen', 'button primary');
+            dashboard.href = 'https://' + service + '.winkel-ispelen.nl/dashboard/';
+            dashboard.target = '_blank';
+            dashboard.rel = 'noopener noreferrer';
+            dashboard.setAttribute('aria-label', 'WAHA-dashboard openen voor ' + service);
+            heading.append(dashboard, button('QR-code openen', () => openWahaQr(id, service)));
           }
           heading.append(append(logs, icon('file')));
         }
