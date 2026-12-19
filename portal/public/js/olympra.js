@@ -4108,14 +4108,15 @@ function retryStackRead(id) {
   root.append(button('Opnieuw proberen', retry));
 }
 
-function openBusinessQr(id) {
-  const dialog = node('dialog', undefined, 'kuma-dialog group-dialog business-qr');
+function openWahaQr(id, service) {
+  const line = service === 'waha-prive' ? 'WhatsApp privé' : 'WhatsApp Business';
+  const dialog = node('dialog', undefined, 'kuma-dialog group-dialog waha-qr');
   const message = node('p', 'Verbinding met WAHA controleren…');
   message.setAttribute('role', 'status');
   const image = node('img');
-  image.alt = 'QR-code voor WhatsApp Business';
+  image.alt = 'QR-code voor ' + line;
   image.hidden = true;
-  const title = 'WhatsApp Business koppelen';
+  const title = line + ' koppelen';
   dialog.setAttribute('aria-label', title);
   dialog.append(node('h2', title), message, image, button('Sluiten', () => dialog.close()));
   root.append(dialog);
@@ -4143,7 +4144,7 @@ function openBusinessQr(id) {
     if (!dialog.isConnected || !dialog.open) return close();
     if (Date.now() >= expires) return dialog.close();
     try {
-      const result = await api('/stacks/'+id+'/business-qr', 'POST', {service:'waha-zakelijk'}, {signal:controller.signal});
+      const result = await api('/stacks/'+id+'/waha-qr', 'POST', {service}, {signal:controller.signal});
       if (!dialog.isConnected || !dialog.open) return close();
       if (result.status === 'SCAN_QR_CODE' && result.png) {
         message.textContent = 'Kies op je telefoon Gekoppelde apparaten → Een apparaat koppelen. Scan de code en deel hem met niemand.';
@@ -4152,14 +4153,14 @@ function openBusinessQr(id) {
       } else {
         hideCode();
         if (result.status === 'WORKING') {
-          message.textContent = 'WhatsApp Business is gekoppeld.';
+          message.textContent = line + ' is gekoppeld.';
           return;
         }
         if (result.status !== 'STARTING') {
-          message.textContent = 'De zakelijke sessie is gestopt. Controleer WAHA en open dit venster opnieuw.';
+          message.textContent = 'De sessie is gestopt. Controleer WAHA en open dit venster opnieuw.';
           return;
         }
-        message.textContent = 'WhatsApp Business start op…';
+        message.textContent = line + ' start op…';
       }
       timer = setTimeout(refresh, 10000);
     } catch {
@@ -4226,8 +4227,8 @@ async function stackPage(id, selectedView = 0) {
             openStackLogs(id, data.name+' · '+service, await load(), load);
           }, 'stack-log-button');
           logs.setAttribute('aria-label','Logs van '+service);
-          if (stack.canAssign && service === 'waha-zakelijk' && reference.startsWith('devlikeapro/waha@sha256:')) {
-            heading.append(button('QR-code openen', () => openBusinessQr(id), 'primary'));
+          if (stack.canAssign && ['waha-zakelijk', 'waha-prive'].includes(service) && reference.startsWith('devlikeapro/waha@sha256:')) {
+            heading.append(button('QR-code openen', () => openWahaQr(id, service), 'primary'));
           }
           heading.append(append(logs, icon('file')));
         }

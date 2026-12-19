@@ -106,7 +106,7 @@ Route::prefix('api')->middleware(['auth', RefreshIdentity::class, \App\Http\Midd
     Route::post('/stacks/{id}/image-updates', [CoolifyController::class, 'deployImageUpdate'])->middleware('throttle:5,1,stack-registry-image:');
     Route::post('/stacks/{id}/actions', [CoolifyController::class, 'action'])->middleware('throttle:10,1,stack-action:');
     Route::put('/stacks/{id}/access', [CoolifyController::class, 'access'])->middleware('throttle:10,1,stack-access:');
-    Route::post('/stacks/{id}/business-qr', [CoolifyController::class, 'businessQr'])->middleware('throttle:12,1,stack-business-qr:');
+    Route::post('/stacks/{id}/waha-qr', [CoolifyController::class, 'wahaQr'])->middleware('throttle:12,1,stack-waha-qr:');
     Route::get('/stacks/{id}/logs', [CoolifyController::class, 'logs'])->middleware('throttle:10,1,stack-logs:');
     Route::get('/stacks/{id}/jobs/{jobId}/logs', [CoolifyController::class, 'deploymentLogs'])->middleware('throttle:10,1,stack-deployment-logs:');
     Route::put('/stacks/{id}/environment', [CoolifyController::class, 'environment'])->middleware('throttle:10,1,stack-env:');

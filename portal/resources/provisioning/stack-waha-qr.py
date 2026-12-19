@@ -1,7 +1,7 @@
 """Appended to stack-shell-target.py by Olympra. Never forward raw WAHA responses."""
 import base64
 
-if sys.argv[2:] != ['waha-zakelijk', 'qr']:
+if sys.argv[2:] not in (['waha-zakelijk', 'qr'], ['waha-prive', 'qr']):
     sys.exit(1)
 container = resolve_target(sys.argv[1], sys.argv[2])
 if not re.fullmatch(r'devlikeapro/waha@sha256:[0-9a-f]{64}', container['Config']['Image']):

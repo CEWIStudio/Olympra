@@ -1048,10 +1048,10 @@ class CoolifyController extends Controller
         return [$app, $server, $service];
     }
 
-    public function businessQr(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    public function wahaQr(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
     {
         $this->admin($request);
-        abort_unless($request->input('service') === 'waha-zakelijk', 404);
+        abort_unless(in_array($request->input('service'), ['waha-zakelijk', 'waha-prive'], true), 404);
         [$app, $server, $service] = $this->containerTarget($request, $id, $integration);
         abort_unless($app->isDirectStack() && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/D', $app->provider_uuid), 404);
         $dir = config('olympra.ssh_directory');

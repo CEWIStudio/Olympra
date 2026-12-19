@@ -157,8 +157,8 @@ body{margin:0;background:#080f16}
 #olympra-workspace .stack-dashboard-metrics dt{color:var(--muted);font-size:11px}
 #olympra-workspace .stack-dashboard-metrics dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere}
 #olympra-workspace .stack-dashboard-grid{margin-top:16px}
-#olympra-workspace .business-qr{text-align:center}
-#olympra-workspace .business-qr img:not([hidden]){display:block;width:min(300px,100%);height:auto;margin:18px auto;padding:10px;background:white;border-radius:10px;image-rendering:pixelated}
+#olympra-workspace .waha-qr{text-align:center}
+#olympra-workspace .waha-qr img:not([hidden]){display:block;width:min(300px,100%);height:auto;margin:18px auto;padding:10px;background:white;border-radius:10px;image-rendering:pixelated}
 #olympra-workspace .stack-service-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 #olympra-workspace .stack-dashboard-services>div{display:grid;gap:4px;padding-block:10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #olympra-workspace .stack-dashboard-updates{display:grid;gap:8px;margin-block:8px 10px}
