@@ -1048,6 +1048,29 @@ class CoolifyController extends Controller
         return [$app, $server, $service];
     }
 
+    public function businessQr(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
+    {
+        $this->admin($request);
+        abort_unless($request->input('service') === 'waha-zakelijk', 404);
+        [$app, $server, $service] = $this->containerTarget($request, $id, $integration);
+        abort_unless($app->isDirectStack() && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/D', $app->provider_uuid), 404);
+        $dir = config('olympra.ssh_directory');
+        $process = new Process(['ssh', '-T', '-F', '/dev/null', '-e', 'none', '-o', 'BatchMode=yes',
+            '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o', 'IdentitiesOnly=yes',
+            '-o', 'ClearAllForwardings=yes', '-o', 'UserKnownHostsFile='.$dir.'/known_hosts',
+            '-i', $dir.'/ansible_ed25519', 'olympra-automation@'.$server->host,
+            'sudo', '-n', 'python3', '-I', '-S', '-', $app->provider_uuid, $service, 'qr']);
+        $process->setInput(file_get_contents(resource_path('provisioning/stack-shell-target.py'))."\n".
+            file_get_contents(resource_path('provisioning/stack-waha-qr.py')));
+        $process->setTimeout(15)->run();
+        $result = json_decode($process->getOutput(), true);
+        abort_unless($process->isSuccessful() && isset($result['status']), 409, 'WAHA is niet bereikbaar.');
+        $current = $this->stack($request, $id, true);
+        abort_unless($current->provider_uuid === $app->provider_uuid && $current->server_id === $app->server_id, 409);
+
+        return response()->json($result, 200, ['Cache-Control' => 'no-store, private']);
+    }
+
     public function code(Request $request, string $id, CoolifyIntegration $integration): JsonResponse
     {
         $path = $request->input('path') ?? '';

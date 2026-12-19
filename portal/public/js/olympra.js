@@ -3033,7 +3033,7 @@ function getStackUpdate(id, {force = false, deployed = null, images = null} = {}
   return entry.pending;
 }
 
-function addStackImageUpdates(target, stack) {
+function addStackImageUpdates(target, stack, preview = null) {
   if (!canCheckStackImages(stack)) return;
   const section = panel('Docker-image-updates');
   const result = node('div');
@@ -3044,10 +3044,18 @@ function addStackImageUpdates(target, stack) {
   const canDeploy = ['image','compose'].includes(stack.source) && stack.stage === 'ready' && me.actor.role === 'admin';
   const busy = stack.jobs?.some(job => ['queued','running','submitted'].includes(job.state));
   async function check(force = false) {
+    if (preview) preview.hidden = true;
     result.replaceChildren(node('p','Images controleren…','muted'));
     try {
       const {images} = await getStackUpdate(stack.id, {images: stackImages(stack), force});
       if (!section.isConnected) return;
+      if (preview) {
+        const changes = stackUpdateDetails(images);
+        preview.hidden = !changes.length;
+        preview.replaceChildren(node('strong', 'Beschikbare updates'),
+          ...changes.map(({source, change}) => append(node('div', undefined, 'stack-update-detail'),
+            node('span', source, 'muted'), node('span', change))));
+      }
       result.replaceChildren(append(node('div',undefined,'stack-dashboard-updates'), ...images.map(image => {
         const tag = image.candidate || (image.state === 'digest' ? image.currentTag : null);
         const deploy = tag && !busy ? button('Update naar '+tag, async () => {
@@ -3075,11 +3083,8 @@ function addStackImageUpdates(target, stack) {
   void check();
 }
 
-function stackUpdateDetails(git, images) {
+function stackUpdateDetails(images) {
   const details = [];
-  if (git?.available && git.candidate) {
-    details.push({source: 'Git', change: (git.deployed?.slice(0,12) || 'onbekend') + ' → ' + git.candidate.slice(0,12)});
-  }
   const servicesByChange = new Map();
   for (const image of images) {
     if (!['version','digest'].includes(image.state)) continue;
@@ -3122,14 +3127,10 @@ async function stacksPage(page = 'stacks') {
     const updateLabel = id => {
       const state = updateStates.get(id);
       if (!state) return node('span', '—', 'muted');
-      const badge = node('span', state.label, 'monitor-state ' + state.tone);
-      if (!state.details.length) return badge;
-      return append(node('div', undefined, 'stack-update'), badge,
-        ...state.details.map(({source, change}) => append(node('div', undefined, 'stack-update-detail'),
-          node('span', source, 'muted'), node('span', change))));
+      return node('span', state.label, 'monitor-state ' + state.tone);
     };
-    const setUpdate = (id, label, tone, details = []) => {
-      updateStates.set(id, {label, tone, details});
+    const setUpdate = (id, label, tone) => {
+      updateStates.set(id, {label, tone});
       if (updatesOnly) draw();
       else updateCells.get(id)?.replaceChildren(updateLabel(id));
     };
@@ -3160,14 +3161,12 @@ async function stacksPage(page = 'stacks') {
               const imageUpdate = imageStates.some(state => state === 'version' || state === 'digest');
               const gitUpdate = git.value?.available && !git.value.validationError;
               if (gitUpdate || imageUpdate) {
-                const label = gitUpdate && imageUpdate ? 'Git- en image-update'
-                  : gitUpdate ? 'Git-update beschikbaar' : 'Image-update beschikbaar';
-                setUpdate(stack.id, label, 'maintenance', stackUpdateDetails(gitUpdate ? git.value : null, images));
+                setUpdate(stack.id, 'Beschikbaar', 'maintenance');
               } else if (git.value?.validationError) {
-                setUpdate(stack.id, 'Git-update geblokkeerd', 'pending', stackUpdateDetails(git.value, []));
+                setUpdate(stack.id, 'Git geblokkeerd', 'pending');
               } else if (git.error || registry.error || imageStates.some(state => ['unsupported','unknown'].includes(state))) {
                 setUpdate(stack.id, 'Controle onvolledig', 'unknown');
-              } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag gevonden', 'unknown');
+              } else if (imageStates.includes('no-newer')) setUpdate(stack.id, 'Geen nieuwere tag', 'unknown');
               else if (git.value?.available === false || imageStates.includes('current')) setUpdate(stack.id, 'Actueel', 'unknown');
               else setUpdate(stack.id, 'Controle onvolledig', 'unknown');
             } catch (error) {
@@ -4109,6 +4108,68 @@ function retryStackRead(id) {
   root.append(button('Opnieuw proberen', retry));
 }
 
+function openBusinessQr(id) {
+  const dialog = node('dialog', undefined, 'kuma-dialog group-dialog business-qr');
+  const message = node('p', 'Verbinding met WAHA controleren…');
+  message.setAttribute('role', 'status');
+  const image = node('img');
+  image.alt = 'QR-code voor WhatsApp Business';
+  image.hidden = true;
+  const title = 'WhatsApp Business koppelen';
+  dialog.setAttribute('aria-label', title);
+  dialog.append(node('h2', title), message, image, button('Sluiten', () => dialog.close()));
+  root.append(dialog);
+  dialog.showModal();
+  const controller = new AbortController();
+  let timer;
+  function hideCode() {
+    image.hidden = true;
+    image.removeAttribute('src');
+  }
+  function close() {
+    clearTimeout(timer);
+    controller.abort();
+    hideCode();
+    dialog.remove();
+  }
+  dialog.addEventListener('close', close, {once:true});
+  window.addEventListener('pagehide', close, {signal:controller.signal});
+  window.addEventListener('hashchange', close, {signal:controller.signal});
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) dialog.close();
+  }, {signal:controller.signal});
+  const expires = Date.now() + 300000;
+  async function refresh() {
+    if (!dialog.isConnected || !dialog.open) return close();
+    if (Date.now() >= expires) return dialog.close();
+    try {
+      const result = await api('/stacks/'+id+'/business-qr', 'POST', {service:'waha-zakelijk'}, {signal:controller.signal});
+      if (!dialog.isConnected || !dialog.open) return close();
+      if (result.status === 'SCAN_QR_CODE' && result.png) {
+        message.textContent = 'Kies op je telefoon Gekoppelde apparaten → Een apparaat koppelen. Scan de code en deel hem met niemand.';
+        image.src = 'data:image/png;base64,' + result.png;
+        image.hidden = false;
+      } else {
+        hideCode();
+        if (result.status === 'WORKING') {
+          message.textContent = 'WhatsApp Business is gekoppeld.';
+          return;
+        }
+        if (result.status !== 'STARTING') {
+          message.textContent = 'De zakelijke sessie is gestopt. Controleer WAHA en open dit venster opnieuw.';
+          return;
+        }
+        message.textContent = 'WhatsApp Business start op…';
+      }
+      timer = setTimeout(refresh, 10000);
+    } catch {
+      hideCode();
+      message.textContent = 'Geen QR-code ontvangen. Controleer de stack en open dit venster opnieuw.';
+    }
+  }
+  void refresh();
+}
+
 async function stackPage(id, selectedView = 0) {
   const requestedView = selectedView;
   const previous = root.querySelector('.stack-dashboard-header')?.dataset.stackId;
@@ -4165,6 +4226,9 @@ async function stackPage(id, selectedView = 0) {
             openStackLogs(id, data.name+' · '+service, await load(), load);
           }, 'stack-log-button');
           logs.setAttribute('aria-label','Logs van '+service);
+          if (stack.canAssign && service === 'waha-zakelijk' && reference.startsWith('devlikeapro/waha@sha256:')) {
+            heading.append(button('QR-code openen', () => openBusinessQr(id), 'primary'));
+          }
           heading.append(append(logs, icon('file')));
         }
         body.append(append(node('div'), heading, digest
@@ -4200,7 +4264,10 @@ async function stackPage(id, selectedView = 0) {
     viewButtons[2].hidden = true;
     showView(requestedView === 1 && !viewButtons[1].hidden ? 1 : 0);
     root.append(navigation, overview, imageUpdates, settings);
-    addStackImageUpdates(imageUpdates, data);
+    const preview = node('div', undefined, 'stack-update');
+    preview.hidden = true;
+    overview.prepend(preview);
+    addStackImageUpdates(imageUpdates, data, preview);
     if (data.canBuildImage && data.images.length && !data.maintenance) {
       const linked = data.images.some(image => data.imageRepositories?.[image.service]?.url);
       const build = append(node('details', undefined, 'panel'),
