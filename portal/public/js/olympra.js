@@ -564,7 +564,7 @@ async function serverPage(id, tab = null) {
   }
   for (const app of data.apps) {
     if (app.engine === 'coolify') continue;
-    const card = panel(app.slug); card.append(node('p', `GitLab-project ${app.project} · hostpoort ${app.port} → container ${app.containerPort}`));
+    const card = panel(app.stackName || app.slug); card.append(node('p', `GitLab-project ${app.project} · hostpoort ${app.port} → container ${app.containerPort}`));
     if(app.ownerDeleted)card.append(node('p','De eigenaar is verwijderd. De applicatie blijft behouden; deployments via diens GitLab-koppeling zijn niet meer beschikbaar.','muted'));
     const revision = field(card, 'Commit SHA of branch', 'main');
     if (data.canDeployApps && app.canDeploy !== false) card.append(button('Deze versie deployen', async () => { const result = await api(`/apps/${app.id}/deploy`, 'POST', { revision: revision.value }); notice(`Deployment ingepland: ${result.sha}`); await serverPage(id); }, 'primary'));
@@ -1403,21 +1403,21 @@ async function applicationsPage() {
   const serversById = new Map(data.servers.map(server => [server.id, server.name]));
   const list = node('div', undefined, 'managed-server-list');
   const search=field(root,'Zoek applicatie, repository of server','','search');root.append(list);
-  const draw=()=>{list.replaceChildren();const query=search.value.trim().toLowerCase();for(const app of data.applications.filter(app=>[app.slug,app.repository,serversById.get(app.serverId)].join(' ').toLowerCase().includes(query))) {
+  const draw=()=>{list.replaceChildren();const query=search.value.trim().toLowerCase();for(const app of data.applications.filter(app=>[app.stackName,app.slug,app.repository,serversById.get(app.serverId)].join(' ').toLowerCase().includes(query))) {
     const source = app.repositoryProvider === 'github' ? 'GitHub · '+app.repository
       : app.project != null ? 'GitLab-project '+app.project : 'Coolify-stack';
     const details = [serversById.get(app.serverId) || 'Server', source];
     if (app.port != null) details.push('Hostpoort '+app.port);
     const identity = append(node('div', undefined, 'managed-server-identity'),
       append(node('span', undefined, 'server-symbol'), icon('box')),
-      append(node('div'), node('strong', app.slug), node('small', details.join(' · '))));
+      append(node('div'), node('strong', app.stackName || app.slug), node('small', details.join(' · '))));
     const automatic = app.autoDeploy
       ? node('span', app.autoBranch ? 'Automatisch · '+app.autoBranch : 'Automatische deployment', 'tag neutral')
       : null;
     const open = app.engine === 'coolify'
       ? routeLink('stack/'+app.id, 'Openen', 'button')
       : button('Openen', () => serverPage(app.serverId, 'apps'));
-    open.setAttribute('aria-label', app.slug+' openen');
+    open.setAttribute('aria-label', (app.stackName || app.slug)+' openen');
     list.append(append(node('article', undefined, 'managed-server-row'), identity, automatic, open));
   }
   if(!list.children.length)list.append(emptyState('Geen applicaties gevonden','Probeer een andere zoekterm.'));};search.addEventListener('input',draw);draw();
@@ -2780,7 +2780,7 @@ async function serverCoolifyPanel(id, stacks, canManageServer, isHub) {
     return;
   }
   section.append(stacks.length ? table(['Stack', 'Status'], stacks.map(stack => [
-    routeLink('stack/'+stack.id, stack.slug, 'text-link'),
+    routeLink('stack/'+stack.id, stack.stackName || stack.slug, 'text-link'),
     node('span', stack.statusObservedAt && Date.now()-new Date(stack.statusObservedAt).getTime()>120000
       ? 'Status verouderd' : stackStatusLabel(stack.status), 'tag neutral'),
   ])) : node('p', 'Je hebt geen zichtbare stacks op deze server.', 'muted'));
@@ -3218,7 +3218,7 @@ async function stacksPage(page = 'stacks') {
       const query = search.value.trim().toLowerCase();
       const rows = data.filter(stack => (environment === 'all' || stack.environment === environment)
         && (!updatesOnly || updateStates.get(stack.id)?.tone === 'maintenance')
-        && [stack.name, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)]
+        && [stack.name, stack.slug, stack.repository, stack.routing?.domain, stack.serverName, stack.owner, ...(stack.declaredImages || []).map(image => image.reference)]
           .join(' ').toLowerCase().includes(query));
       countLabel.textContent = rows.length === 1 ? '1 stack' : rows.length + ' stacks';
       if (!rows.length) {
@@ -3237,7 +3237,9 @@ async function stacksPage(page = 'stacks') {
         const updateCell = append(node('div'), updateLabel(stack.id));
         updateCells.set(stack.id, updateCell);
         return [
-          routeLink(route, stack.name, 'stack-inventory-name'),
+          stack.slug && stack.slug !== stack.name
+            ? append(node('div'), routeLink(route, stack.name, 'stack-inventory-name'), node('div', stack.routing?.domain || stack.slug, 'muted'))
+            : routeLink(route, stack.name, 'stack-inventory-name'),
           updateCell,
           vmEnvironmentLabels[stack.environment] || stack.environment,
           stack.serverName,
@@ -4545,7 +4547,7 @@ async function stackPage(id, selectedView = 0) {
         const update = await getStackUpdate(id, {force, deployed: deployedCommit});
         if (!updates.isConnected) return;
         if (stackBusy) return;
-        result.replaceChildren(node('p', update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
+        result.replaceChildren(node('p', update.validationError ? 'Update geblokkeerd · '+update.candidate.slice(0,12) : update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
         if (update.deployed) result.append(node('p', 'Gedeployed: '+update.deployed.slice(0,12), 'muted'));
         if (update.candidate) result.append(node('p', 'Repository ('+data.branch+'): '+update.candidate.slice(0,12), 'muted'));
         if (update.containerStatus && !update.containerStatus.startsWith('running')) result.append(node('p', 'Containerstatus: '+stackStatusLabel(update.containerStatus)+'. Een repository-update kan de applicatie herstellen.', 'monitoring-warning'));

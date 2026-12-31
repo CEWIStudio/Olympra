@@ -31,12 +31,13 @@ use App\Services\StackRouting;
 use App\Services\StackSafety;
 use App\Services\StackVolumes;
 use Carbon\CarbonImmutable;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Symfony\Component\Process\Process;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
 class CoolifyController extends Controller
@@ -262,7 +263,7 @@ class CoolifyController extends Controller
                 'destination' => $server->host, 'port' => $app->port];
         }
 
-        return ['id' => $app->id, 'name' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'internalTest' => $routing->internalTest($server), 'environment' => $server->coolify['environment'] ?? 'test',
+        return ['id' => $app->id, 'name' => $app->stackName(), 'slug' => $app->slug, 'serverId' => $server->id, 'serverName' => $server->name, 'canOpenServer' => $server->visibleTo($user), 'internalTest' => $routing->internalTest($server), 'environment' => $server->coolify['environment'] ?? 'test',
             'source' => $config['source'] ?? 'gitlab', 'ports' => $config['ports'] ?? [], 'images' => $config['images'] ?? [],
             'repositoryProvider' => $config['repositoryProvider'] ?? 'gitlab', 'repository' => $config['repository'] ?? null,
             'project' => $app->project, 'branch' => $config['branch'] ?? 'main', 'buildPack' => $config['buildPack'] ?? 'dockerfile',
@@ -584,17 +585,17 @@ class CoolifyController extends Controller
         if ($available) {
             $safety = app(StackSafety::class);
             try {
-                $safety->verify($app, $candidate);
+                $path = ltrim($config['path'], '/');
+                $after = $repository->file($app->project, $path, $candidate);
+                $safety->verify($app, $candidate, $repository, $after);
             } catch (HttpExceptionInterface $error) {
                 if ($error->getStatusCode() !== 422) {
                     throw $error;
                 }
-                $validationError = $error->getMessage();
+                $validationError = $config['path'].' · '.$error->getMessage();
             }
-            if ($config['buildPack'] === 'dockercompose') {
-                $path = ltrim($config['path'], '/');
+            if ($config['buildPack'] === 'dockercompose' && isset($after)) {
                 $before = $repository->file($app->project, $path, $release->sha);
-                $after = $repository->file($app->project, $path, $candidate);
                 $changes = ['path' => $config['path'], 'changed' => $before !== $after];
             }
         }
@@ -1045,6 +1046,7 @@ class CoolifyController extends Controller
             $names = collect([...($remote['applications'] ?? []), ...($remote['databases'] ?? [])])->pluck('name');
             abort_unless($names->containsStrict($service), 422, 'Kies een service van deze stack.');
         }
+
         return [$app, $server, $service];
     }
 
@@ -1118,8 +1120,8 @@ class CoolifyController extends Controller
     public function terminalIo(Request $request, string $id, string $session, Identity $identity): JsonResponse
     {
         // The socket lives on this node. Keep frequent counter writes off SQLite.
-        $cache = \Illuminate\Support\Facades\Cache::store('file');
-        $limiter = new \Illuminate\Cache\RateLimiter($cache);
+        $cache = Cache::store('file');
+        $limiter = new RateLimiter($cache);
         $key = 'stack-terminal:'.$request->user()->getAuthIdentifier();
         $allowed = $cache->lock($key.':lock', 3)->get(function () use ($limiter, $key) {
             if ($limiter->tooManyAttempts($key, 600)) {
@@ -1136,7 +1138,7 @@ class CoolifyController extends Controller
         try {
             $app = $this->stack($request, $id, true);
             abort_if(! empty($app->provider_data['migration']), 409);
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $denied) {
+        } catch (HttpExceptionInterface $denied) {
             $app = Application::where('engine', 'coolify')->findOrFail($id);
             // Only signal EOF to the socket bound to this user, session and stack.
             $socket = @stream_socket_client('unix://'.$this->terminalPath($request, $app, $session), $errno, $error, 1);

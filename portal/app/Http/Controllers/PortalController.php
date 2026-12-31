@@ -12,6 +12,7 @@ use App\Models\ManagementRun;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\VmProvision;
+use App\Services\AccessPolicy;
 use App\Services\AutomaticSshAccess;
 use App\Services\Branding;
 use App\Services\ExistingProxmoxVm;
@@ -70,7 +71,7 @@ class PortalController extends Controller
         $settings = Setting::current();
 
         return response()->json(['restrictedManagement' => config('olympra.network_profile') === 'restricted', 'kumaUrl' => $user->role === 'admin' ? (config('olympra.network_profile') === 'restricted' ? 'http://127.0.0.1:3301/' : 'https://'.$request->getHost().':8445/') : null, 'name' => $settings['name'], 'authMode' => $settings['authMode'], 'branding' => Branding::publicSettings(), 'csrf' => csrf_token(),
-            'mandatoryMfa' => \App\Services\AccessPolicy::active(), 'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'mfaEnabled' => (bool) $user->getAppAuthenticationSecret(), 'authentikLinked' => (bool) $user->authentik_subject, 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
+            'mandatoryMfa' => AccessPolicy::active(), 'actor' => ['id' => $user->id, 'sub' => $user->subject, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role, 'localLogin' => ($user->local_login_enabled || $user->subject === 'local:breakglass'), 'mfaEnabled' => (bool) $user->getAppAuthenticationSecret(), 'authentikLinked' => (bool) $user->authentik_subject, 'managedLocally' => $user->managed_locally, 'groups' => $user->groups ?? []]]);
     }
 
     public function settings(Request $request): JsonResponse
@@ -141,7 +142,7 @@ class PortalController extends Controller
                 'jobs' => $jobs->count() + $managementRuns->count(),
                 'activeJobs' => $activeDeployments->count() + $activeManagement->count() + ($activeProvisions?->count() ?? 0)],
             'servers' => $serverRows,
-            'applications' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'serverId' => $app->server_id, 'slug' => $app->slug,
+            'applications' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'serverId' => $app->server_id, 'slug' => $app->slug, 'stackName' => $app->stackName(),
                 'project' => $app->project, 'repository' => $app->provider_data['repository'] ?? null,
                 'repositoryProvider' => $app->provider_data['repositoryProvider'] ?? null,
                 'port' => $app->port, 'autoDeploy' => $app->auto_deploy, 'autoBranch' => $app->auto_branch]),
@@ -316,7 +317,7 @@ class PortalController extends Controller
             'canInventory' => $server->inventoryableBy($user), 'canManageSoftware' => $server->softwareManageableBy($user),
             'vmPaths' => app(VmLayout::class)->forServer($server), 'server' => [...$this->shape($server), 'environment' => $provision?->environment(), 'databaseEngine' => $provision?->databaseEngine()], 'snapshot' => $snapshot,
             'containerCount' => $inventory->containerCount($server, $inventorySettings['intervalMinutes']), 'deploy' => $server->manageableBy($user), 'canDeployApps' => $server->deployableBy($user), 'retiring' => (bool) $server->retiring_at, 'jobs' => $jobs, 'inventory' => $inventorySettings,
-            'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'project' => $app->project, 'port' => $app->port,
+            'apps' => $apps->map(fn ($app) => ['id' => $app->id, 'engine' => $app->engine, 'slug' => $app->slug, 'stackName' => $app->stackName(), 'project' => $app->project, 'port' => $app->port,
                 'ownerDeleted' => ! User::whereKey($app->user_id)->exists(),
                 'canConfigureHook' => User::whereKey($app->user_id)->exists() && $server->deployableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),
                 'canDeploy' => User::whereKey($app->user_id)->exists() && $server->deployableBy($user) && ($user->isSuperUser() || $app->user_id === $user->id),

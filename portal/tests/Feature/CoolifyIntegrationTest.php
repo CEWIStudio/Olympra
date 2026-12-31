@@ -537,6 +537,47 @@ YAML;
         $this->getJson('/api/stacks')->assertOk()->assertJsonPath('0.declaredImages', $images)->assertJsonPath('0.observedImages', $observed);
     }
 
+    public function test_managed_names_preserve_custom_stack_names_and_technical_identity(): void
+    {
+        $app = $this->stack($this->actor());
+        $app->slug = 'mc-actual-budget-abcdef12';
+        $this->assertSame('Actual Budget', $app->stackName());
+        $app->slug = 'mc-nginx-11223344';
+        $this->assertSame('Nginx', $app->stackName());
+        $app->slug = 'mc-repository-11223344';
+        $this->assertSame($app->slug, $app->stackName());
+        $app->provider_data = ['repository' => 'group/subgroup/Planner.git'];
+        $this->assertSame('Planner', $app->stackName());
+        $app->slug = 'planner-acceptatie';
+        $this->assertSame($app->slug, $app->stackName());
+    }
+
+    public function test_managed_stack_has_a_readable_name_and_missing_compose_blocks_only_the_update(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['slug' => 'mc-repository-315be43f', 'provider_uuid' => 'application-fixture',
+            'provider_data' => [...$app->provider_data, 'repositoryProvider' => 'github', 'repository' => 'example/PioneerGrid',
+                'repositoryToken' => 'github-fixture', 'buildPack' => 'dockercompose', 'path' => '/compose.olympra.yaml']]);
+        $candidate = str_repeat('b', 40);
+        Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'sha' => str_repeat('a', 40), 'state' => 'succeeded']);
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running']),
+            'https://api.github.com/repos/example/PioneerGrid' => Http::response(['id' => 42, 'full_name' => 'example/PioneerGrid']),
+            '*/commits/main' => Http::response(['sha' => $candidate]),
+            '*/contents/compose.olympra.yaml?ref='.$candidate => Http::response([], 404),
+        ]);
+        $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonPath('0.name', 'PioneerGrid')
+            ->assertJsonPath('0.slug', 'mc-repository-315be43f');
+        $result = $this->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertOk()
+            ->assertJsonPath('available', true)->assertJsonPath('compose', null)->assertJsonPath('containerStatus', 'running');
+        $this->assertStringContainsString('/compose.olympra.yaml', $result->json('validationError'));
+        $this->assertStringContainsString('404', $result->json('validationError'));
+        $this->assertSame('mc-repository-315be43f', $app->refresh()->slug);
+    }
+
     public function test_github_stack_update_is_pinned_despite_unknown_container_status(): void
     {
         $owner = $this->actor();
@@ -652,7 +693,7 @@ YAML;
             '*/services/svc' => Http::response(['description' => 'Olympra managed '.$app->id,
                 'destination' => ['server' => ['uuid' => 'server-fixture']],
                 'applications' => [['name' => 'web']], 'databases' => [['name' => 'db']]]),
-            '*/services/svc/logs*' => Http::response(['logs' => "ok fixture-password coolify-private-fixture"]),
+            '*/services/svc/logs*' => Http::response(['logs' => 'ok fixture-password coolify-private-fixture']),
         ]);
         $this->actingAs($owner)->getJson($url.'?service=foreign')->assertUnprocessable();
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/logs'));

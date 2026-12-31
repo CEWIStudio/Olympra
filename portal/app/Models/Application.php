@@ -20,6 +20,25 @@ class Application extends Model
         return ['provider_data' => 'encrypted:array', 'port' => 'integer', 'container_port' => 'integer', 'project' => 'integer', 'auto_deploy' => 'boolean'];
     }
 
+    public function stackName(): string
+    {
+        if (! preg_match('/^mc-([a-z0-9-]+)-[a-f0-9]{8}$/D', $this->slug, $match)) {
+            return $this->slug;
+        }
+
+        $repository = $this->provider_data['repository'] ?? null;
+        if (is_string($repository) && preg_match('~^[\w.-]+(?:/[\w.-]+)+$~D', $repository)) {
+            return basename($repository, '.git');
+        }
+
+        return match ($match[1]) {
+            'actual', 'actual-budget', 'actualbudget' => 'Actual Budget',
+            'nginx' => 'Nginx',
+            'repository' => $this->slug,
+            default => ucwords(str_replace('-', ' ', $match[1])),
+        };
+    }
+
     public function isDirectStack(): bool
     {
         return in_array($this->provider_data['source'] ?? null, ['image', 'compose'], true);
