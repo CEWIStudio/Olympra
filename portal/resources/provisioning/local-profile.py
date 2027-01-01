@@ -140,7 +140,7 @@ def layer_digest(root, raw, layer):
     digest = hashlib.sha256(raw.partition(boundary)[0])
     for name in layer['inputs']:
         path = root / name
-        for item in sorted(path.rglob('*')) if path.is_dir() else [path]:
+        for item in sorted(path.rglob('*') if path.is_dir() else root.glob(name)):
             if item.is_file():
                 digest.update(json.dumps([str(item.relative_to(root)), item.stat().st_mode,
                                           hashlib.sha256(item.read_bytes()).hexdigest()]).encode())

@@ -157,7 +157,18 @@ class LocalProfileTest(unittest.TestCase):
         (root / 'tiles').write_text('changed')
         with self.assertRaises(host.ChangedInputs):
             host.recipe(root, {'reuse':layer})
+
         (root / 'tiles').write_text('original')
         (root / 'Dockerfile').write_text('FROM scratch AS maps\nRUN false\nFROM scratch AS app\n')
         with self.assertRaises(host.ChangedInputs):
             host.recipe(root, {'reuse':layer})
+
+    def test_layer_tracks_copied_files_including_new_scripts(self):
+        root = self.directory
+        layer = dict(inputs=['*.mjs', 'package*.json'], boundary='FROM scratch')
+        (root / 'build.mjs').write_text('v1')
+        digest = host.layer_digest(root, b'FROM scratch', layer)
+        (root / 'README.md').write_text('documentation')
+        self.assertEqual(digest, host.layer_digest(root, b'FROM scratch', layer))
+        (root / 'new.mjs').write_text('v2')
+        self.assertNotEqual(digest, host.layer_digest(root, b'FROM scratch', layer))
