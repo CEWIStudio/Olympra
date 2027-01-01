@@ -7,8 +7,25 @@ Gebruik dit voor beheerde Coolify Compose-stacks met een eerdere geslaagde uitro
 1. Installeer de helper via het Coolify-hostplaybook. Plaats als root onder `/etc/olympra/local-profiles/<provider_uuid>/` een vertrouwde `docker-compose.yaml`, `.env` en `profile.json`. Gebruik 0700 voor mappen en 0600 voor bestanden. Gebruik de provider-UUID als Compose-projectnaam.
 2. Leg in het JSON-object de Olympra-applicatie-ID als `application`, het numerieke project-ID als `project`, de hostpoort als `port`, de servicenaam naar lokale imagenaam zonder tag als `services`, HTTP-headers als `headers` en GET-paden naar verwachte statuscode als `checks` vast. Gebruik in Compose per service de tag `${OLYMPRA_REVISION}` en vaste benoemde volumes. Houd de oude images beschikbaar.
 3. Controleer met `php artisan olympra:local-profile <applicatie-id> <actieve-40-teken-sha>`. Herhaal met `--link` om de koppeling op te slaan. De koppeling wijzigt geen containers.
-4. Bouw nieuwe images vooraf in een vertrouwde buildomgeving met de volledige commit als tag en OCI-label `org.opencontainers.image.revision`. Laad ze op de doelhost. Ga naar Repository-update, controleer de versie en bevestig de update. De helper bouwt of downloadt zelf geen images.
+4. Gebruik uitsluitend vertrouwde repositories. Ga naar Repository-update en kies **Update uitvoeren**. De worker haalt het bronarchief van de bevestigde commit op met de bestaande repositorykoppeling. De host bouwt ontbrekende images met Docker BuildKit. Aanmeldgegevens en het lokale profiel komen niet in de bouwcontext. Alleen gewone bestanden en mappen worden ondersteund, tot 50 MiB gecomprimeerd en 256 MiB uitgepakt. De bouwfase heeft maximaal 285 seconden. Controleer bij problemen ook de bereikbaarheid van de benodigde registries.
 5. Bij een mislukte start of HTTP-controle probeert de helper de oude images terug te zetten. Bij een onderbreking of mislukte terugval blokkeert `pending.json` verdere acties. Controleer handmatig de services, opslag en bereikbaarheid voordat je het journaal vrijgeeft. Terugval draait geen gegevensmigraties terug.
+
+### Bouwinstellingen op de doelhost
+
+Zonder extra instellingen gebruikt elke service het Dockerfile in de hoofdmap. Definieer bij verschillende services in `profile.json` een object `builds` met dezelfde sleutels als `services`. Paden zijn relatief aan de repository. Een voorbeeld voor twee services volgt hieronder.
+
+```json
+{
+  "builds": {
+    "api": {"context": ".", "dockerfile": "docker/Dockerfile", "target": "api"},
+    "web": {"context": "web", "dockerfile": "web/Dockerfile"}
+  }
+}
+```
+
+Elke service krijgt een eigen imagenaam. De worker controleert de image-ID en het OCI-revisielabel, valideert de branch opnieuw en start daarna de bestaande Compose-uitrol. Bij een bouwfout blijven de actieve containers draaien. Laat de helper op bestaande hosts mee bijwerken vóór gebruik.
+
+Een beheerder kan per service met `reuse` een eerder gecontroleerde eerste bouwfase vastleggen. Leg de oorspronkelijke image, revisie en image-ID vast, alle invoerpaden, de grens met de volgende fase, de bron- en doelmap en de fasenaam. Bereken de controlewaarde met `layer_digest` op de gecontroleerde bron. Veranderde invoer of bouwstappen vereisen hercontrole op een geschikte bouwmachine. Bewaar de referentie-image op de host.
 
 **Olympra** combineert **Olympus**, de berg waar volgens de Griekse mythologie de goden woonden, met **infra**, kort voor infrastructuur. De naam verwijst naar wat de hub biedt: één plek vanwaar je je servers, applicaties en databases overziet en beheert.
 

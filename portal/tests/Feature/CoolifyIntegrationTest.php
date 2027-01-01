@@ -568,6 +568,8 @@ YAML;
             'https://api.github.com/repos/example/PioneerGrid' => Http::response(['id' => 42, 'full_name' => 'example/PioneerGrid']),
             '*/commits/main' => Http::response(['sha' => $candidate]),
             '*/commits/'.$candidate => Http::response(['sha' => $candidate]),
+            '*/tarball/'.$candidate => Http::response('', 302, ['Location' => 'https://codeload.github.com/fixture']),
+            'https://codeload.github.com/fixture' => Http::response(gzencode('fixture')),
             '*/contents/compose.olympra.yaml?ref='.$candidate => Http::response([], 404),
         ]);
         $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonPath('0.name', 'PioneerGrid')
@@ -582,16 +584,16 @@ YAML;
         $host->shouldReceive('inspect')->twice()->andReturn(['commit' => $previous, 'ready' => false]);
         $base = '/api/stacks/'.$app->id;
         $this->getJson($base.'/update-candidate')->assertOk()->assertJsonPath('available', true)
-            ->assertJsonPath('validationError', 'Bouw eerst de lokale images voor deze commit en controleer opnieuw.');
+            ->assertJsonPath('validationError', null)->assertJsonPath('buildRequired', true);
         $payload = ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'test'];
-        $this->postJson($base.'/actions', $payload)->assertConflict();
-        $host->shouldReceive('inspect')->once()->andReturn(['commit' => $previous, 'ready' => true]);
+        $this->postJson($base.'/actions', ['action'=>'deploy'])->assertConflict();
         \Illuminate\Support\Facades\Queue::fake();
         $this->postJson($base.'/actions', $payload)->assertAccepted();
         \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\RunDeployment::class);
         $job = Deployment::where('application_id', $app->id)->where('state', 'queued')->sole();
         $this->assertSame($previous, $job->result['previous']);
-        $host->shouldReceive('deploy')->once()->with(\Mockery::any(), $candidate, $previous)
+        $host->shouldReceive('build')->once()->with(\Mockery::any(), $candidate, $previous, gzencode('fixture'))->ordered();
+        $host->shouldReceive('deploy')->once()->ordered()->with(\Mockery::any(), $candidate, $previous)
             ->andReturn(['provider' => 'local-compose', 'commit' => $candidate]);
         app()->call([new \App\Jobs\RunDeployment($job->id), 'handle']);
         $this->assertSame('succeeded', $job->refresh()->state, json_encode($job->result));

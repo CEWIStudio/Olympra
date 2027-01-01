@@ -597,7 +597,7 @@ class CoolifyController extends Controller
 
             return response()->json(['deployed' => $local['commit'], 'candidate' => $candidate,
                 'available' => $available, 'localProfile' => true, 'compose' => null,
-                'validationError' => $available && ! $local['ready'] ? 'Bouw eerst de lokale images voor deze commit en controleer opnieuw.' : null,
+                'validationError' => null, 'buildRequired' => $available && ! $local['ready'],
                 'containerStatus' => $containerStatus]);
         }
         $available = $candidate !== $release->sha;
@@ -993,7 +993,6 @@ class CoolifyController extends Controller
         if ($sha && ! empty($app->provider_data['localProfile'])) {
             abort_unless(isset($data['expectedCommit']), 409, 'Controleer eerst de lokale update.');
             $local = app(LocalProfileHost::class)->inspect($app, $sha);
-            abort_unless($local['ready'], 409, 'Bouw eerst de lokale images.');
         }
         if ($sha && ! isset($data['expectedCommit'])) {
             $deployed = $this->latestRelease($app)?->sha;
@@ -1013,7 +1012,8 @@ class CoolifyController extends Controller
 
             return Deployment::create(['server_id' => $current->server_id, 'application_id' => $id, 'user_id' => $request->user()->id,
                 'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued',
-                'result' => $local ? ['previous' => $local['commit'], 'providerId' => $app->provider_uuid] : []]);
+                'result' => $local ? ['previous' => $local['commit'], 'providerId' => $app->provider_uuid,
+                    'buildRequired' => ! $local['ready']] : []]);
         });
         RunDeployment::dispatch($job->id);
         AuditEvent::record($request->user()->subject, 'coolify.stack.'.$data['action'].'.queued', $app->id);

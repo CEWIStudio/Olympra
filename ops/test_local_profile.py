@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -109,3 +110,54 @@ class LocalProfileTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             host.deploy('project1', self.profile, self.new, {'web':[('profiles','/data',True)]})
         self.assertFalse(self.updates)
+
+    def test_partial_build_never_tags_or_updates(self):
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode='w:gz') as archive:
+            data = b'FROM scratch'
+            member = tarfile.TarInfo('repo/Dockerfile')
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        source.seek(0)
+        self.profile['services']['api'] = 'local/api'
+        ident = 'sha256:' + 'd'*64
+        events = []
+        def fake(args, **kw):
+            events.append(args[1])
+            if args[1] == 'image':
+                if args[-1] != ident:
+                    raise host.subprocess.CalledProcessError(1, args)
+                labels = {'org.opencontainers.image.revision':self.new}
+                return type('Image', (), {'stdout':json.dumps([dict(Id=ident,Config=dict(Labels=labels))])})
+            if events.count('build') == 2:
+                raise host.subprocess.CalledProcessError(1, args)
+            return type('Result', (), {'stdout':ident.encode()})
+        with patch.object(host.subprocess, 'run', fake):
+            with self.assertRaises(host.subprocess.CalledProcessError):
+                host.build(self.profile, self.new, source, False)
+        self.assertEqual(events.count('build'), 2)
+        self.assertNotIn('tag', events)
+        self.assertNotIn('compose', events)
+
+    def test_rejects_archive_escape(self):
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode='w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('repo/../outside'))
+        source.seek(0)
+        with self.assertRaises(ValueError):
+            host.source_tree(source, self.directory)
+
+    def test_build_rejects_changed_inputs(self):
+        root = self.directory
+        (root / 'Dockerfile').write_text('FROM scratch AS maps\nFROM scratch AS app\n')
+        (root / 'tiles').write_text('original')
+        layer = dict(inputs=['tiles'], boundary='FROM scratch AS app', image='local/web:'+self.old,
+                     revision=self.old, source='/saved', destination='/tiles', stage='maps')
+        layer['digest'] = host.layer_digest(root, (root / 'Dockerfile').read_bytes(), layer)
+        (root / 'tiles').write_text('changed')
+        with self.assertRaises(host.ChangedInputs):
+            host.recipe(root, {'reuse':layer})
+        (root / 'tiles').write_text('original')
+        (root / 'Dockerfile').write_text('FROM scratch AS maps\nRUN false\nFROM scratch AS app\n')
+        with self.assertRaises(host.ChangedInputs):
+            host.recipe(root, {'reuse':layer})

@@ -4554,6 +4554,7 @@ async function stackPage(id, selectedView = 0) {
         if (stackBusy) return;
         result.replaceChildren(node('p', update.validationError ? 'Update geblokkeerd · '+update.candidate.slice(0,12) : update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
         if (update.localProfile) result.append(node('p', 'Lokaal Compose-profiel · versie gecontroleerd op de server', 'muted'));
+        if (update.buildRequired) result.append(node('p', 'Olympra bouwt en controleert de images voordat de nieuwe versie start.', 'muted'));
         if (update.deployed) result.append(node('p', 'Actief: '+update.deployed.slice(0,12), 'muted'));
         if (update.candidate) result.append(node('p', 'Repository ('+data.branch+'): '+update.candidate.slice(0,12), 'muted'));
         if (update.containerStatus && !update.containerStatus.startsWith('running')) result.append(node('p', 'Containerstatus: '+stackStatusLabel(update.containerStatus)+'. Een repository-update kan de applicatie herstellen.', 'monitoring-warning'));

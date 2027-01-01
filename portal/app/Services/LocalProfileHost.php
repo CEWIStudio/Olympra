@@ -14,6 +14,14 @@ class LocalProfileHost
         return $this->request($app, 'inspect', $candidate);
     }
 
+    public function build(Application $app, string $candidate, string $previous, string $archive): void
+    {
+        abort_unless(preg_match('/^[a-f0-9]{40}$/D', $previous) && strlen($archive) <= 52428800
+            && str_starts_with($archive, "\x1f\x8b"), 422, 'Ongeldig of te groot bronarchief.');
+        $state = $this->request($app, 'build', $candidate, $previous, $archive);
+        abort_unless($state['ready'] && $state['commit'] === $previous, 409, 'De build is niet bevestigd.');
+    }
+
     /** @return array{provider:string,commit:string} */
     public function deploy(Application $app, string $candidate, string $previous): array
     {
@@ -25,7 +33,7 @@ class LocalProfileHost
     }
 
     /** @return array{commit:string,ready:bool} */
-    private function request(Application $app, string $action, string $sha, string $previous = ''): array
+    private function request(Application $app, string $action, string $sha, string $previous = '', string $archive = ''): array
     {
         $server = ManagedServer::findOrFail($app->server_id);
         $config = $app->provider_data;
@@ -41,9 +49,14 @@ class LocalProfileHost
             '-i', $ssh.'/ansible_ed25519', 'olympra-automation@'.$server->host,
             'sudo -n /usr/local/libexec/olympra-local-profile '.$action.' '.$app->provider_uuid.' '.$sha]);
         $process->setInput(json_encode(['application' => $app->id, 'project' => $app->project,
-            'port' => $app->port, 'previous' => $previous], JSON_THROW_ON_ERROR));
-        $process->setTimeout($action === 'inspect' ? 18 : 480)->run();
+            'port' => $app->port, 'previous' => $previous], JSON_THROW_ON_ERROR)."\n".$archive);
+        $process->setTimeout(match ($action) { 'inspect' => 18, 'build' => 320, default => 420 })->run();
         $data = json_decode($process->getOutput(), true);
+        if ($action === 'build' && ! $process->isSuccessful()) {
+            abort(409, ($data['error'] ?? '') === 'inputs'
+                ? 'De bron of bouwstappen van de bewaarde laag zijn gewijzigd. Controleer de laag opnieuw.'
+                : 'Images bouwen mislukt. Controleer het lokale bouwprofiel en de Dockerfiles. De actieve versie blijft behouden.');
+        }
         abort_unless($process->isSuccessful() && is_bool($data['ready'] ?? null)
             && preg_match('/^[a-f0-9]{40}$/D', $data['commit'] ?? ''), 409,
             'Lokaal profiel niet bevestigd. Controleer de services, images en profielkoppeling op de server.');

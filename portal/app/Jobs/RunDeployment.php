@@ -139,7 +139,16 @@ class RunDeployment implements ShouldQueue
                     abort_unless(($job->result['providerId'] ?? null) === $app->provider_uuid && ! $job->automatic
                         && $gitlab->commit($app->project, $app->provider_data['branch']) === $job->sha, 409, 'Controleer het lokale profiel en de commit opnieuw.');
                     app(CoolifyIntegration::class)->remote($app);
-                    $result = app(LocalProfileHost::class)->deploy($app, $job->sha, $job->result['previous']);
+                    $host = app(LocalProfileHost::class);
+                    if ($job->result['buildRequired'] ?? false) {
+                        $host->build($app, $job->sha, $job->result['previous'], $gitlab->archive($app->project, $job->sha));
+                        $app->refresh();
+                        abort_unless($app->server_id === $job->server_id && $app->provider_uuid === $job->result['providerId']
+                            && GitLab::forApplication($app)->commit($app->project, $app->provider_data['branch']) === $job->sha,
+                            409, 'De stack of branch is tijdens de bouw gewijzigd. Controleer opnieuw.');
+                        app(CoolifyIntegration::class)->remote($app);
+                    }
+                    $result = $host->deploy($app, $job->sha, $job->result['previous']);
                 } else {
                     $result = $app->engine === 'coolify' ? app(CoolifyIntegration::class)->deploy($app, $job->sha)
                         : $target->run($server, ['action' => 'deploy', 'app' => $app->slug, 'sha' => $job->sha,
