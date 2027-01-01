@@ -70,6 +70,16 @@ class LocalProfileTest(unittest.TestCase):
             return host.main('apply', 'project1', self.new)
 
     @unittest.skipUnless(os.getuid() == 0, 'Root-owned fixture in isolated container')
+    def test_parallel_readers_exclude_updates(self):
+        with (self.directory / 'profile.json').open() as reader:
+            host.fcntl.flock(reader, host.fcntl.LOCK_SH)
+            with patch.object(host.sys, 'stdin', io.StringIO(json.dumps(self.request))):
+                self.assertEqual(host.main('inspect', 'project1', self.old)['commit'], self.old)
+            with self.assertRaises(BlockingIOError):
+                self.apply()
+        self.assertFalse(self.updates)
+
+    @unittest.skipUnless(os.getuid() == 0, 'Root-owned fixture in isolated container')
     def test_apply_and_idempotent_retry(self):
         self.assertEqual(self.apply()['commit'], self.new)
         self.assertEqual(self.apply()['commit'], self.new)

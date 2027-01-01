@@ -112,7 +112,8 @@ def main(action, project, revision):
         require(not p.is_symlink() and p.stat().st_uid == 0 and not p.stat().st_mode & 0o022)
     os.chdir(directory)
     with open('profile.json') as file:
-        fcntl.flock(file,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_SH if action == 'inspect' else fcntl.LOCK_EX
+        fcntl.flock(file, mode | fcntl.LOCK_NB)
         profile = json.load(file)
         request = json.loads(sys.stdin.read(2048))
         for key in ('application','project','port'):
