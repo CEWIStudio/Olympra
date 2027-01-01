@@ -26,6 +26,7 @@ class AnsibleRunner
             $grants = app(AutomaticSshAccess::class)->grants($server);
             $variables = ['olympra_paths' => $profile['paths'] ?? app(VmLayout::class)->forServer($server), 'olympra_coolify_public_key' => $action === 'coolify' ? trim(file_get_contents($ssh.'/coolify_ed25519.pub')) : '', 'olympra_users' => app(PersonalSshKeys::class)->accounts($grants),
                 'olympra_packages' => $profile['packages'] ?? [], 'olympra_zabbix' => $profile['zabbix'] ?? ['enabled' => false],
+                'olympra_local_profile_helper' => resource_path('provisioning/local-profile.py'),
                 'olympra_stack_volume_helper' => resource_path('provisioning/stack-volumes.py'), 'olympra_reboot_allowed' => $reboot];
             $this->write($directory.'/vars.json', json_encode($variables, JSON_THROW_ON_ERROR));
             $inventory = ['all' => ['children' => ['managed' => ['hosts' => ['olympra_target' => [

@@ -86,6 +86,13 @@
         owner: root
         group: root
         mode: '0755'
+    - name: Install local profile helper
+      ansible.builtin.copy:
+        src: '{{ olympra_local_profile_helper }}'
+        dest: /usr/local/libexec/olympra-local-profile
+        owner: root
+        group: root
+        mode: '0755'
     - name: Record managed ownership
       ansible.builtin.copy:
         dest: /var/lib/olympra-coolify-managed

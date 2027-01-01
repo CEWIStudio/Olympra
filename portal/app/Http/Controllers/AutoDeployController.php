@@ -29,6 +29,7 @@ class AutoDeployController extends Controller
         $server = ManagedServer::findOrFail($app->server_id);
         abort_unless($app->engine === 'coolify' ? $app->manageableBy($request->user()) : $server->manageableBy($request->user()), 403);
         $data = $request->validate(['enabled' => 'required|boolean', 'branch' => ['required_if:enabled,true', 'nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.\/-]*$/D']]);
+        abort_if($data['enabled'] && ! empty($app->provider_data['localProfile']), 422, 'Bevestig lokale updates per commit.');
         if ($github) {
             abort_unless($app->engine === 'coolify' && ! $server->isHub(), 403);
 

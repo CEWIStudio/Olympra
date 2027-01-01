@@ -552,6 +552,51 @@ YAML;
         $this->assertSame($app->slug, $app->stackName());
     }
 
+    public function test_local_profile_compares_running_services_instead_of_old_release(): void
+    {
+        $owner = $this->actor();
+        $app = $this->stack($owner);
+        $app->update(['slug' => 'mc-repository-315be43f', 'provider_uuid' => 'application-fixture',
+            'provider_data' => [...$app->provider_data, 'repositoryProvider' => 'github', 'repository' => 'example/PioneerGrid',
+                'localProfile' => true, 'repositoryToken' => 'github-fixture', 'buildPack' => 'dockercompose', 'path' => '/compose.olympra.yaml']]);
+        $candidate = str_repeat('b', 40);
+        Deployment::create(['server_id' => $app->server_id, 'application_id' => $app->id, 'user_id' => $owner->id,
+            'action' => 'deploy', 'sha' => str_repeat('a', 40), 'state' => 'succeeded']);
+        Http::fake([
+            '*/servers/server-fixture' => Http::response(['uuid' => 'server-fixture', 'ip' => '192.0.2.20', 'user' => 'olympra-coolify', 'settings' => ['is_reachable' => true, 'is_usable' => true, 'force_disabled' => false]]),
+            '*/applications/application-fixture' => Http::response(['description' => 'Olympra managed '.$app->id, 'destination' => ['server' => ['uuid' => 'server-fixture']], 'status' => 'running']),
+            'https://api.github.com/repos/example/PioneerGrid' => Http::response(['id' => 42, 'full_name' => 'example/PioneerGrid']),
+            '*/commits/main' => Http::response(['sha' => $candidate]),
+            '*/commits/'.$candidate => Http::response(['sha' => $candidate]),
+            '*/contents/compose.olympra.yaml?ref='.$candidate => Http::response([], 404),
+        ]);
+        $this->actingAs($owner)->getJson('/api/stacks')->assertOk()->assertJsonPath('0.name', 'PioneerGrid')
+            ->assertJsonPath('0.slug', 'mc-repository-315be43f');
+        $host = $this->mock(\App\Services\LocalProfileHost::class);
+        $host->shouldReceive('inspect')->once()->andReturn(['commit' => $candidate, 'ready' => true]);
+        $this->getJson('/api/stacks/'.$app->id.'/update-candidate')->assertOk()
+            ->assertJsonPath('available', false)->assertJsonPath('localProfile', true)
+            ->assertJsonPath('validationError', null)->assertJsonPath('deployed', $candidate);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/contents/'));
+        $previous = str_repeat('c', 40);
+        $host->shouldReceive('inspect')->twice()->andReturn(['commit' => $previous, 'ready' => false]);
+        $base = '/api/stacks/'.$app->id;
+        $this->getJson($base.'/update-candidate')->assertOk()->assertJsonPath('available', true)
+            ->assertJsonPath('validationError', 'Bouw eerst de lokale images voor deze commit en controleer opnieuw.');
+        $payload = ['action' => 'deploy', 'expectedCommit' => $candidate, 'environment' => 'test'];
+        $this->postJson($base.'/actions', $payload)->assertConflict();
+        $host->shouldReceive('inspect')->once()->andReturn(['commit' => $previous, 'ready' => true]);
+        \Illuminate\Support\Facades\Queue::fake();
+        $this->postJson($base.'/actions', $payload)->assertAccepted();
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\RunDeployment::class);
+        $job = Deployment::where('application_id', $app->id)->where('state', 'queued')->sole();
+        $this->assertSame($previous, $job->result['previous']);
+        $host->shouldReceive('deploy')->once()->with(\Mockery::any(), $candidate, $previous)
+            ->andReturn(['provider' => 'local-compose', 'commit' => $candidate]);
+        app()->call([new \App\Jobs\RunDeployment($job->id), 'handle']);
+        $this->assertSame('succeeded', $job->refresh()->state, json_encode($job->result));
+    }
+
     public function test_managed_stack_has_a_readable_name_and_missing_compose_blocks_only_the_update(): void
     {
         $owner = $this->actor();

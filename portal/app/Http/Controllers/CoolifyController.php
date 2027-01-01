@@ -22,6 +22,7 @@ use App\Services\DirectStack;
 use App\Services\GitHubRepository;
 use App\Services\GitLab;
 use App\Services\Identity;
+use App\Services\LocalProfileHost;
 use App\Services\StackCatalog;
 use App\Services\StackImageUpdates;
 use App\Services\StackKumaMonitoring;
@@ -307,6 +308,17 @@ class CoolifyController extends Controller
 
         $release = $this->latestRelease($app);
 
+        if ($release && ! empty($app->provider_data['localProfile'])) {
+            try {
+                $release->sha = app(LocalProfileHost::class)->inspect($app, $release->sha)['commit'];
+                $release->result = [];
+            } catch (\Throwable) {
+                $release->sha = null;
+                $release->result = [];
+                $error = 'Lokale versie niet bevestigd.';
+            }
+        }
+
         return response()->json([...$this->shape($app, $request->user()), 'status' => $state, 'error' => $error, 'jobs' => $jobs,
             'containerPrefix' => $app->provider_data['containerPrefix'] ?? null,
             'monitoring' => app(StackKumaMonitoring::class)->status($app),
@@ -579,6 +591,15 @@ class CoolifyController extends Controller
         $config = $app->provider_data;
         $repository = GitLab::forApplication($app);
         $candidate = $repository->commit($app->project, $config['branch']);
+        if (! empty($config['localProfile'])) {
+            $local = app(LocalProfileHost::class)->inspect($app, $candidate);
+            $available = $candidate !== $local['commit'];
+
+            return response()->json(['deployed' => $local['commit'], 'candidate' => $candidate,
+                'available' => $available, 'localProfile' => true, 'compose' => null,
+                'validationError' => $available && ! $local['ready'] ? 'Bouw eerst de lokale images voor deze commit en controleer opnieuw.' : null,
+                'containerStatus' => $containerStatus]);
+        }
         $available = $candidate !== $release->sha;
         $changes = null;
         $validationError = null;
@@ -968,6 +989,12 @@ class CoolifyController extends Controller
         abort_if($data['action'] === 'deploy' && ! User::find($app->user_id)?->is_active, 422, 'De eigenaar is verwijderd of inactief; er wordt geen nieuwe code gedeployd.');
         abort_if($app->isDirectStack() && isset($data['expectedCommit']), 403);
         $sha = $data['action'] === 'deploy' && ! $app->isDirectStack() ? GitLab::forApplication($app)->commit($app->project, $app->provider_data['branch']) : null;
+        $local = null;
+        if ($sha && ! empty($app->provider_data['localProfile'])) {
+            abort_unless(isset($data['expectedCommit']), 409, 'Controleer eerst de lokale update.');
+            $local = app(LocalProfileHost::class)->inspect($app, $sha);
+            abort_unless($local['ready'], 409, 'Bouw eerst de lokale images.');
+        }
         if ($sha && ! isset($data['expectedCommit'])) {
             $deployed = $this->latestRelease($app)?->sha;
             abort_if($deployed && $deployed !== $sha, 409, 'Er is een nieuwe repositorycommit. Controleer die onder Repository-update en kies Update uitvoeren.');
@@ -977,15 +1004,16 @@ class CoolifyController extends Controller
             $server = ManagedServer::findOrFail($app->server_id);
             abort_unless(($server->coolify['environment'] ?? 'test') === $data['environment'] && $sha === $data['expectedCommit'], 409, 'De omgeving of repositorycommit is gewijzigd. Controleer opnieuw.');
             $release = $this->latestRelease($app);
-            abort_unless($release?->sha && $release->sha !== $sha, 409, 'Geen eerdere deployment gevonden of deze commit is al gedeployd.');
+            abort_unless($release?->sha && ($local['commit'] ?? $release->sha) !== $sha, 409, 'Geen eerdere deployment gevonden of deze commit is al gedeployd.');
         }
-        $job = Cache::lock('stack-reservation', 20)->block(2, function () use ($request, $id, $app, $data, $sha): Deployment {
+        $job = Cache::lock('stack-reservation', 20)->block(2, function () use ($request, $id, $app, $data, $sha, $local): Deployment {
             $current = $this->stack($request, $id, true);
             abort_unless($current->server_id === $app->server_id && $current->provider_uuid === $app->provider_uuid, 409, 'De stackkoppeling is gewijzigd.');
             abort_if(Deployment::where('application_id', $id)->whereIn('state', ['queued', 'running', 'submitted'])->exists(), 409, 'Er loopt al een stacktaak.');
 
             return Deployment::create(['server_id' => $current->server_id, 'application_id' => $id, 'user_id' => $request->user()->id,
-                'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued']);
+                'action' => $data['action'] === 'deploy' ? 'deploy' : 'coolify:'.$data['action'], 'sha' => $sha, 'state' => 'queued',
+                'result' => $local ? ['previous' => $local['commit'], 'providerId' => $app->provider_uuid] : []]);
         });
         RunDeployment::dispatch($job->id);
         AuditEvent::record($request->user()->subject, 'coolify.stack.'.$data['action'].'.queued', $app->id);

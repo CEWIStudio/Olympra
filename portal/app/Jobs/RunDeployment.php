@@ -13,6 +13,7 @@ use App\Services\CoolifyIntegration;
 use App\Services\GitLab;
 use App\Services\Identity;
 use App\Services\InventoryCollection;
+use App\Services\LocalProfileHost;
 use App\Services\Target;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -134,9 +135,16 @@ class RunDeployment implements ShouldQueue
 
                     return;
                 }
-                $result = $app->engine === 'coolify' ? app(CoolifyIntegration::class)->deploy($app, $job->sha)
-                    : $target->run($server, ['action' => 'deploy', 'app' => $app->slug, 'sha' => $job->sha,
-                        'port' => $app->port, 'containerPort' => $app->container_port, 'archive' => base64_encode($gitlab->archive($app->project, $job->sha))]);
+                if (! empty($app->provider_data['localProfile']) || isset($job->result['previous'])) {
+                    abort_unless(($job->result['providerId'] ?? null) === $app->provider_uuid && ! $job->automatic
+                        && $gitlab->commit($app->project, $app->provider_data['branch']) === $job->sha, 409, 'Controleer het lokale profiel en de commit opnieuw.');
+                    app(CoolifyIntegration::class)->remote($app);
+                    $result = app(LocalProfileHost::class)->deploy($app, $job->sha, $job->result['previous']);
+                } else {
+                    $result = $app->engine === 'coolify' ? app(CoolifyIntegration::class)->deploy($app, $job->sha)
+                        : $target->run($server, ['action' => 'deploy', 'app' => $app->slug, 'sha' => $job->sha,
+                            'port' => $app->port, 'containerPort' => $app->container_port, 'archive' => base64_encode($gitlab->archive($app->project, $job->sha))]);
+                }
             }
             $job->update(['state' => ($result['provider'] ?? '') === 'coolify' ? 'submitted' : 'succeeded', 'result' => $result]);
             AuditEvent::record($actorSubject, 'job.succeeded', $job->id);

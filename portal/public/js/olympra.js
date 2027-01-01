@@ -4448,6 +4448,11 @@ async function stackPage(id, selectedView = 0) {
     const control = button(label, async () => { await navigator.clipboard.writeText(full); notice('Gekopieerd.'); }, 'stack-copy-button'); control.prepend(icon('copy')); control.title = full; control.setAttribute('aria-label', 'Kopieer volledige waarde'); return control;
   }
   function showRelease(release) {
+    if (release && !release.commit) {
+      releaseHeadline.replaceChildren(node('p','Actieve versie niet bevestigd. Controleer het lokale profiel en de containers.', 'monitoring-warning'));
+      inventoryBody.replaceChildren();
+      return;
+    }
     releaseHeadline.replaceChildren(release ? append(node('div'), node('span','Geslaagde deployment','tag'), node('p','Actieve commit','muted'), shortCopy(release.commit,12)) : node('p','Nog geen geslaagde deployment.','muted'));
     if (!release) {
       inventoryBody.replaceChildren(node('p', 'Er is nog geen image-inventaris voor deze deployment.', 'muted'));
@@ -4531,7 +4536,7 @@ async function stackPage(id, selectedView = 0) {
   let refreshStackUpdate = null;
   addStackImageUpdates(summary, data);
   let deployedCommit = data.release?.commit;
-  if (data.canManage && !data.maintenance && !data.deleting && deployedCommit && data.branch && !data.promotedProduction) {
+  if (data.canManage && !data.maintenance && !data.deleting && data.release && data.branch && !data.promotedProduction) {
     const updates = panel('Repository-update');
     const result = node('div');
     result.setAttribute('role', 'status');
@@ -4548,7 +4553,8 @@ async function stackPage(id, selectedView = 0) {
         if (!updates.isConnected) return;
         if (stackBusy) return;
         result.replaceChildren(node('p', update.validationError ? 'Update geblokkeerd · '+update.candidate.slice(0,12) : update.available ? 'Update beschikbaar · '+update.candidate.slice(0,12) : 'De gedeployde commit is actueel.'));
-        if (update.deployed) result.append(node('p', 'Gedeployed: '+update.deployed.slice(0,12), 'muted'));
+        if (update.localProfile) result.append(node('p', 'Lokaal Compose-profiel · versie gecontroleerd op de server', 'muted'));
+        if (update.deployed) result.append(node('p', 'Actief: '+update.deployed.slice(0,12), 'muted'));
         if (update.candidate) result.append(node('p', 'Repository ('+data.branch+'): '+update.candidate.slice(0,12), 'muted'));
         if (update.containerStatus && !update.containerStatus.startsWith('running')) result.append(node('p', 'Containerstatus: '+stackStatusLabel(update.containerStatus)+'. Een repository-update kan de applicatie herstellen.', 'monitoring-warning'));
         if (update.validationError) result.append(node('p', update.validationError, 'monitoring-warning'));
